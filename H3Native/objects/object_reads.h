@@ -53,6 +53,29 @@ namespace h3::native::objects
         return DataArrayElement(ctx, kTlsObjects, object, kObjectHeaderBytes);
     }
 
+    // A single-precision op's result as the recompiled code keeps it
+    // (fadds, fmuls, fmadds, ...: double(float(x)), with x computed in
+    // double from the operands exactly as the recompiler writes it).
+    inline double Single(double value) { return double(float(value)); }
+
+    // The bits of a float moved through a float register (lfs then stfs:
+    // float -> double -> float): a signaling NaN comes back quiet.
+    inline uint32_t FloatRegisterBits(uint32_t bits)
+    {
+        if ((bits & 0x7F800000u) == 0x7F800000u && (bits & 0x007FFFFFu) != 0)
+            bits |= 0x00400000u;
+        return bits;
+    }
+
+    // The bits of a double rounded to single (stfs of a register).
+    inline uint32_t SingleBits(double value)
+    {
+        float single = float(value);
+        uint32_t bits;
+        std::memcpy(&bits, &single, sizeof(bits));
+        return bits;
+    }
+
     // fctiwz as the recompiled code does it: truncation toward zero,
     // INT_MAX above the range, INT_MIN below it and for NaN.
     inline int32_t TruncateToInt32(double value)

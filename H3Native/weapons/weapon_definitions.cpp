@@ -5,6 +5,7 @@
 
 #include "guest_call.h"
 #include "objects/object_access.h"
+#include "objects/object_reads.h"
 #include "replace.h"
 #include "tags/tag_cache.h"
 
@@ -159,6 +160,42 @@ H3_REPLACE_FLOAT(820C88E0, weapon_barrel_get_projectile_travel_time, {
     // f1 (the distance) is still the entry's.
     h3::native::Call(ctx, base, sub_82340AB8, projectile);
     return float(ctx.f1.f64);
+})
+
+PPC_EXTERN_FUNC(sub_82098C90);  // pow (f1, f2) (recompiled; pure but for errno on domain errors)
+
+// weapon_get_magnification_zoom(r3 weapon object, s16 level) -> the zoom
+// at a magnification level: min x (max / min) ^ (level / (levels - 1))
+// (pow sub_82098C90; levels s16 +830, Magnification Range +832 / +836,
+// each 1 unless above 0; exponent 0 for a single level), 1 for a level
+// out of range (name unconfirmed).
+H3_REPLACE_FLOAT(8209A130, weapon_get_magnification_zoom, {
+    namespace objects = h3::native::objects;
+    constexpr uint32_t kRealZero = 0x8202251C;  // lis -32254, +9500
+    constexpr uint32_t kRealOne = 0x820221FC;   // - 800
+    auto real = [](uint32_t address) { return double(objects::LoadFloat(address)); };
+    uint32_t tag = objects::RawTagAddress(objects::Load32(objects::ObjectData(ctx, ctx.r3.u32)));
+    int32_t level = int16_t(uint16_t(ctx.r4.u32));
+    float one = objects::LoadFloat(kRealOne);
+    if (level < 0)
+        return one;
+    int32_t levels = objects::LoadS16(tag + 830);
+    if (level >= levels)
+        return one;
+    double zero = real(kRealZero);
+    double exponent = zero;
+    if (levels > 1)
+        exponent = objects::Single(double(float(double(int64_t(level)))) / double(float(double(int64_t(levels - 1)))));
+    double minimum = real(tag + 832);
+    if (!(minimum > zero))
+        minimum = one;
+    double maximum = real(tag + 836);
+    if (!(maximum > zero))
+        maximum = one;
+    ctx.f1.f64 = objects::Single(maximum / minimum);
+    ctx.f2.f64 = exponent;
+    h3::native::Call(ctx, base, sub_82098C90);
+    return float(objects::Single(ctx.f1.f64) * minimum);
 })
 
 #endif

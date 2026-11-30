@@ -12,12 +12,14 @@ aren't in the repository.
 
 ## Progress
 
-As of 2026-11-26: **228 of the game's 22,400 functions rewritten** (1.02%),
-**186 of them verified** by replaying recorded calls through both versions
+As of 2026-11-30: **467 of the game's 22,400 functions rewritten** (2.08%),
+**425 of them verified** by replaying recorded calls through both versions
 (the rest have no recorded calls yet). Charts, history and the numbers per
-subsystem: [Port progress](progress.html). Regenerate the data with
-`python3 -I tools/re/progress.py --json docs/_data/progress.json --verified
-<replay_calls.sh outputs>`.
+subsystem: [Port progress](progress.html). To update the site:
+`tools/re/publish_progress.sh` (replays the recordings, regenerates
+`docs/_data/progress.json` with `tools/re/progress.py`, commits only that
+file to main and pushes; `--no-replay`, `--no-push`, `--page`). Run it
+between porting batches: work in progress counts as rewritten.
 
 ## Next steps
 
@@ -35,13 +37,25 @@ subsystem: [Port progress](progress.html). Regenerate the data with
    [tools/films/README.md](https://github.com/george0815/halo-3-recomp/blob/main/tools/films/README.md)).
    The full film library with `--native` is the final check once a
    subsystem is done, and before merging into main.
-3. **Tag readers (6.3).** 224 of ~1,590 ported (`H3_REPLACE` readers plus
-   the decompiled tag system); 186 checked by call replay (10 films +
+3. **Tag readers (6.3).** 368 of ~1,590 ported (`H3_REPLACE` readers plus
+   the decompiled tag system); 330 checked by call replay (10 films +
    2 wide-window recordings), 0 differed. Continue with the leaf,
    result-only ones: `tools/re/tag_readers.py <defs> --list
-   --leaf-pure`, most-called first. Workflow below.
-4. Then the roadmap's next items (6.2 foundations / 6.4 simulation), with
-   readers ported as part of each subsystem.
+   --leaf-pure`, most-called first. Workflow below. The pool of readers
+   with recorded calls ran out after batch 12 (the rest write game
+   state: 6.4); the leftover no-call readers need new recordings.
+4. **Foundations (6.2), started 2026-11-30.** 95 functions in
+   `H3Native/cseries/` (data arrays, strings/CRT, real math and
+   conversions, random, bit vectors, CRC, bitstreams, hash tables) and
+   `H3Native/game/` (`game_time.cpp`, `engine_core.cpp`,
+   `engine_records.cpp`: tick count, thread id, last error), all checked
+   by call replay. Math functions returning a double in f1 (sine, cosine,
+   exp, tan, atan2, pow, floor, ceil) wait on a double replacement kind. Shared
+   helpers: `cseries/data_array.h`, `cseries/store_overlay.h`. Found by
+   ranking recorded functions by static callers (see the port log).
+   Functions that return f1 and also store (`vector3d_normalize` and
+   others) use `H3_REPLACE_STORES_FLOAT` (added 2026-11-30).
+5. Then 6.4 simulation, with readers ported as part of each subsystem.
 
 ## What exists
 
@@ -55,8 +69,8 @@ subsystem: [Port progress](progress.html). Regenerate the data with
 | Tag cache | `H3Native/tags/tag_cache.{h,cpp}` | whole map converted at load, lock-free published snapshot, `TagBySlotOf<T>`, `TagPartBySlot<Part>`, `GlobalScenario()`, `GlobalGameGlobals()`; `H3_CHECK_TAGS` reports |
 | Decompiled tag system | `H3Native/tags/tags.cpp` (`tag_get` 82087AF0), `H3Native/cache/cache_file_tags.cpp` (load 821A11D0 / unload 821A17E8) | `H3_ORIGINAL=tag_get`, `=cache_file_tags` |
 | Calling recompiled code | `H3Native/guest_call.h` | `Call`, `CallIndirect`, `GuestFrame` |
-| Replacements | `H3Native/replace.h`, `H3Native/native.h` | `H3_REPLACE_INT/FLOAT(address, name, { body })`: body returns optional (nullopt = run the original) |
-| Readers | `H3Native/{ai,cinematics,effects,game,interface,items,objects,render,scenario,sound,structures,units,vehicles,weapons}/` (`objects/object_access.h`, `objects/object_reads.h`: shared guest reads) | 224 functions |
+| Replacements | `H3Native/replace.h`, `H3Native/native.h` | `H3_REPLACE_INT/FLOAT(address, name, { body })`, `H3_REPLACE_STORES` / `H3_REPLACE_STORES_FLOAT` for functions that store: body returns optional (nullopt = run the original) |
+| Readers | `H3Native/{ai,cinematics,effects,game,interface,items,objects,render,scenario,sound,structures,units,vehicles,weapons}/` (`objects/object_access.h`, `objects/object_reads.h`: shared guest reads) | 368 functions |
 | RE tools | `tools/re/tag_readers.py` (annotates a function's tag reads), `tools/re/layout_query.py` (which groups have a field at an offset); `tools/re/progress.py` (progress per subsystem, the [progress page](progress.html)'s data) | |
 
 All of `H3Native/*.cpp` is globbed into the game (H3Recomp/CMakeLists.txt),

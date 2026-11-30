@@ -29,7 +29,7 @@ Sources, all in the repository:
     function list); a function's size is the distance to the next one
     (alignment padding included), the last one ends at PPC_CODE_BASE +
     PPC_CODE_SIZE (ppc_config.h)
-  - replacements: H3Native/**/*.cpp, H3_REPLACE_INT/FLOAT/STORES(address,
+  - replacements: H3Native/**/*.cpp, H3_REPLACE_INT/FLOAT/STORES/STORES_FLOAT(address,
     name, ...), `Registration h3_registration_<address>(..., "name")` and
     strong PPC_FUNC(sub_<address>) definitions (decompiled in place).
     H3Recomp/hooks are fixes to the recompiled game, not decompilation,
@@ -47,7 +47,7 @@ ROOT = Path(__file__).resolve().parents[2]
 PPC = ROOT / "H3RecompLib" / "ppc"
 NATIVE = ROOT / "H3Native"
 
-REPLACE = re.compile(r"H3_REPLACE_(?:INT|FLOAT|STORES)\(\s*(?:0x)?([0-9A-Fa-f]{8})\s*,\s*([A-Za-z_]\w*)")
+REPLACE = re.compile(r"H3_REPLACE_(?:INT|FLOAT|STORES_FLOAT|STORES)\(\s*(?:0x)?([0-9A-Fa-f]{8})\s*,\s*([A-Za-z_]\w*)")
 REGISTRATION = re.compile(r"Registration\s+h3_registration_\w*\(\s*0x([0-9A-Fa-f]{8})\s*,\s*\"([^\"]*)\"")
 PPC_FUNC = re.compile(r"^\s*PPC_FUNC\(\s*sub_([0-9A-Fa-f]{8})\s*\)", re.M)
 SUBSYSTEM_ROW = re.compile(r"^\|\s*0x([0-9A-Fa-f]{8})\s*-\s*(?:0x([0-9A-Fa-f]{8}))?\s*\|\s*([^|]+?)\s*\|", re.M)

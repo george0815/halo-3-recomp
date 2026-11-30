@@ -10,6 +10,7 @@
 #include <cstring>
 
 #include "objects/object_access.h"
+#include "objects/object_reads.h"
 #include "replace.h"
 #include "tags/tag_cache.h"
 
@@ -132,6 +133,154 @@ H3_REPLACE_FLOAT(822721B8, object_definition_get_bounding_radius, {
     if (!(radius < GuestFloat(kMinimumRadiusThreshold)))
         return radius;
     return GuestFloat(kMinimumRadius);
+})
+
+namespace
+{
+    namespace objects = h3::native::objects;
+    using h3::native::Run;
+
+    // Object data fields: node matrices (s16 offset from the data) and
+    // their size in bytes (s16; 52 bytes a node).
+    constexpr uint32_t kObjectNodeDataSize = 314;
+    constexpr uint32_t kObjectNodeMatrices = 316;
+
+    // H3_CHECK_NATIVE watches output bytes only at plausible addresses.
+    constexpr uint32_t kLowestGuestAddress = 0x10000;
+
+    // Whether byte ranges [a, a + an) and [b, b + bn) overlap.
+    bool Overlap(uint32_t a, uint32_t an, uint32_t b, uint32_t bn)
+    {
+        return a < b + bn && b < a + an;
+    }
+}
+
+// object_get_render_model_and_nodes(r3 object, r4 s8 detail, r5 out
+// datum, r6 out node matrices, r7 out node count) -> r3: the definition's
+// model (+64; NONE: out datum NONE only, returns the object) tag address,
+// with the node matrices (data + s16 +316) and count (s16 +314 as u32 /
+// 52: mulhwu by 0x4EC4EC4F (lis 20164, ori 60495), >> 4) stored; the out
+// datum is the model's +96 tag (count then 1) unless r4 is 1 or it's NONE,
+// else its +12 (render model probably), and NONE when that is NONE or its
+// tag's +104 count isn't positive (name unconfirmed).
+H3_REPLACE_STORES(8215ABE8, object_get_render_model_and_nodes, {
+    uint32_t object = ctx.r3.u32, outDatum = ctx.r5.u32, outNodes = ctx.r6.u32, outCount = ctx.r7.u32;
+    if (run == Run::Check)
+        for (uint32_t out : { outDatum, outNodes, outCount })
+            if (out >= kLowestGuestAddress)
+                stores.Watch(out, 4);
+    uint32_t data = objects::ObjectData(ctx, object);
+    uint32_t modelDatum = objects::Load32(objects::RawTagAddress(objects::Load32(data)) + 64);
+    if (modelDatum == kNone)
+    {
+        stores.Store32(outDatum, kNone);
+        return object;
+    }
+    uint32_t model = objects::RawTagAddress(modelDatum);
+    uint32_t nodes = data + uint32_t(int32_t(objects::LoadS16(data + kObjectNodeMatrices)));
+    uint32_t size = uint32_t(int32_t(objects::LoadS16(data + kObjectNodeDataSize)));
+    uint32_t count = uint32_t((uint64_t(size) * 0x4EC4EC4Fu) >> 32) >> 4;
+    stores.Store32(outNodes, nodes);
+    stores.Store32(outCount, count);
+    uint32_t datum = objects::Load32(model + 96);
+    if (int8_t(uint8_t(ctx.r4.u32)) != 1 && datum != kNone)
+        stores.Store32(outCount, 1);
+    else
+        datum = objects::Load32(model + 12);
+    if (datum == kNone || int32_t(objects::Load32(objects::RawTagAddress(datum) + 104)) <= 0)
+        stores.Store32(outDatum, kNone);
+    else
+        stores.Store32(outDatum, datum);
+    return model;
+})
+
+// object_get_variant_permutations(r3 object, r4 unused, r5 out) -> r3:
+// for the object's model variant (s8 data +186; the definition's model
+// +64, by tag table slot, no NONE check) stores one u16 per runtime region
+// (model +160 count) at out + 30: the variant's s8 region index (variant
+// +4 + i: -1 gives 0) picks a 24-byte entry of the variant's +24 block,
+// whose u16 +20 is stored; returns 0, or the object when there are no
+// regions. Without a variant, zeroes the 32 bytes at out + 30 (memset,
+// returning out + 30) (name unconfirmed).
+H3_REPLACE_STORES(822FFCE0, object_get_variant_permutations, {
+    uint32_t object = ctx.r3.u32, out = ctx.r5.u32 + 30;
+    uint32_t data = objects::ObjectData(ctx, object);
+    int32_t variant = objects::LoadS8(data + 186);
+    uint32_t definition = objects::RawTagAddress(objects::Load32(data));
+    uint32_t model = objects::RawTagAddress(objects::Load32(definition + 64));
+    if (variant == -1)
+    {
+        if (run == Run::Check)
+            stores.Watch(out, 32);
+        for (uint32_t i = 0; i < 32; i += 4)
+            stores.Store32(out + i, 0);
+        return out;
+    }
+    uint32_t element = objects::Load32(model + 104) + uint32_t(variant) * 56;
+    int32_t count = int32_t(objects::Load32(model + 160));
+    if (count <= 0)
+        return object;
+    if (count > 64)
+        return std::nullopt;  // reads past the variant's 16 region indexes into its other fields
+    if (run == Run::Check)
+        stores.Watch(out, uint32_t(count) * 2);
+    for (int32_t i = 0; i < count; i++)
+    {
+        int32_t region = objects::LoadS8(element + 4 + uint32_t(i));
+        uint16_t value = 0;
+        if (region != -1)
+            value = objects::Load16(objects::Load32(element + 24) + uint32_t(region) * 24 + 20);
+        stores.Store16(out + uint32_t(i) * 2, value);
+    }
+    return 0u;
+})
+
+// render_model_get_region_permutations(r3 tag datum, r4 count, r5 u8
+// permutation per region, r6 out u8 per region, r9 out u8 per region, r10
+// out byte) -> 1: zeroes r10's byte; each region i below the u16 mask's
+// 16 (index below the tag's +16 block element's (16 bytes) +4 count)
+// gets r9[i] = the low byte of the u16 +4 of that element's +8 entry (16
+// bytes) at the index and r6[i] = the index; other regions r9[i] = 255
+// (name unconfirmed).
+H3_REPLACE_STORES(822FFEC8, render_model_get_region_permutations, {
+    uint32_t tag = objects::RawTagAddress(ctx.r3.u32);
+    int32_t count = int32_t(ctx.r4.u32);
+    uint32_t source = ctx.r5.u32, outIndex = ctx.r6.u32, outValue = ctx.r9.u32, outByte = ctx.r10.u32;
+    uint32_t n = count > 0 ? uint32_t(count) : 0;
+    if (n > 4096 || Overlap(source, n, outByte, 1) || Overlap(source, n, outIndex, n) || Overlap(source, n, outValue, n) ||
+        Overlap(outByte, 1, outIndex, n) || Overlap(outByte, 1, outValue, n) || Overlap(outIndex, n, outValue, n))
+        return std::nullopt;  // the original's store order would matter
+    if (run == Run::Check)
+    {
+        stores.Watch(outByte, 1);
+        if (n)
+        {
+            stores.Watch(outIndex, n);
+            stores.Watch(outValue, n);
+        }
+    }
+    stores.Store8(outByte, 0);
+    uint32_t regions = objects::Load32(tag + 16);
+    uint32_t mask = 0;
+    for (uint32_t i = 0; i < n; i++)
+    {
+        uint32_t index = objects::Load8(source + i);  // lbz: never -1
+        if (int32_t(index) < int32_t(objects::Load32(regions + i * 16 + 4)))
+            mask = (mask | objects::ShiftBit(i)) & 0xFFFF;
+    }
+    for (uint32_t i = 0; i < n; i++)
+    {
+        if ((objects::ShiftBit(i) & mask) != 0)
+        {
+            int32_t index = objects::LoadS8(source + i);
+            uint32_t entry = objects::Load32(regions + i * 16 + 8) + uint32_t(index) * 16;
+            stores.Store8(outValue + i, uint8_t(objects::Load16(entry + 4)));
+            stores.Store8(outIndex + i, objects::Load8(source + i));
+        }
+        else
+            stores.Store8(outValue + i, 255);
+    }
+    return 1u;
 })
 
 #endif

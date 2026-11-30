@@ -15,7 +15,8 @@
 // memory and no calls with side effects (tools/re/tag_readers.py --list
 // --leaf-pure lists candidates). Functions that store to guest memory (but
 // call nothing with side effects) use H3_REPLACE_STORES, which records the
-// stores (GuestStores) so the check can compare them too. Every
+// stores (GuestStores) so the check can compare them too, or
+// H3_REPLACE_STORES_FLOAT when the result is a float in f1. Every
 // replacement is registered (Replacements()) for progress reports.
 
 #pragma once
@@ -307,6 +308,59 @@ namespace h3::native
     }
 }
 
+namespace h3::native
+{
+    // A replacement that returns a float in f1 AND stores to guest memory
+    // (vector3d_normalize: length in f1, the unit vector stored): body(ctx,
+    // stores, run) returns the f1 result as a float (std::nullopt: run the
+    // original) and records its stores. r3 is left as on entry, as with
+    // H3_REPLACE_FLOAT. With H3_CHECK_NATIVE the original runs and stands,
+    // and its f1 (bit for bit, as the float it computes) and its memory are
+    // compared with the native's.
+    template <typename Body>
+    void ReplaceStoresFloat(PPCContext& ctx, uint8_t* base, PPCFunc* original, const char* name, NativeCheck& checker, Body&& body)
+    {
+        if (UseOriginal(name))
+        {
+            original(ctx, base);
+            return;
+        }
+        PPCContext entry = ctx;
+        GuestStores stores;
+        bool check = CheckNative();
+        std::optional<float> result = body(entry, stores, check ? Run::Check : Run::Game);
+        if (!result)
+        {
+            original(ctx, base);
+            return;
+        }
+        if (check)
+        {
+            original(ctx, base);
+            float theirs = float(ctx.f1.f64);
+            std::string what;
+            bool same = memcmp(&theirs, &*result, sizeof(float)) == 0 && stores.Match(what);
+            checker.Compare(same, [&] {
+                char text[192];
+                snprintf(text, sizeof(text), "r3 %08X r4 %08X: f1 native %.9g, original %.9g; %s", entry.r3.u32, entry.r4.u32,
+                    *result, theirs, what.empty() ? "stores match" : what.c_str());
+                return std::string(text);
+            });
+            return;
+        }
+        static const bool shadow = EnvFlag("H3_NATIVE_SHADOW");  // as in ReplaceStores
+        if (shadow)
+        {
+            original(ctx, base);
+            auto fpscr = ctx.fpscr;
+            ctx = entry;
+            ctx.fpscr = fpscr;
+        }
+        stores.Apply();
+        ctx.f1.f64 = double(*result);
+    }
+}
+
 #define H3_REPLACE_IMPL(address, name, kind, ...)                                                                  \
     PPC_FUNC_IMPL(__imp__sub_##address);                                                                           \
     static ::h3::native::Registration h3_registration_##address(0x##address, #name);                               \
@@ -331,4 +385,18 @@ namespace h3::native
         ::h3::native::ReplaceStores(ctx, base, __imp__sub_##address, #name, checker,                               \
             [&](PPCContext & ctx, ::h3::native::GuestStores & stores, ::h3::native::Run run)                       \
                 -> std::optional<uint32_t> __VA_ARGS__);                                                           \
+    }
+
+// A replacement that returns a float (f1) and stores to guest memory
+// (ReplaceStoresFloat): the body sees ctx, stores and run, like
+// H3_REPLACE_STORES, and returns the float result.
+#define H3_REPLACE_STORES_FLOAT(address, name, ...)                                                                \
+    PPC_FUNC_IMPL(__imp__sub_##address);                                                                           \
+    static ::h3::native::Registration h3_registration_##address(0x##address, #name);                               \
+    PPC_FUNC(sub_##address)                                                                                        \
+    {                                                                                                              \
+        static ::h3::native::NativeCheck checker(#name);                                                           \
+        ::h3::native::ReplaceStoresFloat(ctx, base, __imp__sub_##address, #name, checker,                          \
+            [&](PPCContext & ctx, ::h3::native::GuestStores & stores, ::h3::native::Run run)                       \
+                -> std::optional<float> __VA_ARGS__);                                                              \
     }

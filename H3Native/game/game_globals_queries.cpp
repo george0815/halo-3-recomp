@@ -482,4 +482,105 @@ H3_REPLACE_INT(820894E8, user_interface_navigation_delay_elapsed, {
     return elapsed >= shared->user_interface_shared_globals_definition.navigation_tab_delay_ms ? 1u : 0u;
 })
 
+// game_globals_get_color(r3 out (12 bytes), r4 index) -> r3: the game
+// globals' (0x827CF604) +392 block (count, +396 elements, 12 bytes:
+// an RGB color probably) element r4, copied word by word; the default at
+// 0x8203AC94 (lis -32252 = 0x82040000 - 21360 = 0x8203AC90, + 4) without
+// a scenario (0x827CFF08) or for an index outside the block (name
+// unconfirmed).
+H3_REPLACE_STORES(82131C80, game_globals_get_color, {
+    constexpr uint32_t kDefault = 0x8203AC94;
+    constexpr uint32_t kGlobalScenarioAddress = 0x827CFF08;
+    constexpr uint32_t kGameGlobalsAddress = 0x827CF604;
+    uint32_t out = ctx.r3.u32;
+    int32_t index = int32_t(ctx.r4.u32);
+    if (run == h3::native::Run::Check)
+        stores.Watch(out, 12);
+    for (uint32_t i = 0; i < 3; i++)
+        stores.Store32(out + i * 4, objects::Load32(kDefault + i * 4));
+    if (objects::Load32(kGlobalScenarioAddress) == 0)
+        return out;
+    uint32_t globals = objects::Load32(kGameGlobalsAddress);
+    if (index < 0 || index >= int32_t(objects::Load32(globals + 392)))
+        return out;
+    uint32_t element = objects::Load32(globals + 396) + uint32_t(index) * 12;
+    for (uint32_t i = 0; i < 3; i++)
+        stores.Store32(out + i * 4, objects::Load32(element + i * 4));
+    return out;
+})
+
+// sound_set_class_byte(r3 sound, r4 definition (+2 s8 class index), r5
+// u8) -> r3: stores r5 at r3 + 4 unless the class (game globals +188 /
+// +192 block's first element's tag (+12, by tag table slot), its +0 block
+// of 152-byte elements: sound classes probably) has flag bit 5 (u16 +10)
+// (name unconfirmed).
+H3_REPLACE_STORES(82129AA8, sound_set_class_byte, {
+    constexpr uint32_t kGameGlobalsAddress = 0x827CF604;
+    uint32_t globals = objects::Load32(kGameGlobalsAddress);
+    if (objects::Load32(globals + 188) == 0)
+        return std::nullopt;  // reads through null
+    uint32_t classes = objects::RawTagAddress(objects::Load32(objects::Load32(globals + 192) + 12));
+    uint32_t entry = objects::Load32(classes + 4) + uint32_t(int32_t(objects::LoadS8(ctx.r4.u32 + 2))) * 152;
+    if ((objects::Load16(entry + 10) >> 5) & 1)
+        return ctx.r3.u32;
+    if (run == h3::native::Run::Check)
+        stores.Watch(ctx.r3.u32 + 4, 1);
+    stores.Store8(ctx.r3.u32 + 4, uint8_t(ctx.r5.u32));
+    return ctx.r3.u32;
+})
+
+// global_material_get_underwater_proxy(r3 out s16, s16 material, s16
+// liquid material) -> r3: out = the material, then for the game globals'
+// Materials element (+380 count, +384 elements, 368 bytes) its first
+// underwater proxy (+356 block, 12 bytes) whose s16 +8 is the liquid
+// material or one of its parents (+8 runtime index, followed until one
+// out of range: the check against the proxy comes first, so NONE matches
+// NONE): out = the proxy's s16 +10 (name unconfirmed).
+H3_REPLACE_STORES(8225E100, global_material_get_underwater_proxy, {
+    constexpr uint32_t kGameGlobals = 0x827CF604;  // lis -32131 = 0x827D0000 - 2556
+    constexpr uint32_t kMaterialBytes = 368;
+    constexpr int kMaxParents = 1024;
+    uint32_t out = ctx.r3.u32;
+    uint32_t globals = objects::Load32(kGameGlobals);
+    auto material = [&](int32_t index) -> uint32_t {
+        if (index == -1 || index < 0 || index >= int32_t(objects::Load32(globals + 380)))
+            return 0;
+        return objects::Load32(globals + 384) + uint32_t(index) * kMaterialBytes;
+    };
+    if (run == h3::native::Run::Check && out >= 0x10000)
+        stores.Watch(out, 2);
+    stores.Store16(out, uint16_t(ctx.r4.u32));
+    uint32_t element = material(int16_t(uint16_t(ctx.r4.u32)));
+    if (element == 0)
+        return out;
+    int32_t proxies = int32_t(objects::Load32(element + 356));
+    uint32_t proxy = objects::Load32(element + 360);
+    for (int32_t i = 0; i < proxies; i++, proxy += 12)
+    {
+        int32_t wanted = objects::LoadS16(proxy + 8);
+        int32_t index = int16_t(uint16_t(ctx.r5.u32));
+        bool found = false;
+        for (int step = 0;; step++)
+        {
+            if (step > kMaxParents)
+                return std::nullopt;  // a cycle: the original never returns
+            uint32_t parent = material(index);
+            if (index == wanted)
+            {
+                found = true;
+                break;
+            }
+            if (parent == 0)
+                break;
+            index = int16_t(objects::Load16(parent + 8));
+        }
+        if (found)
+        {
+            stores.Store16(out, objects::Load16(proxy + 10));
+            return out;
+        }
+    }
+    return out;
+})
+
 #endif

@@ -10,6 +10,7 @@
 #include "replace.h"
 #include "tags/tag_cache.h"
 
+#include <cmath>
 #include <cstdint>
 
 namespace
@@ -409,6 +410,189 @@ H3_REPLACE_INT(8233C5D0, object_damage_constraint_is_set, {
         return (mask & objects::ShiftBit(uint32_t(i))) != 0 ? 1u : 0u;
     }
     return 0u;
+})
+
+PPC_EXTERN_FUNC(sub_8209A3C8);  // (r3 object, r4 out) -> s32 (recompiled; writes through r4 only)
+PPC_EXTERN_FUNC(sub_820807A0);  // game globals check (recompiled, pure)
+PPC_EXTERN_FUNC(sub_822824A0);  // (r3 object) -> bool, through its +380 (recompiled, pure)
+
+// unit_weapon_feature_available(r3 object) -> for a biped, vehicle or
+// giant (header type bit in 4099): false when its current weapon (s8
+// +602 slot, +608.. weapons) has definition flag +428 bit 13, when
+// sub_8209A3C8 gives 1 (into a stack buffer) or its object flag +276 bit
+// 2 is set; else sub_822824A0 when sub_820807A0 holds, else true. 0 for
+// NONE and other types (name unconfirmed).
+H3_REPLACE_INT(822941D0, unit_weapon_feature_available, {
+    uint32_t object = ctx.r3.u32;
+    if (object == kNone)
+        return 0u;
+    uint32_t header = objects::ObjectHeader(ctx, object);
+    if ((objects::ShiftBit(objects::Load8(header + 3)) & 4099) == 0)
+        return 0u;
+    uint32_t data = objects::Load32(header + objects::kObjectHeaderData);
+    int32_t slot = objects::LoadS8(data + 602);
+    uint32_t weapon = slot == -1 ? kNone : objects::Load32(data + uint32_t(slot + 152) * 4);
+    if (weapon != kNone)
+    {
+        uint32_t definition = objects::RawTagAddress(objects::ObjectDefinition(ctx, weapon));
+        if ((objects::Load32(definition + 428) >> 13) & 1)
+            return 0u;
+    }
+    {
+        h3::native::GuestFrame frame(ctx, base, 16);
+        if (h3::native::Call(ctx, base, sub_8209A3C8, object, frame.Address(0)) == 1)
+            return 0u;
+    }
+    if ((objects::Load32(data + 276) >> 2) & 1)
+        return 0u;
+    if ((h3::native::Call(ctx, base, sub_820807A0) & 0xFF) == 0)
+        return 1u;
+    return h3::native::Call(ctx, base, sub_822824A0, object);
+})
+
+// object_get_collision_model_info(r3 out, r4 object) -> bool: false when
+// the object's definition has no model (+64 NONE) or its model no second
+// tag reference (hlmt +28: collision model, probably), with no stores;
+// else fills out with { object, model tag address, collision model tag
+// address, data + s16 +320 + (s16 +318 (less 16 with object flag bit 11)
+// / 10) * 8, data + s16 +316 } (tag addresses by tag table slot; name
+// unconfirmed).
+H3_REPLACE_STORES(8209F668, object_get_collision_model_info, {
+    uint32_t out = ctx.r3.u32, object = ctx.r4.u32;
+    uint32_t data = objects::ObjectData(ctx, object);
+    uint32_t definition = objects::RawTagAddress(objects::Load32(data));
+    uint32_t modelDatum = objects::Load32(definition + 64);
+    if (modelDatum == kNone)
+        return 0u;
+    uint32_t model = objects::RawTagAddress(modelDatum);
+    uint32_t collisionDatum = objects::Load32(model + 28);
+    if (collisionDatum == kNone)
+        return 0u;
+    uint32_t collision = objects::RawTagAddress(collisionDatum);
+    int32_t offset = objects::LoadS16(data + 318);
+    if (((objects::Load32(data + 4) >> 11) & 1) != 0)
+        offset -= 16;
+    if (run == h3::native::Run::Check)
+        stores.Watch(out, 20);
+    stores.Store32(out + 8, collision);
+    stores.Store32(out + 0, object);
+    stores.Store32(out + 4, model);
+    stores.Store32(out + 16, data + uint32_t(int32_t(objects::LoadS16(data + 316))));
+    stores.Store32(out + 12, data + uint32_t(int32_t(objects::LoadS16(data + 320))) + uint32_t(offset / 10) * 8);
+    return 1u;
+})
+
+// tag_block_iterator_new(r3 owner: +20 a tag datum, r4, r5 iterator) ->
+// r5, or 0 for a null r5 (no stores): initializes the iterator { +0 the
+// vtable 0x820022F4 (lis -32256 = 0x82000000, + 8948), +6 u16 1, +8 0,
+// +12 0, +16 the tag's address (by tag table slot), +20 r4 } (name
+// unconfirmed).
+H3_REPLACE_STORES(820B09F8, tag_block_iterator_new, {
+    constexpr uint32_t kIteratorVtable = 0x820022F4;
+    uint32_t iterator = ctx.r5.u32;
+    if (iterator == 0)
+        return 0u;
+    uint32_t tag = objects::RawTagAddress(objects::Load32(ctx.r3.u32 + 20));
+    if (run == h3::native::Run::Check)
+        stores.Watch(iterator, 24);
+    stores.Store32(iterator + 16, tag);
+    stores.Store32(iterator + 20, ctx.r4.u32);
+    stores.Store32(iterator + 8, 0);
+    stores.Store32(iterator + 12, 0);
+    stores.Store16(iterator + 6, 1);
+    stores.Store32(iterator + 0, kIteratorVtable);
+    return iterator;
+})
+
+// unit_get_builtin_function_value(r3 object, r4 function name string id,
+// r6 out real, r7 out u8) -> bool: false (no stores) for other names;
+// 482: s8 data +1715 times 0.1; 186: 1 while data +154 is 0 and +1170
+// isn't (else false); 476: 1 when u8 +1218 is 2, else 0; 570: the length
+// of the real vector at +120 over the definition's real +1056 (false
+// unless that is above 0). Stores the value clamped to [0, 1] and whether
+// it's above 0. Constants: lis -32254 = 0x82020000 + 11708 = 0x82022DBC
+// (0.1), - 2208 = 0x8202251C (0), - 3008 = 0x820221FC (1) (name
+// unconfirmed).
+H3_REPLACE_STORES(820EA3A0, unit_get_builtin_function_value, {
+    constexpr uint32_t kRealTenth = 0x82022DBC;
+    constexpr uint32_t kRealZero = 0x8202251C;
+    constexpr uint32_t kRealOne = 0x820221FC;
+    uint32_t data = objects::ObjectData(ctx, ctx.r3.u32);
+    uint32_t definition = objects::RawTagAddress(objects::Load32(data));
+    int32_t name = int32_t(ctx.r4.u32);
+    uint32_t outValue = ctx.r6.u32, outPositive = ctx.r7.u32;
+    double zero = double(objects::LoadFloat(kRealZero)), one = double(objects::LoadFloat(kRealOne));
+    double value = zero;
+    if (name == 570)
+    {
+        double scale = double(objects::LoadFloat(definition + 1056));
+        if (!(scale > zero))
+            return 0u;
+        double y = double(objects::LoadFloat(data + 124));
+        double x = double(objects::LoadFloat(data + 120));
+        double z = double(objects::LoadFloat(data + 128));
+        double yy = double(float(y * y));
+        double sum = double(float(x * x + yy));
+        sum = double(float(z * z + sum));
+        value = double(float(double(float(std::sqrt(sum))) / scale));
+    }
+    else if (name == 482)
+        value = double(float(double(float(double(objects::LoadS8(data + 1715)))) * double(objects::LoadFloat(kRealTenth))));
+    else if (name == 186)
+    {
+        if (objects::Load8(data + 154) != 0 || objects::Load8(data + 1170) == 0)
+            return 0u;
+        value = one;
+    }
+    else if (name == 476)
+    {
+        if (objects::Load8(data + 1218) == 2)
+            value = one;
+    }
+    else
+        return 0u;
+    double clamped = !(value > zero) ? zero : !(value < one) ? one : value;
+    if (run == h3::native::Run::Check)
+    {
+        if (outValue >= 0x10000)
+            stores.Watch(outValue, 4);
+        if (outPositive >= 0x10000)
+            stores.Watch(outPositive, 1);
+    }
+    stores.StoreFloat(outValue, float(clamped));
+    stores.Store8(outPositive, value > zero ? 1 : 0);
+    return 1u;
+})
+
+// object_get_root_mover(r3 out, r4 object) -> r3: climbs from the object
+// to its parent (+16) while the object has flag bit 26 (+4), its
+// definition lacks flag bit 19 (+248) and the parent's type (s8 +154) is
+// 0, 1 or 12 (bit mask 4099); stores { the object reached, the same, its
+// +12 } (name unconfirmed).
+H3_REPLACE_STORES(820A1CB8, object_get_root_mover, {
+    uint32_t out = ctx.r3.u32, object = ctx.r4.u32;
+    uint32_t data = objects::ObjectData(ctx, object);
+    for (int i = 0;; i++)
+    {
+        if (i > 4096)
+            return std::nullopt;  // a parent loop: the original never returns
+        uint32_t parent = objects::Load32(data + 16);
+        if (parent == kNone || ((objects::Load32(data + 4) >> 26) & 1) == 0)
+            break;
+        if ((objects::Load32(objects::RawTagAddress(objects::Load32(data)) + 248) >> 19) & 1)
+            break;
+        uint32_t type = uint32_t(int32_t(objects::LoadS8(objects::ObjectData(ctx, parent) + kObjectType)));
+        if ((objects::ShiftBit(type) & 4099) == 0)
+            break;
+        object = parent;
+        data = objects::ObjectData(ctx, object);
+    }
+    if (run == h3::native::Run::Check && out >= 0x10000)
+        stores.Watch(out, 12);
+    stores.Store32(out + 0, object);
+    stores.Store32(out + 4, object);
+    stores.Store32(out + 8, objects::Load32(data + 12));
+    return out;
 })
 
 #endif

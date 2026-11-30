@@ -1,0 +1,862 @@
+// Real math helpers: matrix4x3 transforms and construction, vector
+// rotation, clamping and perpendiculars, bounds and approach
+// (docs/ROADMAP.md 6.2, cseries math), decompiled as H3_REPLACE_STORES
+// (replace.h). Float code replicates the recompiler's ops: every single-
+// precision op rounds to float (Single), fmadds / fmsubs / fnmsubs are the
+// double expression rounded once, compares use the recompiled branch sense
+// (bgt / ble taken on NaN only for ble). Reads go through a StoreOverlay
+// so outputs aliasing inputs read what the original reads. real_matrix4x3:
+// +0 scale, +4 forward, +16 left, +28 up, +40 position. Names are guesses
+// from Halo's real_math ("name unconfirmed").
+
+#include "cseries/store_overlay.h"
+#include "objects/object_reads.h"
+#include "replace.h"
+
+#include <cmath>
+#include <cstdint>
+#include <cstring>
+#include <optional>
+
+namespace
+{
+    namespace objects = h3::native::objects;
+    using h3::native::GuestStores;
+    using h3::native::Run;
+    using h3::native::cseries::StoreOverlay;
+    using objects::Single;
+    using objects::SingleBits;
+
+    // lis -32254 = 0x82020000: + 9500 (0.0), + 8700 (1.0).
+    constexpr uint32_t kRealZero = 0x8202251C;
+    constexpr uint32_t kRealOne = 0x820221FC;
+
+    double Real(const StoreOverlay& memory, uint32_t address) { return double(memory.LoadFloat(address)); }
+    double Real(uint32_t address) { return double(objects::LoadFloat(address)); }
+
+    // stfs of a double register.
+    void StoreReal(StoreOverlay& memory, uint32_t address, double value) { memory.Store32(address, SingleBits(value)); }
+    // lfs then stfs of the word at from (a signaling NaN comes back quiet).
+    void CopyReal(StoreOverlay& memory, uint32_t address, uint32_t from)
+    {
+        memory.Store32(address, objects::FloatRegisterBits(memory.Load32(from)));
+    }
+    // lfs, fneg, stfs.
+    void CopyNegatedReal(StoreOverlay& memory, uint32_t address, uint32_t from)
+    {
+        memory.Store32(address, objects::FloatRegisterBits(memory.Load32(from)) ^ 0x80000000u);
+    }
+    // lfs, fneg, stfs of a register loaded earlier (its bits).
+    uint32_t NegatedBits(uint32_t bits) { return objects::FloatRegisterBits(bits) ^ 0x80000000u; }
+
+    // fnmsubs: -(a * b - c) rounded to single. The inner value goes
+    // through a volatile so clang can't rewrite the negation as c - a * b
+    // (a NaN would come out with the other sign).
+    double NegatedMultiplySubtract(double a, double b, double c)
+    {
+        volatile double inner = a * b - c;
+        return Single(-inner);
+    }
+
+    void Watch(GuestStores& stores, Run run, uint32_t address, uint32_t size)
+    {
+        if (run == Run::Check && address >= 0x10000)
+            stores.Watch(address, size);
+    }
+}
+
+// matrix4x3_transform_point(r3 matrix, r4 point, r5 out) -> r5: out =
+// position + forward * (x s) + left * (y s) + up * (z s), s = scale.
+H3_REPLACE_STORES(820ADE58, matrix4x3_transform_point, {
+    uint32_t m = ctx.r3.u32, p = ctx.r4.u32, out = ctx.r5.u32;
+    Watch(stores, run, out, 12);
+    StoreOverlay memory(stores);
+    double y = Real(memory, p + 4), z = Real(memory, p + 8), x = Real(memory, p + 0);
+    double scale = Real(memory, m + 0);
+    y = Single(y * scale);
+    z = Single(z * scale);
+    x = Single(x * scale);
+    for (uint32_t axis = 0; axis < 3; axis++)
+    {
+        uint32_t o = axis * 4;
+        double v = Single(Real(memory, m + 16 + o) * y);
+        v = Single(Real(memory, m + 28 + o) * z + v);
+        v = Single(Real(memory, m + 4 + o) * x + v);
+        v = Single(v + Real(memory, m + 40 + o));
+        StoreReal(memory, out + o, v);
+    }
+    return out;
+})
+
+// matrix4x3_transform_vector(r3 matrix, r4 vector, r5 out) -> r5: out =
+// forward * x + left * y + up * z, the vector scaled first unless the
+// scale is 1.
+H3_REPLACE_STORES(820ED598, matrix4x3_transform_vector, {
+    uint32_t m = ctx.r3.u32, v = ctx.r4.u32, out = ctx.r5.u32;
+    Watch(stores, run, out, 12);
+    StoreOverlay memory(stores);
+    double x = Real(memory, v + 0), y = Real(memory, v + 4), z = Real(memory, v + 8);
+    double scale = Real(memory, m + 0);
+    if (!(scale == Real(kRealOne)))
+    {
+        x = Single(scale * x);
+        y = Single(scale * y);
+        z = Single(scale * z);
+    }
+    for (uint32_t axis = 0; axis < 3; axis++)
+    {
+        uint32_t o = axis * 4;
+        double r = Single(Real(memory, m + 16 + o) * y);
+        r = Single(Real(memory, m + 28 + o) * z + r);
+        r = Single(Real(memory, m + 4 + o) * x + r);
+        StoreReal(memory, out + o, r);
+    }
+    return out;
+})
+
+// matrix4x3_from_forward_and_up(r3 out, r4 forward, r5 up) -> r3: scale
+// 1, forward and up copied, left = up x forward, position 0.
+H3_REPLACE_STORES(820F07D0, matrix4x3_from_forward_and_up, {
+    uint32_t out = ctx.r3.u32, f = ctx.r4.u32, u = ctx.r5.u32;
+    Watch(stores, run, out, 52);
+    StoreOverlay memory(stores);
+    StoreReal(memory, out + 0, Real(kRealOne));
+    for (uint32_t o = 0; o < 12; o += 4)
+        memory.Store32(out + 4 + o, memory.Load32(f + o));
+    double zero = Real(kRealZero);
+    double uy = Real(memory, u + 4), fx = Real(memory, f + 0), ux = Real(memory, u + 0);
+    double fy = Real(memory, f + 4), uz = Real(memory, u + 8), fz = Real(memory, f + 8);
+    double fxuy = Single(fx * uy), uzfy = Single(uz * fy), fzux = Single(fz * ux);
+    StoreReal(memory, out + 24, Single(ux * fy - fxuy));
+    StoreReal(memory, out + 16, Single(fz * uy - uzfy));
+    StoreReal(memory, out + 20, Single(uz * fx - fzux));
+    for (uint32_t o = 0; o < 12; o += 4)
+        memory.Store32(out + 28 + o, memory.Load32(u + o));
+    for (uint32_t o = 0; o < 12; o += 4)
+        StoreReal(memory, out + 40 + o, zero);
+    return out;
+})
+
+// vector3d_clamp_length(r3 vector, f1 length) -> 1 when the vector was
+// longer than f1 and is now scaled to it, else 0.
+H3_REPLACE_STORES(820E83C0, vector3d_clamp_length, {
+    uint32_t v = ctx.r3.u32;
+    double length = ctx.f1.f64;
+    double limit = Single(length * length);
+    double y = Real(v + 4), x = Real(v + 0), z = Real(v + 8);
+    double squared = Single(y * y);
+    squared = Single(x * x + squared);
+    squared = Single(z * z + squared);
+    if (!(squared > limit))
+        return 0;
+    Watch(stores, run, v, 12);
+    double scale = Single(length / Single(std::sqrt(squared)));
+    stores.Store32(v + 0, SingleBits(Single(x * scale)));
+    stores.Store32(v + 4, SingleBits(Single(y * scale)));
+    stores.Store32(v + 8, SingleBits(Single(z * scale)));
+    return 1;
+})
+
+// vector3d_rotate_about_axis(r3 vector, r4 axis, f1 sine, f2 cosine) ->
+// r3: Rodrigues' rotation in place, v cos + axis (axis . v)(1 - cos) -
+// (v x axis) sin.
+H3_REPLACE_STORES(8209B278, vector3d_rotate_about_axis, {
+    uint32_t v = ctx.r3.u32, a = ctx.r4.u32;
+    double sine = ctx.f1.f64, cosine = ctx.f2.f64;
+    Watch(stores, run, v, 12);
+    StoreOverlay memory(stores);
+    double ay = Real(memory, a + 4), ax = Real(memory, a + 0);
+    double vx = Real(memory, v + 0), vz = Real(memory, v + 8);
+    double f4 = Single(vx * cosine);
+    double az = Real(memory, a + 8);
+    double f31 = Single(ay * vz);
+    double f6 = Single(vx * az);
+    double f7 = Single(Real(kRealOne) - cosine);
+    double vy = Real(memory, v + 4);
+    double f8 = Single(ay * vy);
+    double f5 = Single(ax * vy);
+    double f3 = Single(ax * vx + f8);
+    double f10 = Single(vx * ay - f5);
+    f8 = Single(ax * vz - f6);
+    f6 = Single(vz * cosine);
+    double f12 = Single(az * vz + f3);
+    double f11 = Single(vy * az - f31);
+    f12 = Single(f12 * f7);
+    double r = Single(ax * f12 + f4);
+    r = NegatedMultiplySubtract(f11, sine, r);
+    // A NaN's sign and payload depend on which operand the host picks
+    // (the compiler may commute operands): the original answers those.
+    if (std::isnan(r))
+        return std::nullopt;
+    StoreReal(memory, v + 0, r);
+    r = Single(f12 * Real(memory, a + 4));
+    r = Single(vy * cosine + r);
+    r = NegatedMultiplySubtract(f8, sine, r);
+    if (std::isnan(r))
+        return std::nullopt;
+    StoreReal(memory, v + 4, r);
+    r = Single(Real(memory, a + 8) * f12 + f6);
+    r = NegatedMultiplySubtract(f10, sine, r);
+    if (std::isnan(r))
+        return std::nullopt;
+    StoreReal(memory, v + 8, r);
+    return v;
+})
+
+// vector3d_perpendicular(r3 vector, r4 out) -> r4: a vector perpendicular
+// to r3, zero in the component of r3's smallest magnitude: (0, z, -y),
+// (-z, 0, x) or (y, -x, 0).
+H3_REPLACE_STORES(820F7D68, vector3d_perpendicular, {
+    uint32_t v = ctx.r3.u32, out = ctx.r4.u32;
+    Watch(stores, run, out, 12);
+    StoreOverlay memory(stores);
+    uint32_t yBits = memory.Load32(v + 4), zBits = memory.Load32(v + 8);
+    double ax = std::fabs(Real(memory, v + 0)), ay = std::fabs(Real(memory, v + 4)), az = std::fabs(Real(memory, v + 8));
+    uint32_t zero = SingleBits(Real(kRealZero));
+    if (!(ax > ay) && !(ax > az))
+    {
+        memory.Store32(out + 0, zero);
+        CopyReal(memory, out + 4, v + 8);
+        CopyNegatedReal(memory, out + 8, v + 4);
+    }
+    else if (!(ay > az))
+    {
+        memory.Store32(out + 0, NegatedBits(zBits));
+        memory.Store32(out + 4, zero);
+        CopyReal(memory, out + 8, v + 0);
+    }
+    else
+    {
+        memory.Store32(out + 0, objects::FloatRegisterBits(yBits));
+        CopyNegatedReal(memory, out + 4, v + 0);
+        memory.Store32(out + 8, zero);
+    }
+    return out;
+})
+
+// real_rectangle3d_enclose_point(r3 bounds, r4 point) -> r3: widens
+// bounds (x0, x1, y0, y1, z0, z1) to contain the point.
+H3_REPLACE_STORES(82112CC8, real_rectangle3d_enclose_point, {
+    uint32_t bounds = ctx.r3.u32, point = ctx.r4.u32;
+    Watch(stores, run, bounds, 24);
+    StoreOverlay memory(stores);
+    for (uint32_t axis = 0; axis < 3; axis++)
+    {
+        uint32_t lower = bounds + axis * 8, upper = lower + 4, p = point + axis * 4;
+        if (Real(memory, lower) > Real(memory, p))
+            CopyReal(memory, lower, p);
+        if (Real(memory, upper) < Real(memory, p))
+            CopyReal(memory, upper, p);
+    }
+    return bounds;
+})
+
+// real_approach(r3 value, f1 target, f2 step) -> r3: value moves toward
+// the target by at most step (name unconfirmed).
+H3_REPLACE_STORES(820F0608, real_approach, {
+    uint32_t value = ctx.r3.u32;
+    double target = ctx.f1.f64, step = ctx.f2.f64;
+    Watch(stores, run, value, 4);
+    double current = Real(value);
+    double lowest = -step;
+    double difference = Single(target - current);
+    double clamped = difference > lowest ? difference : lowest;
+    double result;
+    if (!(clamped < step))
+        result = Single(current + step);
+    else if (!(difference > lowest))
+        result = Single(current + lowest);
+    else
+        result = Single(current + difference);
+    stores.Store32(value, SingleBits(result));
+    return value;
+})
+
+// ---------------------------------------------------------------------------
+// Batch 14: normalization (H3_REPLACE_STORES_FLOAT: length in f1, the unit
+// vector stored), matrix4x3 inverses, quaternion to matrix, the view
+// matrix. A NaN result (sign and payload depend on the host's operand
+// order) makes the original run, as for vector3d_rotate_about_axis.
+
+namespace
+{
+    // lis -32254 + 9500 + 9200: 1e-4, the smallest length / scale.
+    constexpr uint32_t kRealEpsilon = 0x8202490C;
+    // lis -32140 - 24124: -1e-4.
+    constexpr uint32_t kRealNegativeEpsilon = 0x8273A1C4;
+    // 0x820221FC + 8412: 2.0.
+    constexpr uint32_t kRealTwo = 0x820242D8;
+    // lis -32116 + 18140: the current view (render camera) pointer; +332
+    // its position, +344 forward, +356 up.
+    constexpr uint32_t kCurrentView = 0x828C46DC;
+
+    // The vector3d / vector2d normalize body: length (fsqrts of the sum of
+    // squares, y first) in f1; below 1e-4 nothing is stored and f1 is 0.
+    // With fallback (820D93F8), the short vector is replaced by the three
+    // words at fallback.
+    std::optional<float> Normalize(GuestStores& stores, Run run, uint32_t v, uint32_t components, std::optional<uint32_t> fallback)
+    {
+        double y = Real(v + 4), x = Real(v + 0);
+        double z = components == 3 ? Real(v + 8) : 0.0;
+        double squared = Single(y * y);
+        squared = Single(x * x + squared);
+        if (components == 3)
+            squared = Single(z * z + squared);
+        double length = Single(std::sqrt(squared));
+        if (std::fabs(length) < Real(kRealEpsilon))
+        {
+            if (fallback)
+            {
+                Watch(stores, run, v, 12);
+                StoreOverlay memory(stores);
+                for (uint32_t o = 0; o < 12; o += 4)
+                    memory.Store32(v + o, memory.Load32(*fallback + o));
+            }
+            return objects::LoadFloat(kRealZero);
+        }
+        double inverse = Single(Real(kRealOne) / length);
+        double out[3] = { Single(x * inverse), Single(y * inverse), Single(z * inverse) };
+        for (uint32_t i = 0; i < components; i++)
+            if (std::isnan(out[i]))
+                return std::nullopt;
+        if (std::isnan(length))
+            return std::nullopt;
+        Watch(stores, run, v, components * 4);
+        for (uint32_t i = 0; i < components; i++)
+            stores.Store32(v + i * 4, SingleBits(out[i]));
+        return float(length);
+    }
+
+    // The scale a matrix inverse divides by: 1e-4 below 1e-4 (and for
+    // NaN), -1e-4 between -1e-4 and 0.
+    double ClampedScale(double scale)
+    {
+        if (scale < Real(kRealZero))
+        {
+            double low = Real(kRealNegativeEpsilon);
+            return scale > low ? low : scale;
+        }
+        double high = Real(kRealEpsilon);
+        return scale > high ? scale : high;
+    }
+
+    // matrix4x3 inverse rotation applied to d (already translated) for
+    // 8209FB10 / 8209FBF0: scaled by 1 / scale unless the scale is 1, then
+    // dotted with forward, left and up (y, z, x order).
+    std::optional<uint32_t> InverseRotate(GuestStores& stores, Run run, uint32_t m, double dx, double dy, double dz, uint32_t out)
+    {
+        StoreOverlay memory(stores);
+        double scale = Real(memory, m + 0);
+        if (!(scale == Real(kRealOne)))
+        {
+            double inverse = Single(Real(kRealOne) / ClampedScale(scale));
+            dx = Single(inverse * dx);
+            dy = Single(inverse * dy);
+            dz = Single(inverse * dz);
+        }
+        double r[3];
+        for (uint32_t axis = 0; axis < 3; axis++)
+        {
+            uint32_t row = m + 4 + axis * 12;
+            double v = Single(Real(memory, row + 4) * dy);
+            v = Single(Real(memory, row + 8) * dz + v);
+            v = Single(Real(memory, row + 0) * dx + v);
+            if (std::isnan(v))
+                return std::nullopt;
+            r[axis] = v;
+        }
+        Watch(stores, run, out, 12);
+        for (uint32_t axis = 0; axis < 3; axis++)
+            stores.Store32(out + axis * 4, SingleBits(r[axis]));
+        return out;
+    }
+}
+
+// vector3d_normalize(r3 vector) -> f1 its length; scales it to unit
+// length unless the length is below 1e-4 (then f1 = 0, nothing stored)
+// (name unconfirmed).
+H3_REPLACE_STORES_FLOAT(8209B308, vector3d_normalize, {
+    return Normalize(stores, run, ctx.r3.u32, 3, std::nullopt);
+})
+
+// vector2d_normalize(r3 vector) -> f1 its length, as vector3d_normalize
+// for two components (name unconfirmed).
+H3_REPLACE_STORES_FLOAT(820AE678, vector2d_normalize, {
+    return Normalize(stores, run, ctx.r3.u32, 2, std::nullopt);
+})
+
+// vector3d_normalize_with_fallback(r3 vector, r4 fallback) -> f1 its
+// length; a vector shorter than 1e-4 is replaced by the fallback's words
+// (name unconfirmed).
+H3_REPLACE_STORES_FLOAT(820D93F8, vector3d_normalize_with_fallback, {
+    return Normalize(stores, run, ctx.r3.u32, 3, ctx.r4.u32);
+})
+
+// matrix4x3_inverse_transform_point(r3 matrix, r4 point, r5 out) -> r5:
+// (point - position) in the matrix's frame, divided by its scale (name
+// unconfirmed).
+H3_REPLACE_STORES(8209FB10, matrix4x3_inverse_transform_point, {
+    uint32_t m = ctx.r3.u32, p = ctx.r4.u32;
+    double dx = Single(Real(p + 0) - Real(m + 40));
+    double dy = Single(Real(p + 4) - Real(m + 44));
+    double dz = Single(Real(p + 8) - Real(m + 48));
+    return InverseRotate(stores, run, m, dx, dy, dz, ctx.r5.u32);
+})
+
+// matrix4x3_inverse_transform_vector(r3 matrix, r4 vector, r5 out) -> r5
+// (name unconfirmed).
+H3_REPLACE_STORES(8209FBF0, matrix4x3_inverse_transform_vector, {
+    uint32_t m = ctx.r3.u32, v = ctx.r4.u32;
+    return InverseRotate(stores, run, m, Real(v + 0), Real(v + 4), Real(v + 8), ctx.r5.u32);
+})
+
+// matrix4x3_inverse(r3 matrix, r4 out) -> r3 as it came: out = the
+// inverse of a scaled rigid transform (scale 1 / s, rotation transposed,
+// position -R^T p / s). Transcribed load for load and store for store:
+// out may be the matrix itself (name unconfirmed).
+H3_REPLACE_STORES(820F25A0, matrix4x3_inverse, {
+    uint32_t in = ctx.r3.u32, out = ctx.r4.u32;
+    Watch(stores, run, out, 52);
+    StoreOverlay memory(stores);
+    // A register loaded with lfs: its bits (stfs stores them quieted) and
+    // its value.
+    auto load = [&](uint32_t address) { return memory.Load32(address); };
+    auto value = [](uint32_t b) {
+        float f;
+        std::memcpy(&f, &b, sizeof(f));
+        return double(f);
+    };
+    auto store = [&](uint32_t address, uint32_t b) { memory.Store32(address, objects::FloatRegisterBits(b)); };
+    double scale = Real(memory, in + 0);
+    double tx = -Real(memory, in + 40), ty = -Real(memory, in + 44), tz = -Real(memory, in + 48);
+    double one = Real(kRealOne);
+    if (scale == one)
+        StoreReal(memory, out + 0, one);
+    else
+    {
+        double inverse = Single(one / ClampedScale(scale));
+        StoreReal(memory, out + 0, inverse);
+        tx = Single(inverse * tx);
+        ty = Single(inverse * ty);
+        tz = Single(inverse * tz);
+    }
+    store(out + 4, load(in + 4));
+    store(out + 20, load(in + 20));
+    store(out + 36, load(in + 36));
+    uint32_t in16 = load(in + 16), in8 = load(in + 8);
+    store(out + 16, in8);
+    store(out + 8, in16);
+    uint32_t in28 = load(in + 28), in12 = load(in + 12);
+    store(out + 28, in12);
+    double f6 = Single(value(in12) * tz);
+    double f8 = Real(memory, out + 4), f5 = Real(memory, out + 8);
+    store(out + 12, in28);
+    f5 = Single(f5 * tx);
+    uint32_t in32 = load(in + 32);
+    double f9 = Real(memory, out + 36), f7 = Real(memory, out + 20);
+    double f10 = Single(value(in8) * ty + f6);
+    f10 = Single(f8 * tx + f10);
+    double f13 = Single(Real(memory, out + 12) * tx);
+    uint32_t in24 = load(in + 24);
+    store(out + 32, in24);
+    f8 = Single(value(in24) * tz + f5);
+    store(out + 24, in32);
+    f13 = Single(f9 * tz + f13);
+    double f11 = Single(f7 * ty + f8);
+    double f0 = Single(value(in32) * ty + f13);
+    if (std::isnan(f10) || std::isnan(f11) || std::isnan(f0))
+        return std::nullopt;
+    StoreReal(memory, out + 40, f10);
+    StoreReal(memory, out + 44, f11);
+    StoreReal(memory, out + 48, f0);
+    return in;
+})
+
+// matrix3x3_from_quaternion(r3 out, r4 quaternion i j k w) -> r3: the
+// rotation matrix of the quaternion scaled by 2 / |q|^2 (0 when |q|^2 is
+// at most 1e-4): forward (1 - (yy + zz), xy + wz, xz - wy), left (xy - wz,
+// 1 - (xx + zz), yz + wx), up (xz + wy, yz - wx, 1 - (xx + yy)) (name
+// unconfirmed).
+H3_REPLACE_STORES(8209D0D0, matrix3x3_from_quaternion, {
+    uint32_t out = ctx.r3.u32, q = ctx.r4.u32;
+    double qy = Real(q + 4);
+    double f0 = Single(qy * qy);
+    double qx = Real(q + 0), qz = Real(q + 8), qw = Real(q + 12);
+    f0 = Single(qx * qx + f0);
+    f0 = Single(qz * qz + f0);
+    f0 = Single(qw * qw + f0);
+    double s = f0 > Real(kRealEpsilon) ? Single(Real(kRealTwo) / f0) : Real(kRealZero);
+    double sz = Single(qz * s), sy = Single(qy * s), sx = Single(qx * s);
+    double zz = Single(qz * sz), yy = Single(qy * sy), xx = Single(qx * sx);
+    double wy = Single(qw * sy), wx = Single(qw * sx), wz = Single(qw * sz);
+    double xy = Single(qx * sy), xz = Single(qx * sz), yz = Single(qy * sz);
+    double zzyy = Single(zz + yy), zzxx = Single(zz + xx), yyxx = Single(yy + xx);
+    double one = Real(kRealOne);
+    const std::pair<uint32_t, double> results[] = {
+        { 12, Single(xy - wz) },
+        { 24, Single(xz + wy) },
+        { 4, Single(xy + wz) },
+        { 28, Single(yz - wx) },
+        { 8, Single(xz - wy) },
+        { 0, Single(one - zzyy) },
+        { 16, Single(one - zzxx) },
+        { 20, Single(yz + wx) },
+        { 32, Single(one - yyxx) },
+    };
+    for (const auto& [offset, v] : results)
+        if (std::isnan(v))
+            return std::nullopt;
+    Watch(stores, run, out, 36);
+    for (const auto& [offset, v] : results)
+        stores.Store32(out + offset, SingleBits(v));
+    return out;
+})
+
+// matrix4x3_from_current_view(r3 out) -> r3: scale 1, the current view's
+// position (+332), forward (+344) and up (+356) copied as words, left = up
+// x forward (name unconfirmed).
+H3_REPLACE_STORES(82153830, matrix4x3_from_current_view, {
+    uint32_t out = ctx.r3.u32;
+    uint32_t camera = objects::Load32(kCurrentView) + 332;
+    Watch(stores, run, out, 52);
+    StoreOverlay memory(stores);
+    for (uint32_t o = 0; o < 12; o += 4)
+        memory.Store32(out + 40 + o, memory.Load32(camera + o));
+    for (uint32_t o = 0; o < 12; o += 4)
+        memory.Store32(out + 4 + o, memory.Load32(camera + 12 + o));
+    for (uint32_t o = 0; o < 12; o += 4)
+        memory.Store32(out + 28 + o, memory.Load32(camera + 24 + o));
+    double uy = Real(memory, out + 32), fx = Real(memory, out + 4), ux = Real(memory, out + 28);
+    double fxuy = Single(fx * uy);
+    double fy = Real(memory, out + 8), uz = Real(memory, out + 36), fz = Real(memory, out + 12);
+    double uzfy = Single(uz * fy), fzux = Single(fz * ux);
+    double l24 = Single(ux * fy - fxuy), l16 = Single(fz * uy - uzfy), l20 = Single(uz * fx - fzux);
+    if (std::isnan(l24) || std::isnan(l16) || std::isnan(l20))
+        return std::nullopt;
+    StoreReal(memory, out + 24, l24);
+    StoreReal(memory, out + 16, l16);
+    StoreReal(memory, out + 20, l20);
+    StoreReal(memory, out + 0, Real(kRealOne));
+    return out;
+})
+
+// ---------------------------------------------------------------------------
+// Batch 15: vector difference and projection, unit-length test, point to
+// segment distance, ray / sphere test, matrix3x3 transform, quaternion
+// lerp and normalize, a fast arctangent. Same conventions as above: the
+// recompiled ops transcribed in order, a NaN result (operand order of a
+// product decides its payload) makes the original run.
+
+namespace
+{
+    // lis -32252 - 21896: 0.001, the unit-length tolerance.
+    constexpr uint32_t kRealUnitTolerance = 0x8203AA78;
+    // lis -32256 + 2744: 2^-23 (FLT_EPSILON), + 2704: pi / 2, + 2808: 0.0,
+    // + 2904: pi. lis -32255 + 19928 / + 19924: the arctangent series'
+    // cubic and quintic coefficients.
+    constexpr uint32_t kRealFloatEpsilon = 0x82000AB8;
+    constexpr uint32_t kRealHalfPi = 0x82000A90;
+    constexpr uint32_t kRealZeroB = 0x82000AF8;
+    constexpr uint32_t kRealPi = 0x82000B58;
+    constexpr uint32_t kArctangentCubic = 0x82014DD8;
+    constexpr uint32_t kArctangentQuintic = 0x82014DD4;
+}
+
+// vector3d_subtract(r3 a, r4 b, r5 out) -> r3: out = a - b, component by
+// component (x, y, z: out may alias either) (name unconfirmed).
+H3_REPLACE_STORES(8213BE28, vector3d_subtract, {
+    uint32_t a = ctx.r3.u32, b = ctx.r4.u32, out = ctx.r5.u32;
+    Watch(stores, run, out, 12);
+    StoreOverlay memory(stores);
+    for (uint32_t o = 0; o < 12; o += 4)
+    {
+        double bv = Real(memory, b + o), av = Real(memory, a + o);
+        StoreReal(memory, out + o, Single(av - bv));
+    }
+    return a;
+})
+
+// vector3d_is_unit(r3 vector) -> whether |v|^2 - 1 is finite and within
+// 0.001 of 0 (name unconfirmed).
+H3_REPLACE_INT(8212B898, vector3d_is_unit, {
+    uint32_t v = ctx.r3.u32;
+    double y = Real(v + 4);
+    double squared = Single(y * y);
+    double x = Real(v + 0), z = Real(v + 8);
+    squared = Single(x * x + squared);
+    squared = Single(z * z + squared);
+    double difference = Single(squared - Real(kRealOne));
+    if ((SingleBits(difference) & 0x7F800000u) == 0x7F800000u)
+        return 0;
+    return std::fabs(difference) < Real(kRealUnitTolerance) ? 1u : 0u;
+})
+
+// point_segment_distance_squared(r3 point, r4 start, r5 delta) -> f1: the
+// squared distance from the point to start + t delta, t clamped to
+// [0, 1] (to start itself when |delta|^2 is at most 1e-4) (name
+// unconfirmed).
+H3_REPLACE_FLOAT(820D1230, point_segment_distance_squared, {
+    uint32_t p = ctx.r3.u32, s = ctx.r4.u32, d = ctx.r5.u32;
+    double dz = Real(d + 8), dx = Real(d + 0), dy = Real(d + 4);
+    double dzz = Single(dz * dz);
+    double dxx = Single(dx * dx);
+    double length = Single(dy * dy + dzz);
+    length = Single(length + dxx);
+    double result;
+    if (!(length > Real(kRealEpsilon)))
+    {
+        double ex = Single(Real(s + 0) - Real(p + 0));
+        double ez = Single(Real(s + 8) - Real(p + 8));
+        double ey = Single(Real(s + 4) - Real(p + 4));
+        ez = Single(ez * ez);
+        ex = Single(ex * ex + ez);
+        result = Single(ey * ey + ex);
+    }
+    else
+    {
+        double my = Single(Real(p + 4) - Real(s + 4));
+        double mz = Single(Real(p + 8) - Real(s + 8));
+        double mx = Single(Real(p + 0) - Real(s + 0));
+        double dot = Single(dz * mz);
+        double dd = Single(dz * dz);
+        dot = Single(dy * my + dot);
+        dd = Single(dy * dy + dd);
+        dot = Single(dx * mx + dot);
+        dd = Single(dd + dxx);
+        double t = Single(dot / dd);
+        double zero = Real(kRealZero), one = Real(kRealOne);
+        if (!(t > zero))
+            t = zero;
+        else if (!(t < one))
+            t = one;
+        t = -t;
+        double rx = Single(dx * t + mx);
+        double rz = Single(t * dz + mz);
+        double ry = Single(t * dy + my);
+        rz = Single(rz * rz);
+        rx = Single(rx * rx + rz);
+        result = Single(ry * ry + rx);
+    }
+    if (std::isnan(result))
+        return std::nullopt;
+    return float(result);
+})
+
+// matrix3x3_transform_vector(r3 matrix (forward, left, up), r4 vector, r5
+// out) -> r5: forward x + left y + up z (the vector copied first when it
+// is out itself) (name unconfirmed).
+H3_REPLACE_STORES(820F3050, matrix3x3_transform_vector, {
+    uint32_t m = ctx.r3.u32, v = ctx.r4.u32, out = ctx.r5.u32;
+    Watch(stores, run, out, 12);
+    StoreOverlay memory(stores);
+    // r4 == r5: the original reads a copy on its stack (below r1, never
+    // stored to again).
+    bool copied = v == out;
+    double copy[3] = { Real(memory, v + 0), Real(memory, v + 4), Real(memory, v + 8) };
+    auto component = [&](uint32_t i) { return copied ? copy[i] : Real(memory, v + i * 4); };
+    for (uint32_t axis = 0; axis < 3; axis++)
+    {
+        uint32_t o = axis * 4;
+        double first = axis == 0 ? component(1) : component(0);
+        double f0 = Single(Real(memory, m + (axis == 0 ? 12 : o)) * first);
+        double z = component(2);
+        f0 = Single(Real(memory, m + 24 + o) * z + f0);
+        double last = axis == 0 ? component(0) : component(1);
+        f0 = Single(Real(memory, m + (axis == 0 ? 0 : 12 + o)) * last + f0);
+        if (std::isnan(f0))
+            return std::nullopt;
+        StoreReal(memory, out + o, f0);
+    }
+    return out;
+})
+
+// ray_intersects_sphere(r3 origin, r4 direction, r5 center, f1 radius) ->
+// whether the origin is inside the sphere, or the ray points at it and
+// its nearer hit is within the direction's length (|d|^2 t^2 test) (name
+// unconfirmed).
+H3_REPLACE_INT(8209F098, ray_intersects_sphere, {
+    uint32_t o = ctx.r3.u32, d = ctx.r4.u32, c = ctx.r5.u32;
+    double radius = ctx.f1.f64;
+    double my = Single(Real(o + 4) - Real(c + 4));
+    double mz = Single(Real(o + 8) - Real(c + 8));
+    double mx = Single(Real(o + 0) - Real(c + 0));
+    double m2 = Single(my * my);
+    m2 = Single(mz * mz + m2);
+    m2 = Single(mx * mx + m2);
+    double outside = NegatedMultiplySubtract(radius, radius, m2);
+    double zero = Real(kRealZero);
+    if (outside < zero)
+        return 1;
+    double dy = Real(d + 4), dz = Real(d + 8), dx = Real(d + 0);
+    double b = Single(dy * my);
+    b = Single(dz * mz + b);
+    b = Single(dx * mx + b);
+    if (!(b < zero))
+        return 0;
+    double a = Single(dy * dy);
+    a = Single(dz * dz + a);
+    a = Single(dx * dx + a);
+    double ac = Single(a * outside);
+    double discriminant = Single(b * b - ac);
+    if (!(discriminant > zero))
+        return 0;
+    double near = Single(-a - b);
+    if (near < zero)
+        return 1;
+    near = Single(near * near);
+    return near < discriminant ? 1u : 0u;
+})
+
+// quaternion_interpolate(r3 a, r4 b, f1 t, r6 out): out = a (1 - t) + b t
+// componentwise, t negated when a . b < 0 (not normalized) (name
+// unconfirmed).
+H3_REPLACE_STORES(8210FCB0, quaternion_interpolate, {
+    uint32_t a = ctx.r3.u32, b = ctx.r4.u32, out = ctx.r6.u32;
+    double t = ctx.f1.f64;
+    Watch(stores, run, out, 16);
+    StoreOverlay memory(stores);
+    double ay = Real(memory, a + 4), by = Real(memory, b + 4);
+    double dot = Single(by * ay);
+    double bz = Real(memory, b + 8), az = Real(memory, a + 8);
+    double ax = Real(memory, a + 0), bx = Real(memory, b + 0);
+    double aw = Real(memory, a + 12), bw = Real(memory, b + 12);
+    double s = Single(Real(kRealOne) - t);
+    dot = Single(bz * az + dot);
+    dot = Single(bx * ax + dot);
+    dot = Single(aw * bw + dot);
+    if (dot < Real(kRealZero))
+        t = -t;
+    double x = Single(ax * s + Single(bx * t));
+    if (std::isnan(x))
+        return std::nullopt;
+    StoreReal(memory, out + 0, x);
+    double y = Single(s * Real(memory, a + 4));
+    y = Single(Real(memory, b + 4) * t + y);
+    if (std::isnan(y))
+        return std::nullopt;
+    StoreReal(memory, out + 4, y);
+    double z = Single(s * Real(memory, a + 8));
+    z = Single(Real(memory, b + 8) * t + z);
+    if (std::isnan(z))
+        return std::nullopt;
+    StoreReal(memory, out + 8, z);
+    double w = Single(t * Real(memory, b + 12));
+    w = Single(Real(memory, a + 12) * s + w);
+    if (std::isnan(w))
+        return std::nullopt;
+    StoreReal(memory, out + 12, w);
+    return ctx.r3.u32;
+})
+
+// quaternion_normalize(r3 quaternion) -> r3: scaled to unit length, or (0,
+// 0, 0, 1) when |q|^2 is not above 0 (name unconfirmed).
+H3_REPLACE_STORES(8210FD50, quaternion_normalize, {
+    uint32_t q = ctx.r3.u32;
+    double y = Real(q + 4);
+    double squared = Single(y * y);
+    double x = Real(q + 0), z = Real(q + 8), w = Real(q + 12);
+    double zero = Real(kRealZero);
+    squared = Single(x * x + squared);
+    squared = Single(z * z + squared);
+    squared = Single(w * w + squared);
+    Watch(stores, run, q, 16);
+    if (!(squared > zero))
+    {
+        uint32_t zeroBits = SingleBits(zero);
+        stores.Store32(q + 0, zeroBits);
+        stores.Store32(q + 4, zeroBits);
+        stores.Store32(q + 8, zeroBits);
+        stores.Store32(q + 12, SingleBits(Real(kRealOne)));
+        return q;
+    }
+    double inverse = Single(Real(kRealOne) / Single(std::sqrt(squared)));
+    double r[4] = { Single(x * inverse), Single(y * inverse), Single(z * inverse), Single(w * inverse) };
+    for (double v : r)
+        if (std::isnan(v))
+            return std::nullopt;
+    for (uint32_t i = 0; i < 4; i++)
+        stores.Store32(q + i * 4, SingleBits(r[i]));
+    return q;
+})
+
+// vector3d_project(r3 vector, r4 normal, r5 parallel or 0, r6
+// perpendicular or 0): parallel = normal (v . normal) (to the stack when
+// r5 is 0), perpendicular = v - parallel when r6 is set (name
+// unconfirmed).
+H3_REPLACE_STORES(82127D60, vector3d_project, {
+    uint32_t v = ctx.r3.u32, n = ctx.r4.u32, parallel = ctx.r5.u32, perpendicular = ctx.r6.u32;
+    if (parallel != 0)
+        Watch(stores, run, parallel, 12);
+    if (perpendicular != 0)
+        Watch(stores, run, perpendicular, 12);
+    StoreOverlay memory(stores);
+    // r5 = 0: the original's stack (r1 - 16, below r1: not recorded).
+    double local[3] = {};
+    auto storeParallel = [&](uint32_t i, double value) {
+        if (parallel != 0)
+            StoreReal(memory, parallel + i * 4, value);
+        else
+            local[i] = double(float(value));
+    };
+    auto loadParallel = [&](uint32_t i) { return parallel != 0 ? Real(memory, parallel + i * 4) : local[i]; };
+    double ny = Real(memory, n + 4), vy = Real(memory, v + 4);
+    double dot = Single(vy * ny);
+    double nx = Real(memory, n + 0), vx = Real(memory, v + 0);
+    double nz = Real(memory, n + 8), vz = Real(memory, v + 8);
+    dot = Single(vx * nx + dot);
+    dot = Single(nz * vz + dot);
+    double px = Single(nx * dot);
+    if (std::isnan(px))
+        return std::nullopt;
+    storeParallel(0, px);
+    double py = Single(dot * Real(memory, n + 4));
+    if (std::isnan(py))
+        return std::nullopt;
+    storeParallel(1, py);
+    double pz = Single(Real(memory, n + 8) * dot);
+    if (std::isnan(pz))
+        return std::nullopt;
+    storeParallel(2, pz);
+    if (perpendicular == 0)
+        return v;
+    for (uint32_t i = 0; i < 3; i++)
+    {
+        double p = loadParallel(i);
+        StoreReal(memory, perpendicular + i * 4, Single(Real(memory, v + i * 4) - p));
+    }
+    return v;
+})
+
+// arctangent2(f1 y, f2 x) -> f1: atan2 from the two-term series on the
+// smaller over the larger magnitude (name unconfirmed).
+H3_REPLACE_FLOAT(82612A88, arctangent2, {
+    double y = ctx.f1.f64, x = ctx.f2.f64;
+    double ay = std::fabs(y), ax = std::fabs(x);
+    double epsilon = Real(kRealFloatEpsilon);
+    double cubic = Real(kArctangentCubic), quintic = Real(kArctangentQuintic);
+    double angle;
+    if (ay > ax)
+    {
+        double ratio = Single(ax / Single(ay + epsilon));
+        double r2 = Single(ratio * ratio);
+        double r3 = Single(r2 * ratio);
+        angle = NegatedMultiplySubtract(r2, cubic, ratio);
+        angle = NegatedMultiplySubtract(r3, quintic, angle);
+        angle = Single(Real(kRealHalfPi) - angle);
+    }
+    else
+    {
+        double ratio = Single(ay / Single(ax + epsilon));
+        double r2 = Single(ratio * ratio);
+        double r3 = Single(r2 * ratio);
+        angle = NegatedMultiplySubtract(r2, cubic, ratio);
+        angle = NegatedMultiplySubtract(r3, quintic, angle);
+    }
+    double zero = Real(kRealZeroB);
+    if (x < zero)
+        angle = Single(Real(kRealPi) - angle);
+    double result = y < zero ? -angle : angle;
+    if (std::isnan(result))
+        return std::nullopt;
+    return float(result);
+})

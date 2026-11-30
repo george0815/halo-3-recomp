@@ -407,11 +407,15 @@ namespace h3::debug
                 {
                     close(fds[0]);
                     native::ForceOriginal() = originalOnly;
-                    alarm(30);
+                    alarm(10);  // calls take microseconds; a hang (often the original on stale wide-window state) costs this twice
                     for (const CallRecord* call : found->second)
                     {
                         alignas(0x40) PPCContext ctx{};
                         Restore(*call, ctx);
+                        // A zeroed csr makes enableFlushMode() write MXCSR with every
+                        // exception unmasked (SIGFPE on the next inexact op): seed it
+                        // from the host, as a guest thread's context is.
+                        ctx.fpscr.csr = ctx.fpscr.getcsr();
                         function(ctx, g_base);
                     }
                     ChildResult result{ 0, 0 };

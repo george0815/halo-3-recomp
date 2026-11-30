@@ -285,4 +285,35 @@ H3_REPLACE_INT(8235FB98, giant_is_buckling, {
     return current == buckle ? 1u : flag;
 })
 
+// giant_get_buckle_value(r3 giant) -> real: 0 (0x8202251C) unless the
+// giant is buckling (giant_is_buckling) with +13756 bit 2 clear; then the
+// s16 at +176 of its animation state (data + s16 +336) indexed by the
+// global at 0x8273DDF4 (6 bytes each) plus the +20 offset of the 300-byte
+// entry at 0x8279D458 its +116 selects (0-2), times the constant
+// sub_820E6368 initializes once from 0x82000A04 (read here, not stored:
+// guard bit at 0x827C88A4, value at 0x827C8888) (name unconfirmed).
+H3_REPLACE_FLOAT(8235E4A8, giant_get_buckle_value, {
+    constexpr uint32_t kRealZero = 0x8202251C;          // lis -32254 (0x82020000) + 9500
+    constexpr uint32_t kStateTables = 0x8279D458;       // lis -32134 (0x827A0000) - 11176
+    constexpr uint32_t kStateIndex = 0x8273DDF4;        // lis -32140 (0x82740000) - 8716
+    constexpr uint32_t kScaleGuard = 0x827C88A4;        // lis -32131 (0x827D0000) - 30556
+    constexpr uint32_t kScaleValue = 0x827C8888;        // 0x827D0000 - 30584
+    constexpr uint32_t kScaleInitial = 0x82000A04;      // lis -32256 (0x82000000) + 2564
+    uint32_t object = ctx.r3.u32;
+    uint32_t data = objects::ObjectData(ctx, object);
+    float zero = objects::LoadFloat(kRealZero);
+    if ((h3::native::Call(ctx, base, sub_8235FB98, object) & 0xFF) == 0)
+        return zero;
+    if ((objects::Load32(data + 13756) >> 2) & 1)
+        return zero;
+    uint32_t state = data + uint32_t(int32_t(objects::LoadS16(data + 336)));
+    uint32_t selector = objects::Load32(state + 116);
+    if (selector > 2)
+        return std::nullopt;  // the original reads through null
+    uint32_t offset = objects::Load32(kStateTables + selector * 300 + 20);
+    int32_t value = objects::LoadS16(state + objects::Load32(kStateIndex) * 6 + offset + 176);
+    float scale = (objects::Load32(kScaleGuard) & 1) ? objects::LoadFloat(kScaleValue) : objects::LoadFloat(kScaleInitial);
+    return float(double(float(double(int64_t(value)))) * double(scale));
+})
+
 #endif

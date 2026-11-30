@@ -493,4 +493,324 @@ H3_REPLACE_FLOAT(822FBB38, animation_channel_get_seconds_remaining, {
     return float(frames / double(rate > minimum ? rate : minimum));
 })
 
+namespace
+{
+    // sub_820E0028 (stores both through out pointers): the graph (guest
+    // address) an animation id names from the graph at graphAddress (its
+    // Inheritance List entry's graph, by tag table slot, or 0 for NONE
+    // and an index not below the list count (+128, signed)) and the
+    // animation's guest address in that graph's Animations (+132 the list,
+    // 48-byte entries, +12 the graph datum; +84 the animations, 136
+    // bytes, no bounds check). Both 0 for a negative animation index; the
+    // animation is 0 when the graph is. Guest memory only, as the
+    // original reads it.
+    struct GuestAnimation
+    {
+        uint32_t graph = 0;
+        uint32_t animation = 0;
+    };
+    GuestAnimation GuestFindAnimation(uint32_t graphAddress, uint32_t id)
+    {
+        int32_t animation = int16_t(uint16_t(id));
+        if (animation < 0)
+            return {};
+        int32_t inheritance = int16_t(uint16_t(id >> 16));
+        uint32_t graph = graphAddress;
+        if (inheritance != -1)
+        {
+            graph = 0;
+            if (inheritance < int32_t(objects::Load32(graphAddress + 128)))
+            {
+                uint32_t datum = objects::Load32(objects::Load32(graphAddress + 132) + uint32_t(inheritance) * 48 + 12);
+                if (datum != objects::kNone)
+                    graph = objects::RawTagAddress(datum);
+            }
+        }
+        if (graph == 0)
+            return {};
+        return { graph, objects::Load32(graph + 84) + uint32_t(animation) * kAnimationBytes };
+    }
+}
+
+// animation_graph_get_animation(r3 graph tag address, r4 animation id) ->
+// guest address of the animation the id names (GuestFindAnimation), 0 if
+// none (name unconfirmed).
+H3_REPLACE_INT(822FC408, animation_graph_get_animation, {
+    return GuestFindAnimation(ctx.r3.u32, ctx.r4.u32).animation;
+})
+
+PPC_EXTERN_FUNC(sub_822FCB30);  // animation resource member (graph, s16 group, s16 member) -> guest address; pure leaf
+
+// animation_graph_animation_has_resource_data(r3 graph tag address, r4
+// animation id) -> bool: the resource member of the animation the id names
+// (sub_822FCB30 with its s16 resource group +40 and member +42) has a
+// nonzero s16 at +14 (as animation_channel_has_resource_data; name
+// unconfirmed).
+H3_REPLACE_INT(8210A9F8, animation_graph_animation_has_resource_data, {
+    GuestAnimation found = GuestFindAnimation(ctx.r3.u32, ctx.r4.u32);
+    if (found.animation == 0)
+        return std::nullopt;  // the original reads through null
+    uint32_t group = uint32_t(int32_t(objects::LoadS16(found.animation + 40)));
+    uint32_t member = uint32_t(int32_t(objects::LoadS16(found.animation + 42)));
+    uint32_t data = h3::native::Call(ctx, base, sub_822FCB30, found.graph, group, member);
+    return objects::LoadS16(data + 14) != 0 ? 1u : 0u;
+})
+
+// animation_graph_animation_has_frame_events(r3 graph tag address, r4
+// animation id) -> bool: the animation the id names (GuestFindAnimation)
+// has a u16 at +36 or +38 that isn't 0xFFFF (their block indexes, frame
+// events or sound events probably); false for a negative animation index
+// (name unconfirmed).
+H3_REPLACE_INT(821021D0, animation_graph_animation_has_frame_events, {
+    if (int16_t(uint16_t(ctx.r4.u32)) < 0)
+        return 0u;
+    uint32_t animation = GuestFindAnimation(ctx.r3.u32, ctx.r4.u32).animation;
+    if (animation == 0)
+        return std::nullopt;  // the original reads through null
+    return objects::Load16(animation + 36) != 0xFFFF || objects::Load16(animation + 38) != 0xFFFF ? 1u : 0u;
+})
+
+PPC_EXTERN_FUNC(sub_82361B20);  // (r3 object, r4) -> r3; reads the object's animation state (recompiled, pure)
+
+// object_animation_mode_allows(r3 object) -> bool: true for NONE, while
+// the object's animation channel (object data + s16 +336) isn't playing
+// (sub_8211A238: active byte, graph not NONE, animation index below
+// 0x8000) or has byte +50 bit 2, or when its mode (+144) is neither 96
+// nor 97; for 96 whether sub_82361B20(object, 1) is 2, for 97 whether
+// it's 1 (name unconfirmed).
+H3_REPLACE_INT(82362A88, object_animation_mode_allows, {
+    uint32_t object = ctx.r3.u32;
+    if (object == objects::kNone)
+        return 1u;
+    uint32_t data = objects::ObjectData(ctx, object);
+    uint32_t channel = data + uint32_t(int32_t(objects::LoadS16(data + 336)));
+    uint32_t mode = objects::Load32(channel + 144);
+    bool playing = objects::Load8(channel + kChannelActive) != 0 && objects::Load32(channel + kChannelGraph) != objects::kNone &&
+        objects::Load16(channel + kChannelAnimation) < 0x8000;
+    if (!playing || ((objects::Load8(channel + 50) >> 2) & 1) != 0)
+        return 1u;
+    if (mode == 96)
+        return h3::native::Call(ctx, base, sub_82361B20, object, 1u) == 2 ? 1u : 0u;
+    if (mode == 97)
+        return h3::native::Call(ctx, base, sub_82361B20, object, 1u) == 1 ? 1u : 0u;
+    return 1u;
+})
+
+PPC_EXTERN_FUNC(sub_821214B0);  // animation_graph_find (r3 out {u16, s16}, r4 graph tag address, r5-r8 mode/class/type/action, ...); writes r3 and its own frame
+
+namespace
+{
+    // sub_821214B0's lookup: the s16 at +2 of the 4-byte result it writes
+    // (into a GuestFrame here, as the callers' stack buffer), negative when
+    // nothing matches. r9 / r10 are 0, as both callers pass them.
+    int32_t AnimationGraphFind(PPCContext& ctx, uint8_t* base, uint32_t graph, uint32_t a, uint32_t b, uint32_t c, uint32_t d)
+    {
+        h3::native::GuestFrame frame(ctx, base, 16);
+        uint32_t out = frame.Address(0);
+        h3::native::Call(ctx, base, sub_821214B0, out, graph, a, b, c, d, 0u, 0u);
+        return objects::LoadS16(out + 2);
+    }
+}
+
+// object_animation_exists(r3 object, r4 mode, r5, r6, r7) -> bool: the
+// object's animation graph (its animation state: data + s16 +336; +124 the
+// graph datum, by tag table slot) has an entry for (r4, r5, r6, r7)
+// (sub_821214B0's result +2 not negative). 226 in r4 / r5 / r6 means the
+// state's current one (+132 / +136 / +140); a mode of 1, or 226 with
+// NONE current, is 138 (name unconfirmed).
+H3_REPLACE_INT(82355460, object_animation_exists, {
+    uint32_t data = objects::ObjectData(ctx, ctx.r3.u32);
+    uint32_t state = data + uint32_t(int32_t(objects::LoadS16(data + 336)));
+    uint32_t mode = ctx.r4.u32, b = ctx.r5.u32, c = ctx.r6.u32, d = ctx.r7.u32;
+    if (mode == 226)
+    {
+        mode = objects::Load32(state + 132);
+        if (mode == objects::kNone)
+            mode = 138;
+    }
+    else if (mode == 1)
+        mode = 138;
+    if (b == 226)
+        b = objects::Load32(state + 136);
+    if (c == 226)
+        c = objects::Load32(state + 140);
+    uint32_t graph = objects::RawTagAddress(objects::Load32(state + 124));
+    return AnimationGraphFind(ctx, base, graph, mode, b, c, d) >= 0 ? 1u : 0u;
+})
+
+// animation_state_has_action_81_to_83(r3 animation state) -> bool: the
+// state's graph (+124) has an entry for its current mode, class and type
+// (+132, +136, +140) with action 81, 82 or 83 (string ids; name
+// unconfirmed).
+H3_REPLACE_INT(8228EC88, animation_state_has_action_81_to_83, {
+    uint32_t state = ctx.r3.u32;
+    uint32_t graph = objects::RawTagAddress(objects::Load32(state + 124));
+    for (uint32_t action : { 81u, 82u, 83u })
+        if (AnimationGraphFind(ctx, base, graph, objects::Load32(state + 132), objects::Load32(state + 136),
+                objects::Load32(state + 140), action) >= 0)
+            return 1u;
+    return 0u;
+})
+
+namespace
+{
+    // Frame event types (an animation's frame events: +44 count, +48 the
+    // guest address of 4-byte entries {u16 type, s16 frame}).
+    constexpr uint16_t kFrameEventSecondaryKeyframe = 1;
+
+    // sub_823619D0's answer for a channel: 0 when it isn't playing (active
+    // byte, graph not NONE, animation index below 0x8000) or its animation
+    // has no frame event of the type (primary keyframe for a nonzero low
+    // byte of primary, else secondary); otherwise 2 while the event's frame
+    // is past the channel's frame (+24, truncated), else 1. nullopt where
+    // the original reads through null (no animation found).
+    std::optional<uint32_t> ChannelKeyframeState(uint32_t channel, uint32_t primary)
+    {
+        if (objects::Load8(channel + kChannelActive) == 0 || objects::Load32(channel + kChannelGraph) == objects::kNone ||
+            objects::Load16(channel + kChannelAnimation) >= 0x8000)
+            return 0u;
+        uint32_t animation = GuestFindAnimation(objects::RawTagAddress(objects::Load32(channel + kChannelGraph)),
+            objects::Load32(channel + kChannelInheritance)).animation;
+        if (animation == 0)
+            return std::nullopt;
+        uint16_t type = (primary & 0xFF) != 0 ? kFrameEventPrimaryKeyframe : kFrameEventSecondaryKeyframe;
+        int32_t count = int32_t(objects::Load32(animation + 44));
+        uint32_t events = objects::Load32(animation + 48);
+        int32_t frame = -1;
+        for (int32_t i = 0; i < count; i++)
+            if (objects::Load16(events + uint32_t(i) * 4) == type)
+            {
+                frame = objects::LoadS16(events + uint32_t(i) * 4 + 2);
+                break;
+            }
+        if (frame == -1)
+            return 0u;
+        int32_t current = objects::TruncateToInt32(double(objects::LoadFloat(channel + kChannelFrame24)));
+        return frame > current ? 2u : 1u;
+    }
+
+    // sub_820DC770: the animation state has a graph (+124 not NONE), flag
+    // bit 6 of its u16 at +128, and a playing channel (name unconfirmed).
+    bool StateKeyframesEnabled(uint32_t state)
+    {
+        if (objects::Load32(state + 124) == objects::kNone || ((objects::Load16(state + 128) >> 6) & 1) == 0)
+            return false;
+        return objects::Load8(state + kChannelActive) != 0 && objects::Load32(state + kChannelGraph) != objects::kNone &&
+            objects::Load16(state + kChannelAnimation) < 0x8000;
+    }
+}
+
+// animation_channel_get_keyframe_state(r3 unused, r4 channel, r5 primary)
+// -> 0 none, 1 the keyframe is reached, 2 it's still ahead
+// (ChannelKeyframeState; name unconfirmed).
+H3_REPLACE_INT(823619D0, animation_channel_get_keyframe_state, {
+    return ChannelKeyframeState(ctx.r4.u32, ctx.r5.u32);
+})
+
+// animation_state_keyframes_enabled(r3 animation state) -> bool
+// (StateKeyframesEnabled; name unconfirmed).
+H3_REPLACE_INT(820DC770, animation_state_keyframes_enabled, {
+    return StateKeyframesEnabled(ctx.r3.u32) ? 1u : 0u;
+})
+
+// object_get_keyframe_state(r3 object, r4 primary) -> the object's
+// animation state (data + s16 +336) keyframe state (ChannelKeyframeState)
+// when StateKeyframesEnabled, else 0 (name unconfirmed).
+H3_REPLACE_INT(82361B20, object_get_keyframe_state, {
+    uint32_t data = objects::ObjectData(ctx, ctx.r3.u32);
+    uint32_t state = data + uint32_t(int32_t(objects::LoadS16(data + 336)));
+    if (!StateKeyframesEnabled(state))
+        return 0u;
+    return ChannelKeyframeState(state, ctx.r4.u32);
+})
+
+namespace
+{
+    // A float copied through a float register (lfs / stfs as recompiled:
+    // float -> double -> float): a signaling NaN comes back quiet.
+    uint32_t ThroughFloatRegister(uint32_t bits)
+    {
+        if ((bits & 0x7F800000u) == 0x7F800000u && (bits & 0x007FFFFFu) != 0)
+            bits |= 0x00400000u;
+        return bits;
+    }
+}
+
+// animation_graph_iterator_next(r3 animation state, r4 iterator) -> bool:
+// advances the iterator's s16 index (+42) through the 40-byte block at
+// +104 (count) / +108 (elements) of the state's graph (+124, by tag table
+// slot) and copies the element's fields into the iterator: false (and no
+// stores) past the end (name unconfirmed).
+H3_REPLACE_STORES(820DBA18, animation_graph_iterator_next, {
+    uint32_t iterator = ctx.r4.u32;
+    int32_t index = int16_t(uint16_t(objects::Load16(iterator + 42) + 1));
+    uint32_t graph = objects::RawTagAddress(objects::Load32(ctx.r3.u32 + 124));
+    if (index >= int32_t(objects::Load32(graph + 104)))
+        return 0u;
+    if (index < 0)
+        return std::nullopt;  // reads before the block
+    uint32_t element = objects::Load32(graph + 108) + uint32_t(index) * 40;
+    if (run == h3::native::Run::Check)
+        stores.Watch(iterator, 44);
+    stores.Store16(iterator + 42, uint16_t(index));
+    stores.Store16(iterator + 36, objects::Load16(element + 4));
+    stores.Store16(iterator + 38, objects::Load16(element + 6));
+    stores.Store32(iterator + 16, ThroughFloatRegister(objects::Load32(element + 20)));
+    stores.Store32(iterator + 12, ThroughFloatRegister(objects::Load32(element + 16)));
+    stores.Store32(iterator + 0, objects::Load32(element + 8));
+    stores.Store32(iterator + 8, ThroughFloatRegister(objects::Load32(element + 12)));
+    stores.Store32(iterator + 32, uint32_t(index));
+    stores.Store32(iterator + 4, objects::Load32(element + 24));
+    stores.Store32(iterator + 28, ThroughFloatRegister(objects::Load32(element + 36)));
+    stores.Store32(iterator + 24, ThroughFloatRegister(objects::Load32(element + 32)));
+    stores.Store32(iterator + 20, ThroughFloatRegister(objects::Load32(element + 28)));
+    return 1u;
+})
+
+// animation_channel_set_animation(r3 channel, r4 animation description or
+// null) -> bool: resets the channel's graph (+0) and its +4 to NONE, the
+// animation id (+8, +10) to -1 and +12 / +14 to 0, then copies them from
+// r4 when it has a graph (not NONE or 0) and an animation index below
+// 0x8000; with a NONE +4, the first word of the animation the id names
+// (GuestFindAnimation) when there is one. Returns whether the channel now
+// plays (active byte +17, graph not NONE, animation index below 0x8000)
+// (name unconfirmed).
+H3_REPLACE_STORES(820ED968, animation_channel_set_animation, {
+    uint32_t channel = ctx.r3.u32, source = ctx.r4.u32;
+    if (source != 0 && channel < source + 15 && source < channel + 15)
+        return std::nullopt;  // overlapping: the original's resets would change what it copies
+    if (run == h3::native::Run::Check)
+        stores.Watch(channel, 15);
+    uint32_t graph = objects::kNone;
+    uint16_t animation = 0xFFFF;
+    stores.Store32(channel + 0, objects::kNone);
+    stores.Store32(channel + 4, objects::kNone);
+    stores.Store16(channel + 8, 0xFFFF);
+    stores.Store16(channel + 10, 0xFFFF);
+    stores.Store16(channel + 12, 0);
+    stores.Store8(channel + 14, 0);
+    if (source != 0 && objects::Load32(source) != objects::kNone && objects::Load32(source) != 0 &&
+        objects::Load16(source + 10) < 0x8000)
+    {
+        graph = objects::Load32(source);
+        uint16_t inheritance = objects::Load16(source + 8);
+        animation = objects::Load16(source + 10);
+        uint32_t word4 = objects::Load32(source + 4);
+        stores.Store32(channel + 0, graph);
+        stores.Store16(channel + 8, inheritance);
+        stores.Store16(channel + 10, animation);
+        stores.Store16(channel + 12, objects::Load16(source + 12));
+        stores.Store32(channel + 4, word4);
+        stores.Store8(channel + 14, objects::Load8(source + 14));
+        if (word4 == objects::kNone)
+        {
+            uint32_t found = GuestFindAnimation(objects::RawTagAddress(graph), (uint32_t(inheritance) << 16) | animation).animation;
+            if (found != 0)
+                stores.Store32(channel + 4, objects::Load32(found));
+        }
+    }
+    bool playing = objects::Load8(channel + kChannelActive) != 0 && graph != objects::kNone && animation < 0x8000;
+    return playing ? 1u : 0u;
+})
+
 #endif
