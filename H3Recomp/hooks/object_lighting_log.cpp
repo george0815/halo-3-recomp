@@ -6,6 +6,7 @@
 // sampler is what fills p_lighting_constant_0-9 (ps c1-c10) and the dominant
 // light (c11, c13) for objects without cinematic lighting.
 #include "config/env.h"
+#include "cseries/trig.h"
 #include "memory.h"
 
 #include <chrono>
@@ -232,7 +233,9 @@ PPC_FUNC_IMPL(__imp__sub_82081358);
 PPC_FUNC(sub_82081358)
 {
     double x = ctx.f1.f64;
-    __imp__sub_82081358(ctx, base);
+    // The decompiled sin (cseries/trig.h; the recompiled original under
+    // H3_ORIGINAL=sin, on NaN or with flush-to-zero).
+    h3::native::cseries::CallSine(ctx, base, __imp__sub_82081358);
     if (h3::hooks::CheckTrigEnabled())
         h3::hooks::CheckTrig(false, x, ctx.f1.f64);
 }

@@ -15,7 +15,13 @@
 #include <cstdio>
 #include <mutex>
 #include <string>
+#include <unordered_map>
 #include <vector>
+
+namespace h3::hooks
+{
+    bool ContentFixes();  // hooks/tick_rate.h
+}
 
 namespace h3::native
 {
@@ -50,9 +56,18 @@ namespace h3::native
             const char* value = EnvString("H3_ORIGINAL");
             return value ? "," + std::string(value) + "," : std::string();
         }();
-        if (list == ",*,")
-            return !KeptNativeUnderAll(name);
-        return list.find("," + std::string(name) + ",") != std::string::npos;
+        if (list.empty())
+            return false;
+        // Decided once per name (per thread): searching a long list on
+        // every call slowed hot replacements enough to desync films during
+        // a bisect. Names are string literals, so the pointer is the key.
+        thread_local std::unordered_map<const char*, bool> decided;
+        auto found = decided.find(name);
+        if (found != decided.end())
+            return found->second;
+        bool original = list == ",*," ? !KeptNativeUnderAll(name) : list.find("," + std::string(name) + ",") != std::string::npos;
+        decided.emplace(name, original);
+        return original;
     }
 
     // H3_CHECK_NATIVE=1: run each native replacement and the original side
@@ -61,6 +76,16 @@ namespace h3::native
     {
         static const bool check = EnvFlag("H3_CHECK_NATIVE");
         return check;
+    }
+
+    // Whether this replacement is checked against its original
+    // (H3_CHECK_NATIVE): not a KeptNativeUnderAll one while the 60 Hz
+    // content fixes are on, since its fix is behavior the original doesn't
+    // have; the original standing would drop the fix and desync films
+    // recorded with it (oddball_lr under run_library.sh --native).
+    inline bool CheckNativeFor(const char* name)
+    {
+        return CheckNative() && !(KeptNativeUnderAll(name) && h3::hooks::ContentFixes());
     }
 
     // H3_CHECK_NATIVE bookkeeping for one replacement: counts checked calls

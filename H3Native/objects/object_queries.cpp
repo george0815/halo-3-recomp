@@ -284,7 +284,7 @@ H3_REPLACE_FLOAT(820EBA28, object_get_timer_fraction_remaining, {
     if (start == kNone)
         return float(zero);
     double duration = objects::LoadFloat(definition + 428);
-    if (duration <= double(objects::LoadFloat(kRealMinimum)))
+    if (!(duration > double(objects::LoadFloat(kRealMinimum))))  // ble: NaN returns 0
         return float(zero);
     uint32_t time = objects::TlsSlot(ctx, kTlsGameTimeGlobals);
     double ticksPerSecond = double(float(double(int64_t(objects::LoadS16(time + 4)))));
@@ -294,9 +294,10 @@ H3_REPLACE_FLOAT(820EBA28, object_get_timer_fraction_remaining, {
     int32_t elapsed = int32_t(objects::Load32(time + 12) - start) / ticks;
     double one = objects::LoadFloat(kRealOne);
     double fraction = double(float(one - double(float(double(int64_t(elapsed))))));
-    if (!(fraction <= zero) && fraction >= one)
+    // As the original's branches: NaN returns 0.
+    if (fraction > zero && !(fraction < one))
         return float(one);
-    if (fraction <= zero)
+    if (!(fraction > zero))
         return float(zero);
     return float(fraction);
 })
@@ -330,7 +331,7 @@ H3_REPLACE_INT(821BA530, object_update_due, {
     uint32_t object = objects::ObjectData(ctx, objectIndex);
     uint32_t kind = objects::Load8(objects::RawTagAddress(objects::Load32(object)) + 26);
     uint32_t index = kind == 0 ? 0 : kind >= 2 ? 2 : 1;
-    if (distance >= real(kLimits + index * 4))
+    if (!(distance < real(kLimits + index * 4)))  // bge: NaN returns 0
         return 0u;
     int32_t count = int32_t(objects::Load32(owner + 1368));
     if (count <= 0)
@@ -352,7 +353,7 @@ H3_REPLACE_INT(821BA530, object_update_due, {
     double rate = single(near * t);
     rate = single(far * rest + rate);
     rate = single(rate * real(time + 8));
-    if (rate <= real(kRealMinimum))
+    if (!(rate > real(kRealMinimum)))  // ble: NaN returns 0
         return 0u;
     double period = single(one / rate);
     double divisorReal = single(double(int64_t(divisor)));

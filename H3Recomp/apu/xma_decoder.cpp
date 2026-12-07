@@ -1289,6 +1289,15 @@ namespace h3::apu
         std::condition_variable g_wake;
         std::atomic<bool> g_pending{ false };
 
+        // H3_AUDIO_LOCKSTEP (testing; see apu/audio_system.cpp): no decoder
+        // thread; a kick decodes at once on the thread that kicks, so what the
+        // game finds decoded doesn't depend on the host's thread timing.
+        bool SynchronousDecode()
+        {
+            static const bool on = EnvFlag("H3_AUDIO_LOCKSTEP");
+            return on;
+        }
+
         // The decoder thread: works every kicked context, sleeping when idle.
         void Worker()
         {
@@ -1328,7 +1337,8 @@ namespace h3::apu
         // host order.
         uint32_t physical = GuestToPhysical(g_arrayBase);
         std::memcpy(g_base + kRegisterBase + kRegContextArrayAddress * 4, &physical, 4);
-        std::thread(Worker).detach();
+        if (!SynchronousDecode())
+            std::thread(Worker).detach();
     }
 
     // XMACreateContext: the first free context's guest address (0 if all
@@ -1364,6 +1374,11 @@ namespace h3::apu
         if (id >= kContextCount)
             return;
         g_contexts[id].Enable();
+        if (SynchronousDecode())
+        {
+            g_contexts[id].Work();
+            return;
+        }
         g_pending = true;
         g_wake.notify_one();
     }

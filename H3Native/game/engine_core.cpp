@@ -205,25 +205,37 @@ namespace
     constexpr uint32_t kMemoryRegion = 0x82945F50;
 }
 
+namespace
+{
+    // output_user_count_clamped (sub_8208B418): 1 unless
+    // game_can_use_flashlights()'s conditions hold, TLS 184's +5 byte and
+    // the players globals' +216 byte are clear; then the player mapping's
+    // active output user count (+180 s16) clamped to 1 .. 4.
+    uint32_t OutputUserCountClamped(const PPCContext& ctx)
+    {
+        namespace player_mapping = h3::native::game::player_mapping;
+        uint32_t globals = objects::TlsSlot(ctx, tls::kGameGlobals);
+        if (globals == 0 || objects::Load8(globals + kFlashlightsAllowed) == 0 || objects::Load8(globals + kInitializing) != 0 ||
+            objects::Load8(globals + kMapLoaded) == 0)
+            return 1;
+        uint32_t unknown = objects::TlsSlot(ctx, kTlsUnknown184);
+        if (unknown != 0 && objects::Load8(unknown + 5) != 0)
+            return 1;
+        if (objects::Load8(objects::TlsSlot(ctx, tls::kPlayersGlobals) + kPlayersGlobalsFlag216) != 0)
+            return 1;
+        int32_t count = objects::LoadS16(objects::TlsSlot(ctx, tls::kPlayerMappingGlobals) + player_mapping::kActiveOutputUserCount);
+        if (count <= 1)
+            return 1;
+        return count < 4 ? uint32_t(count) : 4u;
+    }
+}
+
 // output_user_count_clamped() -> 1 unless game_can_use_flashlights()'s
 // conditions hold, TLS 184's +5 byte and the players globals' +216 byte
 // are clear; then the player mapping's active output user count (+180
 // s16) clamped to 1 .. 4 (name unconfirmed).
 H3_REPLACE_INT(8208B418, output_user_count_clamped, {
-    namespace player_mapping = h3::native::game::player_mapping;
-    uint32_t globals = objects::TlsSlot(ctx, tls::kGameGlobals);
-    if (globals == 0 || objects::Load8(globals + kFlashlightsAllowed) == 0 || objects::Load8(globals + kInitializing) != 0 ||
-        objects::Load8(globals + kMapLoaded) == 0)
-        return 1;
-    uint32_t unknown = objects::TlsSlot(ctx, kTlsUnknown184);
-    if (unknown != 0 && objects::Load8(unknown + 5) != 0)
-        return 1;
-    if (objects::Load8(objects::TlsSlot(ctx, tls::kPlayersGlobals) + kPlayersGlobalsFlag216) != 0)
-        return 1;
-    int32_t count = objects::LoadS16(objects::TlsSlot(ctx, tls::kPlayerMappingGlobals) + player_mapping::kActiveOutputUserCount);
-    if (count <= 1)
-        return 1;
-    return count < 4 ? uint32_t(count) : 4u;
+    return OutputUserCountClamped(ctx);
 })
 
 // BaseFormatTimeOut(r3 out LARGE_INTEGER, r4 milliseconds) -> 0 for
@@ -250,4 +262,95 @@ H3_REPLACE_INT(8225E550, memory_region_contains, {
     if (set && address < base)
         return 0;
     return address <= base + size - 1 ? 1u : 0u;
+})
+
+// ---------------------------------------------------------------------------
+// Batch 17: 64-bit millisecond stamps, the output user of a controller, a
+// game globals predicate.
+
+namespace
+{
+    // The kernel's tick count (system_milliseconds, sub_82080608).
+    uint32_t SystemMilliseconds()
+    {
+        return objects::Load32(objects::Load32(kTimeStampBundleImport) + kTickCount);
+    }
+
+    // The tick count widened to 64 bits against the 64-bit stamp at TLS
+    // 312 +8: its high word, plus one when the low word wrapped below it;
+    // stored at TLS 312 + offset. Returns the tick count (r3 of the
+    // system_milliseconds call).
+    uint32_t StoreWidenedMilliseconds(const PPCContext& ctx, GuestStores& stores, Run run, uint32_t offset)
+    {
+        uint32_t now = SystemMilliseconds();
+        uint32_t record = objects::TlsSlot(ctx, kTlsOptionPair);
+        uint64_t previous = uint64_t(objects::Load32(record + 8)) << 32 | objects::Load32(record + 12);
+        uint64_t value = (previous & 0xFFFFFFFF00000000ull) | now;
+        if (int64_t(value) < int64_t(previous))
+            value += 1ull << 32;
+        if (run == Run::Check && record >= 0x10000)
+            stores.Watch(record + offset, 8);
+        stores.Store64(record + offset, value);
+        return now;
+    }
+
+    // lis -31980 + 488 + 10048: the output user of each controller (s32;
+    // negative: none).
+    constexpr uint32_t kControllerOutputUsers = 0x83142928;
+}
+
+// milliseconds_stamp(r3 record) -> the tick count, stored zero-extended
+// as the 64-bit +56 of r3 (name unconfirmed).
+H3_REPLACE_STORES(821423E8, milliseconds_stamp, {
+    uint32_t record = ctx.r3.u32;
+    uint32_t now = SystemMilliseconds();
+    if (run == Run::Check && record >= 0x10000)
+        stores.Watch(record + 56, 8);
+    stores.Store64(record + 56, now);
+    return now;
+})
+
+// milliseconds_stamp_widened_56() -> the tick count; TLS 312 +56 = the
+// tick count widened against TLS 312's 64-bit +8 (name unconfirmed).
+H3_REPLACE_STORES(82142500, milliseconds_stamp_widened_56, {
+    return StoreWidenedMilliseconds(ctx, stores, run, 56);
+})
+
+// milliseconds_stamp_widened_48() -> the tick count; the same into TLS
+// 312 +48 (name unconfirmed).
+H3_REPLACE_STORES(821421B8, milliseconds_stamp_widened_48, {
+    return StoreWidenedMilliseconds(ctx, stores, run, 48);
+})
+
+// controller_get_output_user(r3 controller) -> its output user (0x83142928
+// table) when it is below output_user_count_clamped(), else 4; 4 also for
+// game mode 3, no active output users, controller -1 or 255, or a negative
+// entry (name unconfirmed).
+H3_REPLACE_INT(8208B370, controller_get_output_user, {
+    namespace game_globals = h3::native::game::game_globals;
+    namespace player_mapping = h3::native::game::player_mapping;
+    int32_t controller = ctx.r3.s32;
+    if (int32_t(objects::Load32(objects::TlsSlot(ctx, tls::kGameGlobals) + game_globals::kOptions)) == 3)
+        return 4;
+    if (objects::LoadS16(objects::TlsSlot(ctx, tls::kPlayerMappingGlobals) + player_mapping::kActiveOutputUserCount) <= 0)
+        return 4;
+    if (controller == -1 || controller == 255)
+        return 4;
+    int32_t user = int32_t(objects::Load32(kControllerOutputUsers + (uint32_t(controller) << 2)));
+    if (user < 0)
+        return 4;
+    return user < int32_t(OutputUserCountClamped(ctx)) ? uint32_t(user) : 4u;
+})
+
+// game_globals_option_304_active_not_3() -> whether the game globals
+// exist, are initializing or have a map loaded, and their +320 s16 is
+// neither 0 nor 3 (name unconfirmed).
+H3_REPLACE_INT(821B8C30, game_globals_option_304_active_not_3, {
+    uint32_t globals = objects::TlsSlot(ctx, tls::kGameGlobals);
+    if (globals == 0)
+        return 0;
+    if (objects::Load8(globals + kInitializing) == 0 && objects::Load8(globals + kMapLoaded) == 0)
+        return 0;
+    int16_t option = objects::LoadS16(globals + kOption304);
+    return option != 0 && option != 3 ? 1u : 0u;
 })

@@ -251,20 +251,7 @@ H3_REPLACE_STORES(821EC830, data_array_connect, {
     uint32_t slot = ctx.r3.u32, array = ctx.r4.u32;
     if (run == Run::Check && slot >= 0x10000)
         stores.Watch(slot, 4);
-    if (array != 0)
-    {
-        uint32_t offset = Load32(array + da::kElementsOffset);
-        if (offset == 0)
-            stores.Store32(array + da::kElements, 0);
-        else if (Load32(array + da::kElements) != array + offset)
-            stores.Store32(array + da::kElements, array + offset);
-        offset = Load32(array + da::kActiveBitsOffset);
-        if (offset == 0)
-            stores.Store32(array + da::kActiveBits, 0);
-        else if (Load32(array + da::kActiveBits) != array + offset)
-            stores.Store32(array + da::kActiveBits, array + offset);
-    }
-    stores.Store32(slot, array);
+    h3::native::cseries::DataArrayConnect(stores, slot, array);
     return slot;
 })
 
@@ -320,9 +307,26 @@ H3_REPLACE_STORES(820AAE70, datum_new, {
 // element after index (the index taken as 16 bits), -1 for none (name
 // unconfirmed).
 H3_REPLACE_INT(820D04C8, data_next_handle, {
-    uint32_t array = ctx.r3.u32;
-    int32_t index = h3::native::cseries::DataNextIndex(array, int32_t((ctx.r4.u32 + 1) & 0xFFFF));
-    if (index == -1)
+    return h3::native::cseries::DataNextHandle(ctx.r3.u32, ctx.r4.u32);
+})
+
+// ---------------------------------------------------------------------------
+// Batch 17: a handle cursor over one game state array.
+
+// tls108_array_cursor_next(r3 cursor) -> the cursor's handle, -1 when it
+// is -1 or TLS 336's +0 byte is clear; advances *r3 to the next active
+// handle of the TLS 108 data array (data_next_handle) (name unconfirmed).
+H3_REPLACE_STORES(820D45D0, tls108_array_cursor_next, {
+    constexpr uint32_t kTlsGate = 336;
+    constexpr uint32_t kTlsArray = 108;
+    uint32_t cursor = ctx.r3.u32;
+    if (Load8(objects::TlsSlot(ctx, kTlsGate)) == 0)
         return 0xFFFFFFFFu;
-    return uint32_t(Load16(h3::native::cseries::DataElement(array, uint32_t(index)))) << 16 | uint32_t(index);
+    uint32_t handle = Load32(cursor);
+    if (handle == 0xFFFFFFFFu)
+        return 0xFFFFFFFFu;
+    if (run == Run::Check && cursor >= 0x10000)
+        stores.Watch(cursor, 4);
+    stores.Store32(cursor, h3::native::cseries::DataNextHandle(objects::TlsSlot(ctx, kTlsArray), handle));
+    return handle;
 })

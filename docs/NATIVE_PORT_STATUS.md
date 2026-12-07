@@ -12,8 +12,8 @@ aren't in the repository.
 
 ## Progress
 
-As of 2026-11-30: **467 of the game's 22,400 functions rewritten** (2.08%),
-**425 of them verified** by replaying recorded calls through both versions
+As of 2026-12-01: **692 of the game's 22,400 functions rewritten** (3.09%),
+**650 of them verified** by replaying recorded calls through both versions
 (the rest have no recorded calls yet). Charts, history and the numbers per
 subsystem: [Port progress](progress.html). To update the site:
 `tools/re/publish_progress.sh` (replays the recordings, regenerates
@@ -44,18 +44,23 @@ between porting batches: work in progress counts as rewritten.
    --leaf-pure`, most-called first. Workflow below. The pool of readers
    with recorded calls ran out after batch 12 (the rest write game
    state: 6.4); the leftover no-call readers need new recordings.
-4. **Foundations (6.2), started 2026-11-30.** 95 functions in
-   `H3Native/cseries/` (data arrays, strings/CRT, real math and
-   conversions, random, bit vectors, CRC, bitstreams, hash tables) and
-   `H3Native/game/` (`game_time.cpp`, `engine_core.cpp`,
-   `engine_records.cpp`: tick count, thread id, last error), all checked
-   by call replay. Math functions returning a double in f1 (sine, cosine,
-   exp, tan, atan2, pow, floor, ceil) wait on a double replacement kind. Shared
-   helpers: `cseries/data_array.h`, `cseries/store_overlay.h`. Found by
-   ranking recorded functions by static callers (see the port log).
-   Functions that return f1 and also store (`vector3d_normalize` and
-   others) use `H3_REPLACE_STORES_FLOAT` (added 2026-11-30).
-5. Then 6.4 simulation, with readers ported as part of each subsystem.
+4. **Foundations (6.2): done 2026-12-01** (batches 13-18, 284
+   functions, all checked by call replay). `H3Native/cseries/` (data
+   arrays, strings/CRT, real math, vectors, conversions, function
+   evaluators, the CRT math library bit for bit: sin, cos, exp, log,
+   fmod, pow, atan2, ...; random, bit vectors, CRC, bitstreams, hash
+   tables, linked lists, heap queries) and `H3Native/game/` (game time,
+   engine core, records, game-state connect thunks). sin / cos are called
+   from their hooks (`cseries/trig.h`). Left on purpose: memcpy/memset,
+   atomics and locks, vsnprintf; left for new recordings: bitstream
+   encoders and ~50 thunks with no recorded calls.
+5. **Simulation (6.4)** started 2026-12-01, subsystem by subsystem, with
+   the remaining tag readers ported as part of each. Objects first:
+   batch 19 ported 36 (state writers in `objects/object_state_writers.cpp`,
+   iterators in `objects/object_iterators.cpp`). Rule for game-state
+   writers: a native body has no effect beyond its recorded stores (no
+   recompiled callee with side effects), since `H3_CHECK_NATIVE` runs the
+   original as well.
 
 ## What exists
 
@@ -69,7 +74,7 @@ between porting batches: work in progress counts as rewritten.
 | Tag cache | `H3Native/tags/tag_cache.{h,cpp}` | whole map converted at load, lock-free published snapshot, `TagBySlotOf<T>`, `TagPartBySlot<Part>`, `GlobalScenario()`, `GlobalGameGlobals()`; `H3_CHECK_TAGS` reports |
 | Decompiled tag system | `H3Native/tags/tags.cpp` (`tag_get` 82087AF0), `H3Native/cache/cache_file_tags.cpp` (load 821A11D0 / unload 821A17E8) | `H3_ORIGINAL=tag_get`, `=cache_file_tags` |
 | Calling recompiled code | `H3Native/guest_call.h` | `Call`, `CallIndirect`, `GuestFrame` |
-| Replacements | `H3Native/replace.h`, `H3Native/native.h` | `H3_REPLACE_INT/FLOAT(address, name, { body })`, `H3_REPLACE_STORES` / `H3_REPLACE_STORES_FLOAT` for functions that store: body returns optional (nullopt = run the original) |
+| Replacements | `H3Native/replace.h`, `H3Native/native.h` | `H3_REPLACE_INT/FLOAT(address, name, { body })`, `H3_REPLACE_DOUBLE` / `H3_REPLACE_INT64` for full-width results, `H3_REPLACE_STORES` / `H3_REPLACE_STORES_FLOAT` / `H3_REPLACE_STORES_DOUBLE` for functions that store: body returns optional (nullopt = run the original) |
 | Readers | `H3Native/{ai,cinematics,effects,game,interface,items,objects,render,scenario,sound,structures,units,vehicles,weapons}/` (`objects/object_access.h`, `objects/object_reads.h`: shared guest reads) | 368 functions |
 | RE tools | `tools/re/tag_readers.py` (annotates a function's tag reads), `tools/re/layout_query.py` (which groups have a field at an offset); `tools/re/progress.py` (progress per subsystem, the [progress page](progress.html)'s data) | |
 

@@ -5,6 +5,7 @@
 
 #ifdef H3_HAVE_TAG_LAYOUTS
 
+#include "cseries/data_array.h"
 #include "guest_call.h"
 #include "objects/object_reads.h"
 #include "replace.h"
@@ -115,6 +116,64 @@ H3_REPLACE_INT(82134E68, output_user_find_state_flag_entry, {
     if (i >= count)
         i = 0;
     return objects::Load32(entry + 120) + uint32_t(i) * 96;
+})
+
+// player_get_descriptor_value(r3 player index, r4 a, r5 b, r6 object, r7
+// out) -> whether the word stored to *out is positive; 0 with no store
+// when neither a nor b has its +8 set. b's then a's +12 block (when +8 is
+// set): its u16 +16 bits 0-3 pick the player's word (TLS 220, 10368 bytes
+// per player) +8096 / +8100 / +8104 / +8108; else with bit 1 of its u16
+// +24, the value paired with the object's definition (the object as a
+// weapon, type mask 4; object_try_and_get_and_verify_type inlined) in the
+// player's +8068 table of (key, value) words, +8092 entries; 0 without
+// one. Neither: the other block, then 0 (name unconfirmed).
+H3_REPLACE_STORES(82136D30, player_get_descriptor_value, {
+    constexpr uint32_t kTlsPlayerRecords = 220;
+    constexpr uint32_t kPlayerRecordBytes = 10368;
+    namespace cseries = h3::native::cseries;
+    uint32_t player = ctx.r3.u32, object = ctx.r6.u32, out = ctx.r7.u32;
+    uint32_t a = objects::Load32(ctx.r4.u32 + 8) != 0 ? objects::Load32(ctx.r4.u32 + 12) : 0;
+    uint32_t b = objects::Load32(ctx.r5.u32 + 8) != 0 ? objects::Load32(ctx.r5.u32 + 12) : 0;
+    if (a == 0 && b == 0)
+        return 0u;
+    if (run == h3::native::Run::Check && out >= 0x10000)
+        stores.Watch(out, 4);
+    uint32_t record = objects::TlsSlot(ctx, kTlsPlayerRecords) + player * kPlayerRecordBytes;
+    auto answer = [&](uint32_t value) {
+        stores.Store32(out, value);
+        return int32_t(value) > 0 ? 1u : 0u;
+    };
+    for (uint32_t block : { b, a })
+    {
+        if (block == 0)
+            continue;
+        uint32_t flags = objects::Load16(block + 16);
+        for (uint32_t bit = 0; bit < 4; bit++)
+            if (flags & (1u << bit))
+                return answer(objects::Load32(record + 8096 + bit * 4));
+        if ((objects::Load16(block + 24) & 2) == 0)
+            continue;
+        uint32_t value = 0;
+        int32_t count = int32_t(objects::Load32(record + 8092));
+        if (object != objects::kNone && count > 0)
+        {
+            uint32_t array = objects::TlsSlot(ctx, objects::kTlsObjects);
+            uint32_t header = cseries::DatumTryAndGet(array, object);
+            uint32_t type = header != 0 ? objects::Load8(header + 3) & 63u : 32;
+            if (header != 0 && type < 32 && ((1u << type) & 4) != 0)
+            {
+                uint32_t key = objects::Load32(objects::Load32(header + 12));
+                for (int32_t i = 0; i < count; i++)
+                    if (objects::Load32(record + 8068 + uint32_t(i) * 8) == key)
+                    {
+                        value = objects::Load32(record + 8068 + uint32_t(i) * 8 + 4);
+                        break;
+                    }
+            }
+        }
+        return answer(value);
+    }
+    return 0u;
 })
 
 #endif

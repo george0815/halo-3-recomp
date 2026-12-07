@@ -542,7 +542,7 @@ H3_REPLACE_INT(820CF038, path_machine_reference_open, {
         return 1u;
     if (objects::LoadFloat(device + 372) > objects::LoadFloat(kRealHalf))
         return 1u;
-    if (objects::LoadFloat(device + 360) <= objects::LoadFloat(kRealZero))
+    if (!(objects::LoadFloat(device + 360) > objects::LoadFloat(kRealZero)))  // ble: NaN returns 0
         return 0u;
     return (objects::Load32(device + 552) & 1) ? 0u : 1u;
 })

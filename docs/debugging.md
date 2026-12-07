@@ -101,7 +101,7 @@ Environment variables:
 | `H3_LOG_SLOW=1` | Log shader translations, pipeline creations and texture uploads that take 20 ms or more (pipelines with their shaders' cache names) |
 | `H3_DUMP_GLSL=1` | Write each translated shader's GLSL to the working directory as `<cache name>.glsl` |
 | `H3_DUMP_MEMORY=<frame>:<address>:<bytes>[,...]` | Save guest memory at that swap as `mem_<frame>_<address>.bin` (hex address; below 0x80000000 physical, otherwise a guest address such as the executable's data) |
-| `H3_WATCH_WRITES=<first>-<last>:<physical address>:<bytes>` | Linux: write-protect that range during those frames and log every host instruction that writes it to `write_watch.txt` (offsets into the executable; `addr2line`/`nm` them) |
+| `H3_WATCH_WRITES=<first>-<last>:<physical address>:<bytes>` | Linux: write-protect that range during those frames and log every host instruction that writes it to `write_watch.txt` (offsets into the executable; `addr2line`/`nm` them), with each one's first and last frame and level time and the first watched word after its last write; flushed every 300 frames. `v<guest address>` watches a guest address instead |
 | `H3_PROFILE=<first>-<last>` | Sample host CPU time between those frames into `profile.txt`; `tools/h3profile.py` symbolizes it. With `H3_PROFILE_STACKS=1` it also attributes time in libraries to the calling function |
 | `H3_PROFILE_WALL=1` | With `H3_PROFILE`: sample only the command processor thread, 1000 times per wall-clock second whether it runs or not, so time it spends blocked (GPU driver, fences, locks) shows up in the blocking call |
 | `H3_GPU_TIMING=<frame>` | From that swap on, run each draw flush and each labelled piece of other GPU work (resolves, copies, restores, carry-overs, memexport) alone on the GPU and wait for it, logging GPU ms per frame by flush and label (`[gpu timing]`). Slow; trustworthy for large passes, while waiting after many small dispatches inflates their numbers |
@@ -112,6 +112,8 @@ Environment variables:
 | `H3_RANDOM_SEED=<n>` | Fixed random seeds (XNetRandom, the game's clock-based seeds, the local random seed at level start, a seed of its own for the particle thread): the game state lands at the same address and replays compare word for word (`tools/films/`) |
 | `H3_LOCKSTEP=1` | Exactly one game tick per frame (the game runs as fast as frames finish), so per-frame state replays alike |
 | `H3_LOCKSTEP_TICKS=<n>` | Exactly n game ticks per frame (testing multi-tick frames) |
+| `H3_AUDIO_LOCKSTEP=1` | With `H3_LOCKSTEP`: audio advances by game time (each frame's ticks worth of audio frames, mixed before the ticks run) and XMA decodes when kicked, instead of on a real-time clock and a decoder thread. How far sounds have played at a tick then doesn't depend on host speed (a sound's slot is freed when it finishes, and the next sound's handle lands in game state). No sound output. Not on in film replays: it did not make covenant deterministic |
+| `H3_LOG_SOUND_SLOTS=1` | Logs the looping sound instance array (TLS 4) as sounds take and free slots, with the game tick (`hooks/sound_slot_log.cpp`) |
 | `H3_CAPTURE_LEVEL_TICK=<n>` | F9 capture (F10 with `H3_CAPTURE_DEEP=1`) when the first level's game tick reaches n: live runs drift by hundreds of frames, level ticks don't (one deep capture per run: cutscenes keep real time through the freeze) |
 | `H3_STATE_HASH=<file>` | Append `<copy> <tick> <hash>` for every per-tick game state copy: a checksum of the 4 MB game state per tick (`tools/films/`) |
 | `H3_STATE_MASK=<file>` | Leave the cosmetic state that file names (data arrays, object fields, words; learned by `tools/films/learn_mask.py`) out of `H3_STATE_HASH` |
@@ -171,6 +173,7 @@ switch for the area it's in and report whether it changes.
 | Variable | Turns off |
 |---|---|
 | `H3_NO_60HZ_FIXES=1` | The 60 Hz content fixes (weapon fire rates, camera shake, exposure, physics step, AI bursts...); the tick rate stays |
+| `H3_NO_EVENT_PAYLOAD_FIX=1` | Zeroing the AI event record bytes the game leaves uninitialized (`hooks/event_payload_init.cpp`); without it, film replays depend on stale stack contents |
 | `H3_NO_STRUCTURED_SHADERS=1` | Structured shader control flow (back to the slower-compiling state machine) |
 | `H3_NO_REGISTER_LOD=1` | Explicit texture LOD (shaders that pick their own mip level) |
 | `H3_NO_WEIGHTS_OFFSET=1` / `H3_NO_SNAP_WEIGHTED_TAPS=1` | The shadow filtering fixes (weights offset; taps snapped to guest texels at a render scale) |

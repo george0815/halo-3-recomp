@@ -22,6 +22,7 @@
 
 #include "hooks/tick_rate.h"
 #include "hooks/random_seed.h"
+#include "apu/audio_system.h"
 #include "config/env.h"
 #include "config/settings.h"
 #include "memory.h"
@@ -141,12 +142,21 @@ PPC_FUNC(sub_821D7098)
 // H3_FRAME_DELAY_MS=<n> (testing) sleeps n ms per main loop iteration: a
 // slow machine's frames, several game ticks each.
 static std::atomic<uint32_t> g_captureRequestTick{ 0 };
+// game time globals of the main thread (for CurrentGameTick).
+static std::atomic<uint32_t> g_gameTimeGlobals{ 0 };
+
+uint32_t h3::hooks::CurrentGameTick()
+{
+    uint32_t gameTime = g_gameTimeGlobals.load(std::memory_order_relaxed);
+    return gameTime ? uint32_t(GuestRef<uint32_t>(gameTime + 12)) : 0u;
+}
 
 PPC_FUNC_IMPL(__imp__sub_820983E0);
 // game_time_update (see above).
 PPC_FUNC(sub_820983E0)
 {
     static const uint32_t delayMs = EnvNumber("H3_FRAME_DELAY_MS");
+    g_gameTimeGlobals.store(GuestRef<uint32_t>(uint32_t(GuestRef<uint32_t>(ctx.r13.u32)) + kGameTimeSlot), std::memory_order_relaxed);
     if (delayMs)
         std::this_thread::sleep_for(std::chrono::milliseconds(delayMs));
     static const bool lockstep = EnvFlag("H3_LOCKSTEP");
@@ -156,6 +166,17 @@ PPC_FUNC(sub_820983E0)
         uint32_t gameTime = GuestRef<uint32_t>(uint32_t(GuestRef<uint32_t>(ctx.r13.u32)) + kGameTimeSlot);
         if (gameTime)
             ctx.f1.f64 = float(GuestRef<float>(gameTime + 8)) * float(lockstepTicks ? lockstepTicks : 1);  // seconds per tick
+    }
+    // H3_AUDIO_LOCKSTEP=1 (testing, with H3_LOCKSTEP): audio advances by
+    // this frame's game time before its ticks run (apu/audio_system.cpp);
+    // 1/60 s for a frame without game time (menus) when locked.
+    {
+        static const bool audioLockstep = EnvFlag("H3_AUDIO_LOCKSTEP");
+        if (audioLockstep)
+        {
+            uint32_t gameTime = GuestRef<uint32_t>(uint32_t(GuestRef<uint32_t>(ctx.r13.u32)) + kGameTimeSlot);
+            h3::apu::AdvanceLockstep((lockstep || lockstepTicks) && !gameTime ? 1.0 / 60.0 : ctx.f1.f64);
+        }
     }
     // H3_CAPTURE_HOLD_TICKS=1 (testing, with H3_CAPTURE_LEVEL_TICK): after
     // a capture request the game gets one more tick (the frame needs it),

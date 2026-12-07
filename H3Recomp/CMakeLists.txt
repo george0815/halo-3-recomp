@@ -59,6 +59,8 @@ add_library(H3Runtime STATIC
     hooks/menu_cursor.cpp
     hooks/crosshair.cpp
     hooks/player_effects.cpp
+    hooks/event_payload_init.cpp
+    hooks/sound_slot_log.cpp
     hooks/random_seed.cpp
     hooks/tick_rate.cpp
     hooks/xma.cpp

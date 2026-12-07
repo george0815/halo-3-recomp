@@ -250,26 +250,60 @@ H3_REPLACE_FLOAT(8209B150, transition_function_evaluate, {
     return float(value);
 })
 
+namespace
+{
+    // real_inverse_interpolate_clamped's body (sub_820F9318), shared with
+    // 82205B58.
+    double InverseInterpolateClamped(double a, double b, double x, uint32_t flag)
+    {
+        // 0x820221FC + 10000: 1e-4.
+        constexpr uint32_t kEpsilon = 0x8202490C;
+        double one = Real(kRealOne), zero = Real(kRealZero);
+        double difference = std::fabs(Single(a - b));
+        if (difference < Real(kEpsilon))
+        {
+            uint32_t below = x < a ? 1u : 0u;
+            return below != (flag & 0xFF) ? one : zero;
+        }
+        double t = Single(Single(x - a) / Single(b - a));
+        if (!(t > zero))
+            return zero;
+        if (!(t < one))
+            return one;
+        return t;
+    }
+}
+
 // real_inverse_interpolate_clamped(f1 a, f2 b, f3 x, r6 flag) -> f1:
 // (x - a) / (b - a) clamped to [0, 1]; when |a - b| < 1e-4, 1 if (x < a)
 // differs from the flag byte, else 0 (name unconfirmed).
 H3_REPLACE_FLOAT(820F9318, real_inverse_interpolate_clamped, {
-    // 0x820221FC + 10000: 1e-4.
+    return float(InverseInterpolateClamped(ctx.f1.f64, ctx.f2.f64, ctx.f3.f64, ctx.r6.u32));
+})
+
+// real_inverse_interpolate_scaled(f1 a, f2 b, f3 c) -> f1: t =
+// real_inverse_interpolate_clamped(b, a, c, 0), times max(a, 1e-4) /
+// (a if a > max(c, 1e-4), else max(c, 1e-4)) in singles (fdivs, fmuls)
+// (name unconfirmed).
+H3_REPLACE_FLOAT(82205B58, real_inverse_interpolate_scaled, {
+    // lis -32254 + 18700: 1e-4.
     constexpr uint32_t kEpsilon = 0x8202490C;
-    double a = ctx.f1.f64, b = ctx.f2.f64, x = ctx.f3.f64;
-    double one = Real(kRealOne), zero = Real(kRealZero);
-    double difference = std::fabs(Single(a - b));
-    if (difference < Real(kEpsilon))
-    {
-        uint32_t below = x < a ? 1u : 0u;
-        return float(below != (ctx.r6.u32 & 0xFF) ? one : zero);
-    }
-    double t = Single(Single(x - a) / Single(b - a));
-    if (!(t > zero))
-        return float(zero);
-    if (!(t < one))
-        return float(one);
-    return float(t);
+    double a = ctx.f1.f64, b = ctx.f2.f64, c = ctx.f3.f64;
+    double t = InverseInterpolateClamped(b, a, c, 0);
+    double epsilon = Real(kEpsilon);
+    double numerator = a > epsilon ? a : epsilon;
+    double floor = c > epsilon ? c : epsilon;
+    double ratio;
+    if (a > floor)
+        ratio = Single(numerator / a);
+    else if (c > epsilon)
+        ratio = Single(numerator / c);
+    else
+        ratio = Single(numerator / epsilon);
+    double result = Single(ratio * t);
+    if (std::isnan(result))
+        return std::nullopt;
+    return float(result);
 })
 
 // piecewise_linear_function_evaluate(r3 {points (x, y), count}, f1 scale,
@@ -343,4 +377,27 @@ H3_REPLACE_STORES(82099190, double_integer_parity, {
     std::memcpy(&half, &halfBits, sizeof(half));
     double halved = value * half;
     return double(RoundToInt64(halved)) == halved ? 2u : 1u;
+})
+
+// ---------------------------------------------------------------------------
+// Batch 17: a real clamped to -64 .. 0, passed and returned as bits.
+
+// real_clamp_minus_64_to_0(r3 real bits) -> r3: the real clamped to -64.0
+// (0x8203AA58) .. 0.0 as bits: r3 itself strictly inside, 0.0 (0) at or
+// above 0, -64.0 (0xC2800000) at or below -64 and for NaN. The original
+// moves r3 to f0 through its caller's r1 + 20 (recorded) (name
+// unconfirmed; likely a sound gain in decibels).
+H3_REPLACE_STORES(820F9790, real_clamp_minus_64_to_0, {
+    // lis -32252 - 21928.
+    constexpr uint32_t kRealMinus64 = 0x8203AA58;
+    uint32_t bits = ctx.r3.u32;
+    stores.Store32(ctx.r1.u32 + 20, bits);
+    float value;
+    std::memcpy(&value, &bits, sizeof(value));
+    double x = double(value);
+    if (!(x > Real(kRealMinus64)))
+        return 0xC2800000u;  // lis r3,-15744
+    if (!(x < Real(kRealZero)))
+        return 0u;
+    return bits;
 })

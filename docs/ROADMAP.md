@@ -329,11 +329,12 @@ Best references (H3EK tag definitions, ElDorito's cache structures,
       (`H3Native/replace.h`: `H3_REPLACE_INT/FLOAT`, `H3_ORIGINAL`,
       `H3_CHECK_NATIVE`); recompiled readers keep the guest copy (no tag
       bytes changed by the game in mainmenu/Sierra 117)
-- [ ] Port the ~1,590 functions that read tags inline (13 done: character,
-      BSP/pathfinding, sound class, unit seat, player weapon, multiplayer
-      globals readers). Leaf, result-only ones first (167;
-      `tools/re/tag_readers.py --list --leaf-pure`), then by subsystem
-      with 6.4+
+- [~] Port the ~1,590 functions that read tags inline: 368 done
+      (2026-11-30), all verified by call replay (`H3_REPLACE_*`; progress
+      in [Native port](NATIVE_PORT_STATUS.html)). Every unported reader
+      with recorded calls also writes game state, so the rest are ported
+      by subsystem with 6.4+, or after new recordings (readers with no
+      recorded calls, many multiplayer)
 - [ ] The tag load's helpers: header read/verify, cache file I/O, SHA-1/RSA
 
 ### 6.4 Simulation

@@ -3,6 +3,8 @@
 //
 //   H3_REPLACE_INT(820B36B8, structure_bsp_get_x, { ...; return value; })
 //   H3_REPLACE_FLOAT(820DA2E8, some_real_getter, { ...; return value; })
+//   H3_REPLACE_DOUBLE / H3_REPLACE_INT64: the same, for a full double in f1
+//   or a full 64-bit r3 (H3_REPLACE_STORES_DOUBLE: a double and stores)
 //
 // define the override of sub_<address>. The body is a lambda (it sees ctx
 // for its arguments) returning std::optional: the result (r3, or f1 for
@@ -77,7 +79,7 @@ namespace h3::native
             original(ctx, base);
             return;
         }
-        if (CheckNative())
+        if (CheckNativeFor(name))
         {
             original(ctx, base);
             checker.Compare(ctx.r3.u32 == *result, [&] {
@@ -109,7 +111,7 @@ namespace h3::native
             original(ctx, base);
             return;
         }
-        if (CheckNative())
+        if (CheckNativeFor(name))
         {
             original(ctx, base);
             float theirs = float(ctx.f1.f64);
@@ -122,6 +124,73 @@ namespace h3::native
             return;
         }
         ctx.f1.f64 = double(*result);
+    }
+}
+
+namespace h3::native
+{
+    // Results returned as a full double in f1 (sine, cosine, exp, log,
+    // fmod...: callers may use all 64 bits, so H3_REPLACE_FLOAT's rounding
+    // would change them). Compared bit for bit.
+    template <typename Body>
+    void ReplaceDouble(PPCContext& ctx, uint8_t* base, PPCFunc* original, const char* name, NativeCheck& checker, Body&& body)
+    {
+        if (UseOriginal(name))
+        {
+            original(ctx, base);
+            return;
+        }
+        PPCContext entry = ctx;
+        std::optional<double> result = body(entry);
+        if (!result)
+        {
+            original(ctx, base);
+            return;
+        }
+        if (CheckNativeFor(name))
+        {
+            original(ctx, base);
+            double theirs = ctx.f1.f64;
+            checker.Compare(memcmp(&theirs, &*result, sizeof(double)) == 0, [&] {
+                char text[160];
+                snprintf(text, sizeof(text), "r3 %08X f1 %.17g: native %.17g, original %.17g", entry.r3.u32, entry.f1.f64,
+                    *result, theirs);
+                return std::string(text);
+            });
+            return;
+        }
+        ctx.f1.f64 = *result;
+    }
+
+    // Results returned as a full 64-bit value in r3 (H3_REPLACE_INT keeps
+    // only the low 32 bits).
+    template <typename Body>
+    void ReplaceInt64(PPCContext& ctx, uint8_t* base, PPCFunc* original, const char* name, NativeCheck& checker, Body&& body)
+    {
+        if (UseOriginal(name))
+        {
+            original(ctx, base);
+            return;
+        }
+        PPCContext entry = ctx;
+        std::optional<uint64_t> result = body(entry);
+        if (!result)
+        {
+            original(ctx, base);
+            return;
+        }
+        if (CheckNativeFor(name))
+        {
+            original(ctx, base);
+            checker.Compare(ctx.r3.u64 == *result, [&] {
+                char text[160];
+                snprintf(text, sizeof(text), "r3 %08X r4 %08X: native %016llX, original %016llX", entry.r3.u32, entry.r4.u32,
+                    (unsigned long long)*result, (unsigned long long)ctx.r3.u64);
+                return std::string(text);
+            });
+            return;
+        }
+        ctx.r3.u64 = *result;
     }
 }
 
@@ -270,7 +339,7 @@ namespace h3::native
         }
         PPCContext entry = ctx;
         GuestStores stores;
-        bool check = CheckNative();
+        bool check = CheckNativeFor(name);
         std::optional<uint32_t> result = body(entry, stores, check ? Run::Check : Run::Game);
         if (!result)
         {
@@ -284,8 +353,8 @@ namespace h3::native
             bool same = ctx.r3.u32 == *result && stores.Match(what);
             checker.Compare(same, [&] {
                 char text[192];
-                snprintf(text, sizeof(text), "r3 %08X r4 %08X: r3 native %08X, original %08X; %s", entry.r3.u32, entry.r4.u32,
-                    *result, ctx.r3.u32, what.empty() ? "stores match" : what.c_str());
+                snprintf(text, sizeof(text), "r3 %08X r4 %08X r1 %08X: r3 native %08X, original %08X; %s", entry.r3.u32, entry.r4.u32,
+                    entry.r1.u32, *result, ctx.r3.u32, what.empty() ? "stores match" : what.c_str());
                 return std::string(text);
             });
             return;
@@ -327,7 +396,7 @@ namespace h3::native
         }
         PPCContext entry = ctx;
         GuestStores stores;
-        bool check = CheckNative();
+        bool check = CheckNativeFor(name);
         std::optional<float> result = body(entry, stores, check ? Run::Check : Run::Game);
         if (!result)
         {
@@ -361,6 +430,59 @@ namespace h3::native
     }
 }
 
+namespace h3::native
+{
+    // A replacement that returns a full double in f1 AND stores to guest
+    // memory: body(ctx, stores, run) returns f1 (std::nullopt: run the
+    // original) and records its stores. r3 is left as on entry. With
+    // H3_CHECK_NATIVE the original runs and stands, and its f1 (bit for
+    // bit) and its memory are compared with the native's. Mirrors
+    // ReplaceStoresFloat.
+    template <typename Body>
+    void ReplaceStoresDouble(PPCContext& ctx, uint8_t* base, PPCFunc* original, const char* name, NativeCheck& checker, Body&& body)
+    {
+        if (UseOriginal(name))
+        {
+            original(ctx, base);
+            return;
+        }
+        PPCContext entry = ctx;
+        GuestStores stores;
+        bool check = CheckNativeFor(name);
+        std::optional<double> result = body(entry, stores, check ? Run::Check : Run::Game);
+        if (!result)
+        {
+            original(ctx, base);
+            return;
+        }
+        if (check)
+        {
+            original(ctx, base);
+            double theirs = ctx.f1.f64;
+            std::string what;
+            bool same = memcmp(&theirs, &*result, sizeof(double)) == 0 && stores.Match(what);
+            checker.Compare(same, [&] {
+                char text[224];
+                snprintf(text, sizeof(text), "f1 %.17g f2 %.17g r4 %08X: f1 native %.17g, original %.17g; %s", entry.f1.f64,
+                    entry.f2.f64, entry.r4.u32, *result, theirs, what.empty() ? "stores match" : what.c_str());
+                return std::string(text);
+            });
+            return;
+        }
+        static const bool shadow = EnvFlag("H3_NATIVE_SHADOW");  // as in ReplaceStores
+        if (shadow)
+        {
+            original(ctx, base);
+            auto fpscr = ctx.fpscr;
+            ctx = entry;
+            ctx.fpscr = fpscr;
+        }
+        stores.Apply();
+        ctx.f1.f64 = *result;
+    }
+}
+
+
 #define H3_REPLACE_IMPL(address, name, kind, ...)                                                                  \
     PPC_FUNC_IMPL(__imp__sub_##address);                                                                           \
     static ::h3::native::Registration h3_registration_##address(0x##address, #name);                               \
@@ -372,6 +494,8 @@ namespace h3::native
 
 #define H3_REPLACE_INT(address, name, ...) H3_REPLACE_IMPL(address, name, ReplaceInt, -> std::optional<uint32_t> __VA_ARGS__)
 #define H3_REPLACE_FLOAT(address, name, ...) H3_REPLACE_IMPL(address, name, ReplaceFloat, -> std::optional<float> __VA_ARGS__)
+#define H3_REPLACE_DOUBLE(address, name, ...) H3_REPLACE_IMPL(address, name, ReplaceDouble, -> std::optional<double> __VA_ARGS__)
+#define H3_REPLACE_INT64(address, name, ...) H3_REPLACE_IMPL(address, name, ReplaceInt64, -> std::optional<uint64_t> __VA_ARGS__)
 
 // A replacement that stores to guest memory (ReplaceStores): the body sees
 // ctx, stores (GuestStores) and run (Run), and returns its r3 (void
@@ -399,4 +523,17 @@ namespace h3::native
         ::h3::native::ReplaceStoresFloat(ctx, base, __imp__sub_##address, #name, checker,                          \
             [&](PPCContext & ctx, ::h3::native::GuestStores & stores, ::h3::native::Run run)                       \
                 -> std::optional<float> __VA_ARGS__);                                                              \
+    }
+
+// A replacement that returns a full double (f1) and stores to guest memory
+// (ReplaceStoresDouble): like H3_REPLACE_STORES_FLOAT with a double result.
+#define H3_REPLACE_STORES_DOUBLE(address, name, ...)                                                               \
+    PPC_FUNC_IMPL(__imp__sub_##address);                                                                           \
+    static ::h3::native::Registration h3_registration_##address(0x##address, #name);                               \
+    PPC_FUNC(sub_##address)                                                                                        \
+    {                                                                                                              \
+        static ::h3::native::NativeCheck checker(#name);                                                           \
+        ::h3::native::ReplaceStoresDouble(ctx, base, __imp__sub_##address, #name, checker,                         \
+            [&](PPCContext & ctx, ::h3::native::GuestStores & stores, ::h3::native::Run run)                       \
+                -> std::optional<double> __VA_ARGS__);                                                             \
     }

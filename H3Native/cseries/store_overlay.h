@@ -27,8 +27,23 @@ namespace h3::native::cseries
             auto found = m_bytes.find(address);
             return found != m_bytes.end() ? found->second : objects::Load8(address);
         }
-        uint16_t Load16(uint32_t address) const { return uint16_t(Load8(address) << 8 | Load8(address + 1)); }
-        uint32_t Load32(uint32_t address) const { return uint32_t(Load16(address)) << 16 | Load16(address + 2); }
+        // A word or halfword none of whose bytes were stored is read whole, as
+        // the original reads it: at the top of the address space (a NONE
+        // pointer, 0xFFFFFFFF) its bytes run on past 4 GB instead of
+        // wrapping to address 0 (record_64_initialize's replay calls).
+        uint16_t Load16(uint32_t address) const
+        {
+            if (m_bytes.empty() || (!m_bytes.count(address) && !m_bytes.count(address + 1)))
+                return objects::Load16(address);
+            return uint16_t(Load8(address) << 8 | Load8(address + 1));
+        }
+        uint32_t Load32(uint32_t address) const
+        {
+            if (m_bytes.empty() ||
+                (!m_bytes.count(address) && !m_bytes.count(address + 1) && !m_bytes.count(address + 2) && !m_bytes.count(address + 3)))
+                return objects::Load32(address);
+            return uint32_t(Load16(address)) << 16 | Load16(address + 2);
+        }
         float LoadFloat(uint32_t address) const
         {
             uint32_t bits = Load32(address);

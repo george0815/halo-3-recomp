@@ -266,3 +266,32 @@ H3_REPLACE_STORES(82152520, matrix4x4_multiply_matrix4x3, {
     }
     return ctx.r3.u32;
 })
+
+// ---------------------------------------------------------------------------
+// Batch 17: a 2D convex polygon test.
+
+// polygon2d_contains_point(r3 count (s16), r4 points (real_point2d[]), r5
+// point, f1 tolerance) -> 1 when for every edge (point i to point i + 1,
+// wrapping) the cross product of the edge with (point - point i) is not
+// below -tolerance (NaN passes: blt), else 0; 1 for count <= 0 (name
+// unconfirmed).
+H3_REPLACE_INT(822202A0, polygon2d_contains_point, {
+    int32_t count = int16_t(ctx.r3.u32 & 0xFFFF);
+    uint32_t points = ctx.r4.u32, p = ctx.r5.u32;
+    if (count <= 0)
+        return 1;
+    double px = Real(p + 0), py = Real(p + 4);
+    double bound = -ctx.f1.f64;  // fneg of the caller's double, not rounded
+    for (int32_t i = 0; i < count; i++)
+    {
+        int32_t next = i + 1 < count ? i + 1 : 0;
+        uint32_t a = points + uint32_t(i) * 8, b = points + uint32_t(next) * 8;
+        double ax = Real(a + 0), ay = Real(a + 4);
+        double toX = Single(px - ax), toY = Single(py - ay);
+        double edgeY = Single(Real(b + 4) - ay), edgeX = Single(Real(b + 0) - ax);
+        double cross = Single(edgeX * toY - Single(toX * edgeY));
+        if (cross < bound)
+            return 0;
+    }
+    return 1;
+})

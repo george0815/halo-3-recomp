@@ -70,7 +70,7 @@ H3_REPLACE_INT(82564120, unit_current_weapon_is_scary, {
     const host::weapon* weaponPart = h3::native::tags::TagPartBySlot<host::weapon>(definition & 0xFFFF, kWeaponGroup);
     if (!weaponPart)
         return std::nullopt;
-    return weaponPart->ai_scariness >= threshold ? 1u : 0u;
+    return weaponPart->ai_scariness < threshold ? 0u : 1u;  // bge keeps 1: NaN is scary
 })
 
 #endif

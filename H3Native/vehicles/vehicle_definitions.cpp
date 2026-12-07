@@ -258,7 +258,7 @@ H3_REPLACE_FLOAT(82373D50, vehicle_trick_get_progress_curve, {
     float elapsed = float(double(ticks) * double(objects::LoadFloat(objects::TlsSlot(ctx, kTlsGameTimeGlobals) + kSecondsPerTick)));
     h3::native::Call(ctx, base, sub_82373CD8, state, ctx.r4.u32);
     double duration = ctx.f1.f64;
-    if (double(elapsed) >= duration)
+    if (!(double(elapsed) < duration))  // bge: NaN returns 0
         return objects::LoadFloat(kRealZero);
     int32_t type = objects::LoadS8(state + 24);
     float t = float(double(elapsed) / duration);

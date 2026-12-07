@@ -111,3 +111,23 @@ H3_REPLACE_INT(820FE330, property_list_find_2001, {
     }
     return value != 0 ? value : 0xFFFFFFFFu;
 })
+
+// property_list_find_2002(r3 owner) -> r3: the full 64-bit value (+8) of
+// the owner's first property keyed 0x2002 (property_list_find_2001's
+// sibling: same list at +76, count at +80), or 0 when there's none; no -1
+// substitute, and callers use all 64 bits (H3_REPLACE_INT64) (name
+// unconfirmed).
+H3_REPLACE_INT64(82104E40, property_list_find_2002, {
+    uint32_t owner = ctx.r3.u32;
+    int32_t count = int32_t(Load32(owner + 80));
+    if (count >= kMaxEntries)
+        return std::nullopt;
+    uint32_t list = Load32(owner + 76);
+    for (int32_t i = 0; i < count; i++)
+    {
+        uint32_t entry = list + uint32_t(i) * 16;
+        if (Load32(entry) == 0x2002)
+            return uint64_t(Load32(entry + 8)) << 32 | Load32(entry + 12);
+    }
+    return uint64_t(0);
+})

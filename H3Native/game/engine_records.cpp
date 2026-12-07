@@ -145,33 +145,68 @@ H3_REPLACE_INT(82086CE0, record_get_word_4, {
     return objects::Load32(ctx.r3.u32 + 4);
 })
 
+namespace
+{
+    // record44_initialize's stores (sub_820DC7D8), in the original's order.
+    void Record44Initialize(GuestStores& stores, uint32_t record)
+    {
+        // lis -32254 + 8700: 1.0.
+        constexpr uint32_t kRealOne = 0x820221FC;
+        uint32_t zero = objects::FloatRegisterBits(objects::Load32(kRealZero));
+        uint32_t one = objects::FloatRegisterBits(objects::Load32(kRealOne));
+        stores.Store32(record + 0, 0xFFFFFFFFu);
+        stores.Store32(record + 4, 0xFFFFFFFFu);
+        stores.Store16(record + 8, 0xFFFF);
+        stores.Store16(record + 10, 0xFFFF);
+        stores.Store16(record + 12, 0);
+        stores.Store8(record + 14, 0);
+        stores.Store32(record + 20, zero);
+        stores.Store32(record + 24, one);
+        stores.Store32(record + 16, 0);
+        for (uint32_t i = 0; i < 2; i++)
+        {
+            uint32_t pair = record + 28 + i * 4;
+            stores.Store16(pair + 0, 0xFFFF);
+            stores.Store16(pair + 2, 0xFFFF);
+            stores.Store32(pair + 8, zero);
+        }
+    }
+}
+
 // record44_initialize(r3 record) -> r3: +0 / +4 -1, +8 / +10 s16 -1, +12
 // s16 0, +14 byte 0, +16 0, +20 0.0, +24 1.0, then two (s16 -1, s16 -1)
 // pairs at +28 / +32 with 0.0 at +36 / +40 (stores in the original's
 // order; the neighbour of record36_initialize) (name unconfirmed).
 H3_REPLACE_STORES(820DC7D8, record44_initialize, {
-    // lis -32254 + 8700: 1.0.
-    constexpr uint32_t kRealOne = 0x820221FC;
     uint32_t record = ctx.r3.u32;
     if (run == Run::Check && record >= 0x10000)
         stores.Watch(record, 44);
-    uint32_t zero = objects::FloatRegisterBits(objects::Load32(kRealZero));
-    uint32_t one = objects::FloatRegisterBits(objects::Load32(kRealOne));
+    Record44Initialize(stores, record);
+    return record;
+})
+
+// ---------------------------------------------------------------------------
+// Batch 17: record44_initialize's caller.
+
+// record44_reset(r3 record) -> r3: stores -1 / 0 into the record's handle
+// and index fields (+0 .. +16, +28 .. +34), then record44_initialize
+// (which stores all of them again) (name unconfirmed).
+H3_REPLACE_STORES(820DCD10, record44_reset, {
+    uint32_t record = ctx.r3.u32;
+    if (run == Run::Check && record >= 0x10000)
+        stores.Watch(record, 44);
+    stores.Store16(record + 8, 0xFFFF);
+    stores.Store16(record + 10, 0xFFFF);
+    stores.Store16(record + 12, 0);
     stores.Store32(record + 0, 0xFFFFFFFFu);
     stores.Store32(record + 4, 0xFFFFFFFFu);
     stores.Store16(record + 8, 0xFFFF);
     stores.Store16(record + 10, 0xFFFF);
     stores.Store16(record + 12, 0);
     stores.Store8(record + 14, 0);
-    stores.Store32(record + 20, zero);
-    stores.Store32(record + 24, one);
     stores.Store32(record + 16, 0);
-    for (uint32_t i = 0; i < 2; i++)
-    {
-        uint32_t pair = record + 28 + i * 4;
-        stores.Store16(pair + 0, 0xFFFF);
-        stores.Store16(pair + 2, 0xFFFF);
-        stores.Store32(pair + 8, zero);
-    }
+    for (uint32_t offset = 28; offset <= 34; offset += 2)
+        stores.Store16(record + offset, 0xFFFF);
+    Record44Initialize(stores, record);
     return record;
 })

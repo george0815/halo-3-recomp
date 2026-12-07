@@ -18,6 +18,7 @@
 
 #include "memory.h"
 #include "config/env.h"
+#include "debug/state_hash.h"
 
 #if defined(__linux__) && defined(__x86_64__)
 #include <signal.h>
@@ -56,7 +57,12 @@ namespace h3::debug
             uint64_t count;
             uint32_t firstOffset;
             uint32_t minOffset, maxOffset;  // range of offsets it touched
+            uint32_t firstFrame, lastFrame;  // swaps of its first and last access
+            uint32_t firstLevel, lastLevel;  // level times (debug/state_hash.h) of the same
+            uint32_t lastValue;              // the watched range's first word after its last write
         };
+        thread_local long t_site = -1;  // the site whose write is being single-stepped
+        std::atomic<uint32_t> g_frame{ 0 };  // the current swap (UpdateWriteWatch)
         Site g_sites[kMaxSites];
         size_t g_siteCount = 0;
         std::mutex g_mutex;
@@ -109,10 +115,17 @@ namespace h3::debug
                     g_sites[i].count++;
                     g_sites[i].minOffset = std::min(g_sites[i].minOffset, offset);
                     g_sites[i].maxOffset = std::max(g_sites[i].maxOffset, offset);
+                    g_sites[i].lastFrame = g_frame.load();
+                    g_sites[i].lastLevel = CurrentLevelTime();
+                    t_site = long(i);
                     return;
                 }
             if (g_siteCount < kMaxSites)
-                g_sites[g_siteCount++] = { rip, 1, offset, offset, offset };
+            {
+                uint32_t level = CurrentLevelTime();
+                t_site = long(g_siteCount);
+                g_sites[g_siteCount++] = { rip, 1, offset, offset, offset, g_frame.load(), g_frame.load(), level, level, 0 };
+            }
         }
 
         // A write hit a protected page: record it, unprotect the page and
@@ -155,6 +168,12 @@ namespace h3::debug
         {
             auto* uc = static_cast<ucontext_t*>(context);
             uc->uc_mcontext.gregs[REG_EFL] &= ~0x100LL;
+            if (t_site >= 0)
+            {
+                uint8_t* word = HostAddress(kViews[0], g_address);
+                g_sites[t_site].lastValue = uint32_t(word[0]) << 24 | uint32_t(word[1]) << 16 | uint32_t(word[2]) << 8 | word[3];
+                t_site = -1;
+            }
             if (t_page)
             {
                 if (g_armed.load())
@@ -173,9 +192,10 @@ namespace h3::debug
             fprintf(file, "# base %lx\n", static_cast<unsigned long>(reinterpret_cast<uint64_t>(&__executable_start)));
             std::lock_guard lock(g_mutex);
             for (size_t i = 0; i < g_siteCount; i++)
-                fprintf(file, "%lx %lu first offset 0x%X range 0x%X-0x%X\n",
+                fprintf(file, "%lx %lu first offset 0x%X range 0x%X-0x%X frames %u-%u level %u-%u last %08X\n",
                     static_cast<unsigned long>(g_sites[i].rip - reinterpret_cast<uint64_t>(&__executable_start)),
-                    static_cast<unsigned long>(g_sites[i].count), g_sites[i].firstOffset, g_sites[i].minOffset, g_sites[i].maxOffset);
+                    static_cast<unsigned long>(g_sites[i].count), g_sites[i].firstOffset, g_sites[i].minOffset, g_sites[i].maxOffset,
+                    g_sites[i].firstFrame, g_sites[i].lastFrame, g_sites[i].firstLevel, g_sites[i].lastLevel, g_sites[i].lastValue);
             fclose(file);
             fprintf(stderr, "[watch] %zu access sites -> %s\n", g_siteCount, name);
         }
@@ -222,6 +242,7 @@ namespace h3::debug
         }();
         if (!parsed)
             return;
+        g_frame = frame;
         if (!g_address && g_provided.load())
             g_address = g_provided.load();
         if (frame >= g_first && frame <= g_last && g_address && !g_armed.load() && !g_done)
@@ -237,6 +258,8 @@ namespace h3::debug
             Protect(PROT_READ | PROT_WRITE);
             Write();
         }
+        else if (g_armed.load() && frame % 300 == 0)
+            Write();  // so far: a run killed before <last swap> still leaves a report
     }
 }
 #else

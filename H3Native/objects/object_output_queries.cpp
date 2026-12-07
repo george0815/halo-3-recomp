@@ -7,6 +7,7 @@
 
 #ifdef H3_HAVE_TAG_LAYOUTS
 
+#include "cseries/store_overlay.h"
 #include "game/game_state_layout.h"
 #include "guest_call.h"
 #include "objects/object_reads.h"
@@ -19,7 +20,8 @@
 
 PPC_EXTERN_FUNC(sub_8210DF38);  // object_get_early_mover_index (recompiled, pure)
 PPC_EXTERN_FUNC(sub_820DA2E8);  // object real getter (recompiled, pure; f1)
-PPC_EXTERN_FUNC(sub_8209A080);  // object_get_origin (r3 object, r4 point out) (recompiled; writes the point only)
+PPC_EXTERN_FUNC(sub_8209A080);
+PPC_EXTERN_FUNC(sub_820EBA28);  // object_get_timer_fraction_remaining (native, object_queries.cpp; f1)  // object_get_origin (r3 object, r4 point out) (recompiled; writes the point only)
 
 namespace
 {
@@ -77,6 +79,60 @@ namespace
     {
         if (run == Run::Check && address >= kLowestGuestAddress)
             stores.Watch(address, size);
+    }
+
+    // sub_820C7F60 inlined (as weapons/weapon_zoom.cpp): whether the
+    // object or one of its parents has header flag bit 4 or data +4 bit 0
+    // set (nullopt past a long chain).
+    std::optional<bool> HiddenWithParents(const PPCContext& ctx, uint32_t object)
+    {
+        for (int i = 0; i < 65536; i++)
+        {
+            uint32_t header = objects::ObjectHeader(ctx, object);
+            uint32_t data = objects::Load32(header + 12);
+            if ((objects::Load8(header + 2) & 0x10) || (objects::Load32(data + 4) & 1))
+                return true;
+            object = objects::Load32(data + 16);
+            if (object == objects::kNone)
+                return false;
+        }
+        return std::nullopt;
+    }
+
+    // sub_820E3938 inlined: an object's render flags (u16). 1 hidden
+    // itself (header flag bit 4 or data +4 bit 0), 2 data +4 bit 20, 4 data
+    // +4 bit 22 clear, 8 byte +187 bit 2, 256 / 1024 data +172 bits 21 /
+    // 22, 16 data +4 bit 31 clear; by type (s8 +154): 0: 32 = +276 bit 2,
+    // 10: 64 = +352 bit 1, 6: 128 = +352 bit 3; 512 for types in 7307.
+    uint32_t RenderFlags(const PPCContext& ctx, uint32_t object)
+    {
+        uint32_t header = objects::ObjectHeader(ctx, object);
+        uint32_t data = objects::Load32(header + 12);
+        int32_t type = objects::LoadS8(data + 154);
+        uint32_t word4 = objects::Load32(data + 4), word172 = objects::Load32(data + 172);
+        uint32_t flags = ((objects::Load8(header + 2) & 0x10) || (word4 & 1)) ? 1 : 0;
+        if ((word4 >> 20) & 1)
+            flags |= 2;
+        if (((word4 >> 22) & 1) == 0)
+            flags |= 4;
+        if (objects::Load8(data + 187) & 4)
+            flags |= 8;
+        if ((word172 >> 21) & 1)
+            flags |= 256;
+        if ((word172 >> 22) & 1)
+            flags |= 1024;
+        if (((word4 >> 31) & 1) == 0)
+            flags |= 16;
+        if (type == 0 && ((objects::Load32(data + 276) >> 2) & 1))
+            flags |= 32;
+        else if (type == 10 && ((objects::Load32(data + 352) >> 1) & 1))
+            flags |= 64;
+        else if (type == 6 && (objects::Load32(data + 352) & 8))
+            flags |= 128;
+        uint32_t shift = uint32_t(type) & 63;  // slw: 32-63 give 0
+        if (shift < 32 && ((1u << shift) & 7307))
+            flags |= 512;
+        return flags;
     }
 }
 
@@ -1026,6 +1082,428 @@ H3_REPLACE_STORES(820EC0F8, object_get_timer_function_value, {
     stores.Store32(outValue, objects::SingleBits(value));
     stores.Store8(outFlag, value > zero ? 1 : 0);
     return 1u;
+})
+
+// object_get_flag_function_value(r3 object, r4 function, r6 out real, r7
+// out bool) -> whether the function is 1185: out = 1 when bit 5 of the
+// object's u16 +384 is set, else 0 (clamped to 0..1 like the timer
+// functions above, which leaves it as is), out bool = above 0 (name
+// unconfirmed).
+H3_REPLACE_STORES(820E4F78, object_get_flag_function_value, {
+    uint32_t object = ctx.r3.u32, outValue = ctx.r6.u32, outFlag = ctx.r7.u32;
+    if (int32_t(ctx.r4.u32) != 1185)
+        return 0u;
+    double zero = Real(kRealZero), one = Real(kRealOne);
+    uint32_t data = objects::ObjectData(ctx, object);
+    double value = (objects::Load16(data + 384) & 0x20) != 0 ? one : zero;
+    if (value > zero)
+    {
+        if (!(value < one))
+            value = one;
+    }
+    else
+        value = zero;
+    WatchOut(stores, run, outValue, 4);
+    WatchOut(stores, run, outFlag, 1);
+    stores.Store32(outValue, objects::SingleBits(value));
+    stores.Store8(outFlag, value > zero ? 1 : 0);
+    return 1u;
+})
+
+// object_get_orientation(r3 object, r4 out forward, r5 out up): either out
+// may be 0. Without a parent (data +16 NONE) the forward (data +96) and up
+// (+108) vectors as they are; with one, both rotated by the parent's node
+// matrix (node s8 data +20; the parent's 52-byte node matrices at its s16
+// +316, rows at +4, +16 and +28): out.i = row0.i x + row1.i y + row2.i z,
+// as fmuls + two fmadds (name unconfirmed).
+H3_REPLACE_STORES(820A1B48, object_get_orientation, {
+    uint32_t object = ctx.r3.u32, outForward = ctx.r4.u32, outUp = ctx.r5.u32;
+    uint32_t data = objects::ObjectData(ctx, object);
+    uint32_t parent = objects::Load32(data + 16);
+    WatchOut(stores, run, outForward, 12);
+    WatchOut(stores, run, outUp, 12);
+    if (parent == objects::kNone)
+    {
+        for (uint32_t i = 0; i < 12 && outForward != 0; i += 4)
+            stores.Store32(outForward + i, objects::Load32(data + 96 + i));
+        for (uint32_t i = 0; i < 12 && outUp != 0; i += 4)
+            stores.Store32(outUp + i, objects::Load32(data + 108 + i));
+        return ctx.r3.u32;
+    }
+    uint32_t parentData = objects::ObjectData(ctx, parent);
+    uint32_t matrix = parentData + uint32_t(int32_t(objects::LoadS16(parentData + 316)) + int32_t(objects::LoadS8(data + 20)) * 52);
+    auto rotate = [&](uint32_t vector, uint32_t out) {
+        double x = Real(vector), y = Real(vector + 4), z = Real(vector + 8);
+        for (uint32_t i = 0; i < 12; i += 4)
+        {
+            double value = Single(Real(matrix + 16 + i) * y);
+            value = Single(Real(matrix + 28 + i) * z + value);
+            value = Single(Real(matrix + 4 + i) * x + value);
+            stores.Store32(out + i, objects::SingleBits(value));
+        }
+    };
+    if (outForward != 0)
+        rotate(data + 96, outForward);
+    if (outUp != 0)
+        rotate(data + 108, outUp);
+    return ctx.r3.u32;
+})
+
+// object_seat_target_initialize(r3 object, r4, r5 out) -> out + 4 (what
+// object_get_seat_entry_reals returns). Out: +4 the seat entry point
+// (8210AB90, its reals into a frame here) with x / y replaced by the
+// object's first node matrix position (+40 / +44 of the 52-byte matrix at
+// data + s16 +316); +0 byte = whether the entry real is 0; +16, +20 = 0;
+// +24 the entry real; +28 = r4; +36 the entry height + 0.15; +32 the
+// object (name unconfirmed).
+H3_REPLACE_STORES(824F85F0, object_seat_target_initialize, {
+    uint32_t object = ctx.r3.u32, other = ctx.r4.u32, out = ctx.r5.u32;
+    uint32_t data = objects::ObjectData(ctx, object);
+    uint32_t matrix = data + uint32_t(int32_t(objects::LoadS16(data + 316)));
+    uint32_t point[3], real, height;
+    {
+        h3::native::GuestFrame frame(ctx, base, 32);
+        h3::native::Call(ctx, base, sub_8210AB90, object, frame.Address(0), frame.Address(12), frame.Address(16));
+        for (uint32_t i = 0; i < 3; i++)
+            point[i] = objects::Load32(frame.Address(i * 4));
+        real = objects::Load32(frame.Address(12));
+        height = objects::Load32(frame.Address(16));
+    }
+    WatchOut(stores, run, out, 40);
+    for (uint32_t i = 0; i < 3; i++)
+        stores.Store32(out + 4 + i * 4, point[i]);
+    stores.Store32(out + 4, objects::Load32(matrix + 40));
+    stores.Store32(out + 8, objects::Load32(matrix + 44));
+    double zero = Real(kRealZero);
+    float realValue;
+    std::memcpy(&realValue, &real, sizeof(realValue));
+    stores.Store8(out, double(realValue) == zero ? 1 : 0);
+    stores.Store32(out + 16, objects::SingleBits(zero));
+    stores.Store32(out + 20, objects::SingleBits(zero));
+    stores.Store32(out + 24, real);
+    stores.Store32(out + 28, other);
+    float heightValue;
+    std::memcpy(&heightValue, &height, sizeof(heightValue));
+    stores.Store32(out + 36, objects::SingleBits(Single(double(heightValue) + Real(kRealFifteenHundredths))));
+    stores.Store32(out + 32, object);
+    return out + 4;
+})
+
+// object_render_state_quantize(r3 object, r4 render info) -> 0 (r3 when
+// the info's +72 record is null). Record bytes: for units (type mask
+// 4099) +570 / +571 / +572 = byte(fctidz(clamp01(x) x 0x82000A2C)) of
+// data +856, (data +252 - 1) x 0x8203385C and data +256 (the first clamp
+// takes NaN to 0, as do the others); +571 at least 127 when the object at
+// data +640 has a definition with +536 set and
+// object_get_timer_fraction_remaining of it is above 1e-4. Others: 0.
+// Then +569 = 0, +576..+588 = data +32..+44, info +68 = the bits of the
+// TLS 156 entries (+4020 count, 132 bytes from +4024: +32 count, +36
+// handles) that list this object when data +4 bit 15 is set, and +570 =
+// 255 when the definition's +64 tag has bit 0 of +232 (name unconfirmed).
+H3_REPLACE_STORES(8215A908, object_render_state_quantize, {
+    constexpr uint32_t kQuantizeScale = 0x82000A2C;  // lis -32256 + 2604
+    constexpr uint32_t kOffsetScale = 0x8203385C;    // lis -32253 + 14428
+    uint32_t object = ctx.r3.u32, info = ctx.r4.u32;
+    uint32_t record = objects::Load32(info + 72);
+    if (record == 0)
+        return object;
+    uint32_t header = objects::ObjectHeader(ctx, object);
+    uint32_t data = objects::Load32(header + 12);
+    uint32_t definition = objects::RawTagAddress(objects::Load32(data));
+    WatchOut(stores, run, record + 569, 4);
+    WatchOut(stores, run, info + 68, 4);
+    double zero = Real(kRealZero), one = Real(kRealOne);
+    auto quantize = [&](double value) {
+        double scaled = Single(value * Real(kQuantizeScale));
+        return uint8_t(int64_t(std::trunc(scaled)) & 0xFF);
+    };
+    uint32_t type = objects::Load8(header + 3) & 63u;
+    uint8_t b0 = 0, b1 = 0, b2 = 0;
+    if (type < 32 && ((1u << type) & kUnitTypeMask) != 0)
+    {
+        double v = Real(data + 856);
+        v = v > zero ? (v >= one ? one : v) : zero;
+        b0 = quantize(v);
+        stores.Store8(record + 570, b0);
+        auto clampNanToZero = [&](double w) { return w > zero ? (w < one ? w : one) : zero; };
+        double w = Single(Single(Real(data + 252) - one) * Real(kOffsetScale));
+        b1 = quantize(clampNanToZero(w));
+        stores.Store8(record + 571, b1);
+        b2 = quantize(clampNanToZero(Real(data + 256)));
+        stores.Store8(record + 572, b2);
+        uint32_t other = objects::Load32(data + 640);
+        if (other != objects::kNone)
+        {
+            double fraction = zero;
+            if (objects::Load32(objects::RawTagAddress(objects::ObjectDefinition(ctx, other)) + 536) != 0)
+            {
+                h3::native::Call(ctx, base, sub_820EBA28, other);
+                fraction = ctx.f1.f64;
+            }
+            if (fraction > Real(kRealTenThousandth))  // fcmpu + ble: NaN skips
+                stores.Store8(record + 571, b1 > 127 ? b1 : uint8_t(127));
+        }
+    }
+    else
+    {
+        stores.Store8(record + 570, 0);
+        stores.Store8(record + 571, 0);
+        stores.Store8(record + 572, 0);
+    }
+    stores.Store8(record + 569, 0);
+    for (uint32_t i = 0; i < 16; i += 4)
+        stores.Store32(record + 576 + i, objects::Load32(data + 32 + i));
+    uint32_t mask = 0;
+    stores.Store32(info + 68, mask);
+    if ((objects::Load32(data + 4) >> 15) & 1)
+    {
+        uint32_t table = objects::TlsSlot(ctx, 156);
+        int32_t count = int32_t(objects::Load32(table + 4020));
+        for (int32_t i = 0; i < count; i++)
+        {
+            uint32_t entry = table + 4024 + uint32_t(i) * 132;
+            int32_t listed = int32_t(objects::Load32(entry + 32));
+            for (int32_t j = 0; j < listed; j++)
+                if (objects::Load32(entry + 36 + uint32_t(j) * 4) == object)
+                {
+                    mask |= i < 32 ? 1u << i : 0u;
+                    stores.Store32(info + 68, mask);
+                    break;
+                }
+        }
+    }
+    uint32_t effect = objects::Load32(definition + 64);
+    if (effect != objects::kNone && (objects::Load32(objects::RawTagAddress(effect) + 232) & 1))
+        stores.Store8(record + 570, 255);
+    return 0u;
+})
+
+// object_get_render_description(r3 object, r4 out) -> whether the object
+// or a parent is hidden (sub_820C7F60, its second call). Out: +0 byte the
+// type (data +154), +1 byte flags, +2 u16 RenderFlags with data +4 bit 9
+// (else 0), +4 data +48..+56, +16 data +60. Flags: 2 unless the
+// definition (not flagged by data u16 +4 bit 0 or definition u16 +2 bit
+// 0) qualifies by its s16 +24 / s16 +0 (0: type 0-2; 1: never; else not
+// 3, 5 or 9); 1 unless the definition's +64 tag has +12 set and the
+// object is visible and not type 9; 4 for type 0 with +276 bit 2; 8 when
+// visible and not type 9 (name unconfirmed).
+H3_REPLACE_STORES(820E3730, object_get_render_description, {
+    uint32_t object = ctx.r3.u32, out = ctx.r4.u32;
+    uint32_t header = objects::ObjectHeader(ctx, object);
+    uint32_t data = objects::Load32(header + 12);
+    uint32_t renderFlags = ((objects::Load32(data + 4) >> 9) & 1) ? RenderFlags(ctx, object) : 0;
+    uint32_t definition = objects::RawTagAddress(objects::Load32(data));
+    bool tagged = false;
+    uint32_t reference = objects::Load32(definition + 64);
+    if (reference != objects::kNone)
+        tagged = objects::Load32(objects::RawTagAddress(reference) + 12) != objects::kNone;
+    bool qualifies = false;
+    if ((objects::Load16(data + 4) & 1) == 0 && (objects::Load16(definition + 2) & 1) == 0)
+    {
+        int32_t kind = objects::LoadS16(definition + 24), type = objects::LoadS16(definition);
+        if (kind == 0)
+            qualifies = type == 0 || type == 1 || type == 2;
+        else if (kind != 1)
+            qualifies = !(type == 5 || type == 3 || type == 9);
+    }
+    uint32_t flags = qualifies ? 0 : 2;
+    uint8_t objectType = objects::Load8(data + 154);
+    if (tagged)
+    {
+        auto hidden = HiddenWithParents(ctx, object);
+        if (!hidden)
+            return std::nullopt;
+        flags = (!*hidden && objectType != 9) ? (flags & 0xFE) : (flags | 1);
+    }
+    else
+        flags |= 1;
+    if (int8_t(objectType) == 0 && ((objects::Load32(data + 276) >> 2) & 1))
+        flags |= 4;
+    else
+        flags &= 251;
+    auto hidden = HiddenWithParents(ctx, object);
+    if (!hidden)
+        return std::nullopt;
+    flags = (!*hidden && int8_t(objectType) != 9) ? (flags | 8) : (flags & 247);
+    WatchOut(stores, run, out, 20);
+    stores.Store32(out + 16, objects::Load32(data + 60));
+    stores.Store8(out, objectType);
+    stores.Store16(out + 2, uint16_t(renderFlags));
+    stores.Store8(out + 1, uint8_t(flags));
+    for (uint32_t i = 0; i < 12; i += 4)
+        stores.Store32(out + 4 + i, objects::Load32(data + 48 + i));
+    return *hidden ? 1u : 0u;
+})
+
+// object_get_origin(r3 object, r4 out) -> r4: the object's position (data
+// +84) as it is without a parent (data +16 NONE), else transformed by the
+// parent's node matrix (node s8 data +20; 52-byte matrices at the
+// parent's s16 +316) as matrix4x3_transform_point (820ADE58, inlined:
+// out = position + rows x (point x scale)) (name unconfirmed).
+H3_REPLACE_STORES(8209A080, object_get_origin, {
+    uint32_t object = ctx.r3.u32, out = ctx.r4.u32;
+    uint32_t data = objects::ObjectData(ctx, object);
+    uint32_t parent = objects::Load32(data + 16);
+    WatchOut(stores, run, out, 12);
+    h3::native::cseries::StoreOverlay memory(stores);
+    uint32_t point = data + 84;
+    if (parent == objects::kNone)
+    {
+        for (uint32_t i = 0; i < 12; i += 4)
+            memory.Store32(out + i, memory.Load32(point + i));
+        return out;
+    }
+    uint32_t parentData = objects::ObjectData(ctx, parent);
+    uint32_t m = parentData + uint32_t(int32_t(objects::LoadS16(parentData + 316)) + int32_t(objects::LoadS8(data + 20)) * 52);
+    auto real = [&](uint32_t address) { return double(memory.LoadFloat(address)); };
+    double y = real(point + 4), z = real(point + 8), x = real(point + 0);
+    double scale = real(m + 0);
+    y = Single(y * scale);
+    z = Single(z * scale);
+    x = Single(x * scale);
+    for (uint32_t o = 0; o < 12; o += 4)
+    {
+        double v = Single(real(m + 16 + o) * y);
+        v = Single(real(m + 28 + o) * z + v);
+        v = Single(real(m + 4 + o) * x + v);
+        v = Single(v + real(m + 40 + o));
+        memory.Store32(out + o, objects::SingleBits(v));
+    }
+    return out;
+})
+
+PPC_EXTERN_FUNC(sub_820A1CB8);  // object_get_root_mover (native: writes its r3 out only)
+PPC_EXTERN_FUNC(sub_820A1D78);  // object_passenger_iterator_next (native: writes its iterator only)
+
+namespace
+{
+    // A 2D direction normalized as the originals do it: length =
+    // fsqrts(x * x + y * y) (single at each step), divided only when |length|
+    // isn't below 0.0001 (NaN divides).
+    void Normalize2(double& x, double& y)
+    {
+        double length = Single(std::sqrt(Single(y * y + Single(x * x))));
+        if (std::fabs(length) < Real(kRealTenThousandth))
+            return;
+        double inverse = Single(Real(kRealOne) / length);
+        x = Single(inverse * x);
+        y = Single(y * inverse);
+    }
+}
+
+// object_get_relative_facing_vector(r3 object, r4 out): normalizes the 2D
+// +400 direction (a) and the 2D +96 forward (f), takes c = f.x a.x + f.y
+// a.y and s = a.y f.x - f.y a.x (f rotated into a's frame), then out = (
+// +496 c - +500 s, +496 s + +500 c, +504) (+504 copied through a float
+// register) (name unconfirmed: +400 looks like the aiming direction).
+H3_REPLACE_STORES(82367060, object_get_relative_facing_vector, {
+    uint32_t object = ctx.r3.u32, out = ctx.r4.u32;
+    uint32_t data = objects::ObjectData(ctx, object);
+    double ax = Real(data + 400), ay = Real(data + 404);
+    Normalize2(ax, ay);
+    double fx = Real(data + 96), fy = Real(data + 100);
+    Normalize2(fx, fy);
+    double cxAx = Single(fx * ax);
+    double fyAx = Single(fy * ax);
+    double c = Single(fy * ay + cxAx);
+    double s = Single(ay * fx - fyAx);
+    double p0 = Real(data + 496), p1 = Real(data + 500);
+    WatchOut(stores, run, out, 12);
+    stores.Store32(out + 8, objects::FloatRegisterBits(objects::Load32(data + 504)));
+    stores.Store32(out + 4, objects::SingleBits(p0 * s + Single(p1 * c)));
+    stores.Store32(out + 0, objects::SingleBits(p0 * c - Single(p1 * s)));
+    return object;
+})
+
+// ai_object_record_from_object(r3 object, r4 record) -> record + 20: the
+// record's +20 point = the object's origin (object_get_origin 8209A080,
+// into a GuestFrame and copied), +32 = NONE, bit 0 of its u16 +0 = the
+// object has a parent (+16 not NONE) (name unconfirmed; it sits with the
+// AI code). The original's 96-byte frame (and 8209A080's own, when the
+// object has a parent) sit at other offsets than the GuestFrame.
+H3_REPLACE_STORES(82526B00, ai_object_record_from_object, {
+    uint32_t object = ctx.r3.u32, record = ctx.r4.u32;
+    uint32_t data = objects::ObjectData(ctx, object);
+    uint32_t point[3];
+    {
+        h3::native::GuestFrame frame(ctx, base, 16);
+        h3::native::Call(ctx, base, sub_8209A080, object, frame.Address(0));
+        for (uint32_t i = 0; i < 3; i++)
+            point[i] = objects::Load32(frame.Address(i * 4));
+    }
+    WatchOut(stores, run, record, 36);
+    for (uint32_t i = 0; i < 3; i++)
+        stores.Store32(record + 20 + i * 4, point[i]);
+    stores.Store32(record + 32, objects::kNone);
+    uint16_t flags = objects::Load16(record);
+    stores.Store16(record, objects::Load32(data + 16) != objects::kNone ? uint16_t(flags | 1) : uint16_t(flags & 0xFFFE));
+    return record + 20;
+})
+
+// object_update_controller_value_376(r3 object): unless +276 bit 2 is
+// set, +376 = the +312 of its player (+380, TLS 96, 880 bytes), else the
+// s16 +32 of its actor (+364, TLS 92, 2700 bytes), else for a vehicle
+// (type 1) the passengers' (object_get_root_mover 820A1CB8 +
+// object_passenger_iterator_next 820A1D78 over a GuestFrame iterator)
+// +376: the one in a seat without the seat flag bit 11 (parent's
+// definition +676, 228-byte seats), unless one in a flagged seat
+// disagrees (then NONE; NONE with no unflagged one). The iteration stops
+// once both are seen. r3: the object, or the iterator's last result for
+// a vehicle. The original's 160-byte frame holds the iterator at 80(r1);
+// the GuestFrame's sits elsewhere (name unconfirmed: +376 looks like a
+// team or controlling player value).
+H3_REPLACE_STORES(82323D58, object_update_controller_value_376, {
+    constexpr uint32_t kTlsPlayers = 96, kPlayerBytes = 880;
+    constexpr uint32_t kTlsActors = 92, kActorBytes = 2700;
+    uint32_t object = ctx.r3.u32;
+    uint32_t data = objects::ObjectData(ctx, object);
+    if ((objects::Load32(data + 276) >> 2) & 1)
+        return object;
+    uint32_t player = objects::Load32(data + 380);
+    if (player != objects::kNone)
+    {
+        stores.Store32(data + 376, objects::Load32(objects::DataArrayElement(ctx, kTlsPlayers, player, kPlayerBytes) + 312));
+        return object;
+    }
+    uint32_t actor = objects::Load32(data + 364);
+    if (actor != objects::kNone)
+    {
+        uint32_t element = objects::DataArrayElement(ctx, kTlsActors, actor, kActorBytes);
+        stores.Store32(data + 376, uint32_t(int32_t(objects::LoadS16(element + 32))));
+        return object;
+    }
+    if (objects::Load8(data + 154) != 1)
+        return object;
+    uint32_t unflagged = objects::kNone, flagged = objects::kNone;
+    uint32_t r3;
+    {
+        h3::native::GuestFrame frame(ctx, base, 24);
+        uint32_t iterator = frame.Address(0);
+        h3::native::Call(ctx, base, sub_820A1CB8, iterator, object);
+        r3 = h3::native::Call(ctx, base, sub_820A1D78, iterator);
+        while ((r3 & 0xFF) != 0)
+        {
+            if (unflagged != objects::kNone && flagged != objects::kNone)
+                break;
+            uint32_t unitData = objects::ObjectData(ctx, objects::Load32(iterator + 16));
+            int32_t seat = objects::LoadS16(iterator + 20);
+            uint32_t parent = objects::Load32(iterator + 12);
+            if (seat != -1 && parent != objects::kNone)
+            {
+                uint32_t seats = objects::Load32(DefinitionTag(ctx, parent) + 676);
+                if ((objects::Load32(seats + uint32_t(seat * 228)) >> 11) & 1)
+                    flagged = objects::Load32(unitData + 376);
+                else
+                    unflagged = objects::Load32(unitData + 376);
+            }
+            r3 = h3::native::Call(ctx, base, sub_820A1D78, iterator);
+        }
+    }
+    uint32_t value = unflagged;
+    if (unflagged == objects::kNone || (unflagged != flagged && flagged != objects::kNone))
+        value = objects::kNone;
+    stores.Store32(data + 376, value);
+    return r3;
 })
 
 #endif

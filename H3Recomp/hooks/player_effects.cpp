@@ -20,6 +20,7 @@
 // back afterwards so the rest of the game's cosmetic randomness goes on as
 // if the call had drawn nothing.
 
+#include "cseries/trig.h"
 #include "hooks/tick_rate.h"
 #include "memory.h"
 
@@ -127,7 +128,9 @@ PPC_FUNC(sub_82081428)
             ticks = int16_t(int32_t(int16_t(ticks)) / perTick);
         }
     }
-    __imp__sub_82081428(ctx, base);
+    // The decompiled cos (cseries/trig.h; the recompiled original under
+    // H3_ORIGINAL=cos, on NaN or with flush-to-zero).
+    h3::native::cseries::CallCosine(ctx, base, __imp__sub_82081428);
     if (h3::hooks::CheckTrigEnabled())
         h3::hooks::CheckTrig(true, trigInput, ctx.f1.f64);
 }

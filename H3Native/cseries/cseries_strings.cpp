@@ -31,6 +31,71 @@ namespace
     // lis -32142 = 0x82720000 + 4640: the CRT locale pointer; its +200 is
     // the ctype table (u16 per character).
     constexpr uint32_t kLocale = 0x82721220;
+
+    // csstrncpy's body (sub_82082070): strncpy through memory.
+    void StringCopy(StoreOverlay& memory, uint32_t dest, uint32_t source, uint32_t size)
+    {
+        uint32_t i = 0;
+        for (; i < size; i++)
+        {
+            uint8_t c = memory.Load8(source + i);
+            memory.Store8(dest + i, c);
+            if (c == 0)
+            {
+                i++;
+                break;
+            }
+        }
+        for (; i < size; i++)
+            memory.Store8(dest + i, 0);
+    }
+
+    // csstrstr's body (sub_82081FF0): strstr; nullopt past kMaxLength.
+    std::optional<uint32_t> StringFind(uint32_t string, uint32_t sub)
+    {
+        if (Load8(sub) == 0)
+            return string;
+        for (uint32_t at = string, n = 0; Load8(at) != 0; at++, n++)
+        {
+            if (n > kMaxLength)
+                return std::nullopt;
+            uint32_t i = 0;
+            for (;; i++)
+            {
+                if (i > kMaxLength)
+                    return std::nullopt;
+                uint8_t s = Load8(sub + i);
+                if (s == 0 || Load8(at + i) != s)
+                    break;
+                if (Load8(at + i + 1) == 0)
+                {
+                    i++;
+                    break;
+                }
+            }
+            if (Load8(sub + i) == 0)
+                return at;
+        }
+        return 0u;
+    }
+
+    // strcspn's body (sub_82590998); nullopt past kMaxLength.
+    std::optional<uint32_t> StringSpanExcluding(uint32_t string, uint32_t set)
+    {
+        bool in[256] = {};
+        in[0] = true;
+        for (uint32_t n = 0; Load8(set + n) != 0; n++)
+        {
+            if (n > kMaxLength)
+                return std::nullopt;
+            in[Load8(set + n)] = true;
+        }
+        uint32_t i = 0;
+        for (; !in[Load8(string + i)]; i++)
+            if (i > kMaxLength)
+                return std::nullopt;
+        return i;
+    }
 }
 
 // csstrncpy(r3 dest, r4 source, r5 size) -> r3: strncpy: copies up to size
@@ -43,19 +108,7 @@ H3_REPLACE_STORES(82082070, csstrncpy, {
     if (run == Run::Check && dest >= 0x10000 && size != 0)
         stores.Watch(dest, size);
     StoreOverlay memory(stores);
-    uint32_t i = 0;
-    for (; i < size; i++)
-    {
-        uint8_t c = memory.Load8(source + i);
-        memory.Store8(dest + i, c);
-        if (c == 0)
-        {
-            i++;
-            break;
-        }
-    }
-    for (; i < size; i++)
-        memory.Store8(dest + i, 0);
+    StringCopy(memory, dest, source, size);
     return dest;
 })
 
@@ -85,31 +138,7 @@ H3_REPLACE_STORES(8208A3C0, ustrncpy, {
 // csstrstr(r3 string, r4 substring) -> the first occurrence of r4 in r3,
 // r3 for an empty r4, 0 for none (strstr) (name unconfirmed).
 H3_REPLACE_INT(82081FF0, csstrstr, {
-    uint32_t string = ctx.r3.u32, sub = ctx.r4.u32;
-    if (Load8(sub) == 0)
-        return string;
-    for (uint32_t at = string, n = 0; Load8(at) != 0; at++, n++)
-    {
-        if (n > kMaxLength)
-            return std::nullopt;
-        uint32_t i = 0;
-        for (;; i++)
-        {
-            if (i > kMaxLength)
-                return std::nullopt;
-            uint8_t s = Load8(sub + i);
-            if (s == 0 || Load8(at + i) != s)
-                break;
-            if (Load8(at + i + 1) == 0)
-            {
-                i++;
-                break;
-            }
-        }
-        if (Load8(sub + i) == 0)
-            return at;
-    }
-    return 0;
+    return StringFind(ctx.r3.u32, ctx.r4.u32);
 })
 
 // ustrlen(r3 string) -> its length in wide characters (name unconfirmed).
@@ -233,20 +262,7 @@ H3_REPLACE_INT(825901D0, strrchr, {
 // strcspn(r3, r4) -> the length of r3's leading run of characters not in
 // r4 (the terminator always ends it).
 H3_REPLACE_INT(82590998, strcspn, {
-    bool in[256] = {};
-    in[0] = true;
-    uint32_t set = ctx.r4.u32;
-    for (uint32_t n = 0; Load8(set + n) != 0; n++)
-    {
-        if (n > kMaxLength)
-            return std::nullopt;
-        in[Load8(set + n)] = true;
-    }
-    uint32_t string = ctx.r3.u32, i = 0;
-    for (; !in[Load8(string + i)]; i++)
-        if (i > kMaxLength)
-            return std::nullopt;
-    return i;
+    return StringSpanExcluding(ctx.r3.u32, ctx.r4.u32);
 })
 
 // wchar_string_copy_1024(r3 dest, r4 source) -> r3: copies wide
@@ -317,6 +333,27 @@ H3_REPLACE_INT(8258F840, iswalpha, {
     return WideCtype(ctx.r3.u32, 0x103);
 })
 
+namespace
+{
+    // csstrnlwr_256's loop (sub_820822A8, after its first-character test):
+    // A-Z lowered in place, every character up to the terminator or the
+    // 256th stored back.
+    void StringLowercase256(StoreOverlay& memory, uint32_t string)
+    {
+        uint32_t at = string;
+        for (uint32_t left = 256; left != 0; left--)
+        {
+            int32_t character = int8_t(memory.Load8(at));
+            if (character >= 65 && character <= 90)
+                character += 32;
+            memory.Store8(at, uint8_t(character));
+            at++;
+            if (memory.Load8(at) == 0)
+                break;
+        }
+    }
+}
+
 // csstrnlwr_256(r3 string) -> r3: lowercases A-Z in place, at most 256
 // characters; every character up to the terminator (or the limit) is
 // stored back, changed or not. The original also stores r4 at its
@@ -330,16 +367,89 @@ H3_REPLACE_STORES(820822A8, csstrnlwr_256, {
         return string;
     if (run == Run::Check && string >= 0x10000)
         stores.Watch(string, 256);
-    uint32_t at = string;
-    for (uint32_t left = 256; left != 0; left--)
-    {
-        int32_t character = int8_t(memory.Load8(at));
-        if (character >= 65 && character <= 90)
-            character += 32;
-        memory.Store8(at, uint8_t(character));
-        at++;
-        if (memory.Load8(at) == 0)
-            break;
-    }
+    StringLowercase256(memory, string);
     return string;
+})
+
+// ---------------------------------------------------------------------------
+// Batch 17: a case-insensitive compare and two path helpers built on the
+// functions above.
+
+namespace
+{
+    // towlower (sub_8258EE38) of a narrow character as the callers pass it:
+    // sign-extended, then the low 16 bits (bytes >= 0x80 become 0xFF80..).
+    uint32_t LowerNarrow(uint8_t c)
+    {
+        uint32_t wide = uint32_t(int32_t(int8_t(c))) & 0xFFFF;
+        if (wide >= 65 && wide <= 90)
+            wide += 32;
+        return wide;
+    }
+
+    // lis -32256 + 2788 / + 3608 / + 2800: ":\", "d:\maps\", ".".
+    constexpr uint32_t kDriveSeparator = 0x82000AE4;
+    constexpr uint32_t kMapsDirectory = 0x82000E18;
+    constexpr uint32_t kExtensionDot = 0x82000AF0;
+    // lis -31974 - 23584: the maps directory prefix pointer.
+    constexpr uint32_t kMapsDirectoryPrefix = 0x8319A3E0;
+}
+
+// csstricmp(r3, r4) -> 0 when equal ignoring A-Z case, else 1 / -1 by the
+// first differing lowered character (signed); a shorter r3 gives -1, a
+// shorter r4 1 (name unconfirmed).
+H3_REPLACE_INT(8219A540, csstricmp, {
+    uint32_t a = ctx.r3.u32, b = ctx.r4.u32;
+    uint32_t x = LowerNarrow(Load8(a)), y = LowerNarrow(Load8(b));
+    for (uint32_t i = 0; x != 0; i++)
+    {
+        if (i > kMaxLength)
+            return std::nullopt;
+        if (y == 0)
+            return 1;
+        if (x != y)
+            return int32_t(x) > int32_t(y) ? 1u : 0xFFFFFFFFu;
+        x = LowerNarrow(Load8(a + i + 1));
+        y = LowerNarrow(Load8(b + i + 1));
+    }
+    return y == 0 ? 0u : 0xFFFFFFFFu;
+})
+
+// path_is_absolute_outside_maps(r3 path) -> whether the path contains
+// ":\" but not "d:\maps\"; when it contains ":\", the prefix pointer
+// 0x8319A3E0 is set to "d:\maps\" first (name unconfirmed).
+H3_REPLACE_STORES(82081F88, path_is_absolute_outside_maps, {
+    uint32_t path = ctx.r3.u32;
+    std::optional<uint32_t> drive = StringFind(path, kDriveSeparator);
+    if (!drive)
+        return std::nullopt;
+    if (*drive == 0)
+        return 0;
+    std::optional<uint32_t> maps = StringFind(path, kMapsDirectory);
+    if (!maps)
+        return std::nullopt;
+    if (run == Run::Check)
+        stores.Watch(kMapsDirectoryPrefix, 4);
+    stores.Store32(kMapsDirectoryPrefix, kMapsDirectory);
+    return *maps == 0 ? 1u : 0u;  // beq taken (not found) with r11 = 1
+})
+
+// string_copy_base_name_lowercase(r3 source, r4 dest) -> r4: copies the
+// source up to its first '.' (at most 255 characters) into dest
+// (csstrncpy, then a terminator), then lowercases it (csstrnlwr_256)
+// (name unconfirmed).
+H3_REPLACE_STORES(821F5C40, string_copy_base_name_lowercase, {
+    uint32_t source = ctx.r3.u32, dest = ctx.r4.u32;
+    std::optional<uint32_t> length = StringSpanExcluding(source, kExtensionDot);
+    if (!length)
+        return std::nullopt;
+    uint32_t size = *length + 1 < 256 ? *length + 1 : 256;
+    if (run == Run::Check && dest >= 0x10000)
+        stores.Watch(dest, size);
+    StoreOverlay memory(stores);
+    StringCopy(memory, dest, source, size);
+    memory.Store8(dest + size - 1, 0);
+    if (memory.Load8(dest) != 0)
+        StringLowercase256(memory, dest);
+    return dest;
 })

@@ -474,7 +474,7 @@ H3_REPLACE_INT(82564098, actor_is_scary, {
     if (properties == 0 || *ai == 0)
         return 0u;
     float scariness = objects::LoadFloat(properties + kGeneralPropertiesScariness);
-    return scariness >= objects::LoadFloat(*ai + kAiGlobalsScaryTargetThreshold) ? 1u : 0u;
+    return scariness < objects::LoadFloat(*ai + kAiGlobalsScaryTargetThreshold) ? 0u : 1u;  // bge keeps 1: NaN is scary
 })
 
 // actor_get_jump_down_speed(r3 actor) -> real: for the character's
@@ -568,7 +568,7 @@ H3_REPLACE_INT(82528F90, actor_object_get_hoist_type, {
                 continue;
             double sum = double(float(double(objects::LoadFloat(*ai + 200 + i * 8)) + double(objects::LoadFloat(*ai + 196 + i * 8))));
             double distance = std::fabs(double(float(sum * half - height)));
-            if (distance >= best)  // bge: NaN takes the new value
+            if (!(distance < best))  // bge skip: NaN keeps the old best
                 continue;
             best = distance;
             nearest = int32_t(i);
@@ -617,7 +617,7 @@ H3_REPLACE_FLOAT(820B7EB8, actor_get_destination_radius, {
     float zero = objects::LoadFloat(kRealZero);
     auto atLeast = [&](float value) -> float {
         float minimum = objects::LoadFloat(kRealPoint2);
-        return (value < minimum || value == minimum) ? minimum : value;  // ble: NaN keeps value
+        return value > minimum ? value : minimum;  // ble: NaN gives the minimum
     };
     if (radius != zero)  // bne (NaN too)
         return atLeast(radius);
@@ -898,11 +898,11 @@ H3_REPLACE_FLOAT(820AE250, object_get_scariness, {
     h3::native::Call(ctx, base, sub_820EBA28, target);
     double value = ctx.f1.f64;
     uint32_t definition = objects::RawTagAddress(objects::ObjectDefinition(ctx, target));
-    if (value <= zero)
+    if (!(value > zero))  // ble: NaN returns here
         return float(scariness);
     double scaled = double(float(double(objects::LoadFloat(kRealOne)) - value));
     scaled = double(float(scaled * double(objects::LoadFloat(definition + 428))));
-    if (scaled <= double(objects::LoadFloat(definition + 448)))
+    if (!(scaled > double(objects::LoadFloat(definition + 448))))  // ble: NaN returns here
         return float(scariness);
     if (objects::Load32(definition + 536) == 0)
         return float(scariness);
@@ -915,7 +915,9 @@ H3_REPLACE_FLOAT(820AE250, object_get_scariness, {
 // at 0x8203385C), unless its cover prop reference (+1196, TLS 104) has a
 // real +52 below the other threshold (+220 when above 0, else 1 at
 // 0x820221FC) plus 0.5 (0x82022DC0); else 0. Comparisons as the
-// original's branches: NaN takes the "above" side (name unconfirmed).
+// original's branches: a NaN value is not "above" (keeps the default
+// threshold, no state 3) and not "below" the cover threshold (keeps the
+// state) (name unconfirmed).
 H3_REPLACE_INT(825733E0, actor_morph_trigger_state, {
     constexpr uint32_t kRealPoint2 = 0x8203385C;  // lis -32253 (0x82030000) + 14428
     constexpr uint32_t kRealHalf = 0x82022DC0;    // lis -32254 (0x82020000) + 11712
@@ -928,16 +930,16 @@ H3_REPLACE_INT(825733E0, actor_morph_trigger_state, {
     if (morph != 0)
     {
         float value = objects::LoadFloat(morph + 204);
-        if (!(value <= zero))
+        if (value > zero)
             threshold = value;
         value = objects::LoadFloat(morph + 220);
-        if (!(value <= zero))
+        if (value > zero)
             coverThreshold = value;
     }
     uint32_t state = 0;
     if (objects::LoadS16(actor + 1172) <= 0)
     {
-        if (((objects::Load32(actor + 816) >> 19) & 1) != 0 || !(objects::LoadFloat(actor + 1012) <= threshold))
+        if (((objects::Load32(actor + 816) >> 19) & 1) != 0 || objects::LoadFloat(actor + 1012) > threshold)
             state = 3;
     }
     if (state == 0)
@@ -947,7 +949,7 @@ H3_REPLACE_INT(825733E0, actor_morph_trigger_state, {
         return state;
     uint32_t reference = objects::DataArrayElement(ctx, kTlsPropReferences, cover, kPropReferenceBytes);
     float limit = float(double(coverThreshold) + double(objects::LoadFloat(kRealHalf)));
-    return objects::LoadFloat(reference + 52) >= limit ? state : 0u;
+    return objects::LoadFloat(reference + 52) < limit ? 0u : state;
 })
 
 PPC_EXTERN_FUNC(sub_820C82C0);  // actor's tracked-prop iterator: next (writes its iterator only); entry or 0
@@ -1015,7 +1017,7 @@ PPC_EXTERN_FUNC(sub_8209A080);  // object_get_origin (r3 object, r4 point out) (
 // (sub_8209A080, into a stack buffer) is within f1 of the actor's
 // position (+856) and its velocity (object data +120) squared is at most
 // the constant at 0x82033BC0 (lis -32253 = 0x82030000, + 15296). Float
-// ops as the recompiled code's; NaN fails the distance test (name
+// ops as the recompiled code's; NaN passes the distance test (name
 // unconfirmed).
 H3_REPLACE_INT(820B5870, actor_object_reachable, {
     constexpr uint32_t kRealMaximumSpeedSquared = 0x82033BC0;
@@ -1038,7 +1040,7 @@ H3_REPLACE_INT(820B5870, actor_object_reachable, {
     double d = double(float(dx * dx));
     d = double(float(dz * dz + d));
     d = double(float(dy * dy + d));
-    if (!(d <= limit))
+    if (d > limit)
         return 0u;
     uint32_t data = objects::ObjectData(ctx, object);
     double v = double(float(real(data + 124) * real(data + 124)));
@@ -1398,6 +1400,42 @@ H3_REPLACE_STORES(820BCF00, actor_get_vision_cosines, {
     stores.Store32(outs[2], cosine(real(properties + first)));
     stores.Store32(outs[3], cosine(second));
     return 1u;
+})
+
+// actor_object_delay_ticks(r3 actor, r4 object) -> ticks: game ticks per
+// second (TLS 188 s16 +4) x seconds + 0.5, truncated (fctiwz). Seconds:
+// units 2 when AI-controlled (+364 actor set), else 4 with +380 set, else
+// 1; type 5 3; type 10 1.5; else 1; halved when the actor's (TLS 92,
+// 2700 bytes) s16 +770 is 3 or more (constants 0x82022DC0 0.5,
+// 0x820221FC 1, 0x820242D8 2, 0x8202A1A4 4, 0x820242D4 3, 0x82026484
+// 1.5). Neither handle is checked (name unconfirmed).
+H3_REPLACE_INT(820D1370, actor_object_delay_ticks, {
+    constexpr uint32_t kHalf = 0x82022DC0, kOne = 0x820221FC, kTwo = 0x820242D8, kFour = 0x8202A1A4;
+    constexpr uint32_t kThree = 0x820242D4, kOneAndHalf = 0x82026484;
+    constexpr uint32_t kTlsActors = 92, kActorBytes = 2700, kTlsGameTime = 188;
+    uint32_t actor = objects::Load32(objects::TlsSlot(ctx, kTlsActors) + 68) + (ctx.r3.u32 & 0xFFFF) * kActorBytes;
+    uint32_t header = objects::Load32(objects::TlsSlot(ctx, objects::kTlsObjects) + 68) + (ctx.r4.u32 & 0xFFFF) * 16;
+    uint32_t shift = objects::Load8(header + 3) & 63u;  // slw: 32-63 give 0
+    uint32_t bit = shift < 32 ? 1u << shift : 0u;
+    uint32_t seconds = kOne;
+    if (bit & 4099)
+    {
+        uint32_t data = objects::Load32(header + 12);
+        if (objects::Load32(data + 364) != objects::kNone)
+            seconds = kTwo;
+        else if (objects::Load32(data + 380) != objects::kNone)
+            seconds = kFour;
+    }
+    else if (bit & 0x20)
+        seconds = kThree;
+    else if (bit & 0x400)
+        seconds = kOneAndHalf;
+    double value = double(objects::LoadFloat(seconds));
+    double half = double(objects::LoadFloat(kHalf));
+    if (objects::LoadS16(actor + 770) >= 3)
+        value = objects::Single(value * half);
+    double ticks = objects::Single(double(objects::LoadS16(objects::TlsSlot(ctx, kTlsGameTime) + 4)));
+    return uint32_t(objects::TruncateToInt32(objects::Single(ticks * value + half)));
 })
 
 #endif

@@ -19,6 +19,10 @@ namespace h3::apu
     int RegisterClient(uint32_t callback, uint32_t callbackArg);
     void UnregisterClient(uint32_t index);
 
+    // H3_AUDIO_LOCKSTEP (testing): runs the audio frames for seconds of
+    // game time and waits for them (main thread, once per frame).
+    void AdvanceLockstep(double seconds);
+
     // Queues the frame at guestAddress for output.
     void SubmitFrame(uint32_t index, uint32_t guestAddress);
 }

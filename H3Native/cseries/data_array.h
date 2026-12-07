@@ -8,6 +8,7 @@
 
 #pragma once
 
+#include "cseries/store_overlay.h"
 #include "objects/object_reads.h"
 
 #include <cstdint>
@@ -79,5 +80,80 @@ namespace h3::native::cseries
             if (DataIndexActive(array, index))
                 return index;
         return -1;
+    }
+
+    // data_next_handle (sub_820D04C8): the handle of the first active
+    // element after handle's index (index + 1 taken as 16 bits), -1 for
+    // none.
+    inline uint32_t DataNextHandle(uint32_t array, uint32_t handle)
+    {
+        using objects::Load16;
+        int32_t index = DataNextIndex(array, int32_t((handle + 1) & 0xFFFF));
+        if (index == -1)
+            return kNoneHandle;
+        return uint32_t(Load16(DataElement(array, uint32_t(index)))) << 16 | uint32_t(index);
+    }
+
+    // datum_delete (sub_82085528) through a StoreOverlay, for callers that
+    // delete several elements or read back what a delete stored: clears
+    // the element's active bit and salt, moves the next index down to it,
+    // the first unallocated index down past trailing free elements, and
+    // decrements the count. false when the array's flags bit 3 asks for
+    // the 0xBA debug fill (a memset the callers' ports don't model) or the
+    // trailing walk runs away: the caller then declines (nullopt).
+    inline bool DatumDelete(StoreOverlay& memory, uint32_t array, uint32_t handle)
+    {
+        int32_t index = int32_t(handle & 0xFFFF);
+        if ((memory.Load16(array + data_array::kFlags) >> 3) & 1)
+            return false;
+        uint32_t size = memory.Load32(array + data_array::kElementBytes);
+        uint32_t element = memory.Load32(array + data_array::kElements) + size * uint32_t(index);
+        uint32_t bitsWord = memory.Load32(array + data_array::kActiveBits) + uint32_t(index >> 5) * 4;
+        memory.Store32(bitsWord, memory.Load32(bitsWord) & ~(1u << (uint32_t(index) & 31)));
+        memory.Store16(element, 0);
+        if (index < int32_t(memory.Load32(array + data_array::kNextIndex)))
+            memory.Store32(array + data_array::kNextIndex, uint32_t(index));
+        int32_t first = int32_t(memory.Load32(array + data_array::kFirstUnallocated));
+        if (index + 1 == first)
+        {
+            size = memory.Load32(array + data_array::kElementBytes);
+            uint32_t at = element;
+            for (uint32_t steps = 0;; steps++)
+            {
+                if (steps > 0x10000)
+                    return false;
+                first--;
+                at -= size;
+                memory.Store32(array + data_array::kFirstUnallocated, uint32_t(first));
+                if (first <= 0 || memory.Load16(at) != 0)
+                    break;
+            }
+        }
+        memory.Store32(array + data_array::kActualCount, memory.Load32(array + data_array::kActualCount) - 1);
+        return true;
+    }
+
+    // data_array_connect (sub_821EC830): recomputes the array's elements /
+    // active bits pointers from their header-relative offsets (+76 / +80;
+    // 0 when the offset is 0), storing only changed ones, then stores the
+    // array into the slot. Shared with the game state connect thunks
+    // (game/game_state_connect.cpp), which tail-call it.
+    inline void DataArrayConnect(GuestStores& stores, uint32_t slot, uint32_t array)
+    {
+        using objects::Load32;
+        if (array != 0)
+        {
+            uint32_t offset = Load32(array + data_array::kElementsOffset);
+            if (offset == 0)
+                stores.Store32(array + data_array::kElements, 0);
+            else if (Load32(array + data_array::kElements) != array + offset)
+                stores.Store32(array + data_array::kElements, array + offset);
+            offset = Load32(array + data_array::kActiveBitsOffset);
+            if (offset == 0)
+                stores.Store32(array + data_array::kActiveBits, 0);
+            else if (Load32(array + data_array::kActiveBits) != array + offset)
+                stores.Store32(array + data_array::kActiveBits, array + offset);
+        }
+        stores.Store32(slot, array);
     }
 }

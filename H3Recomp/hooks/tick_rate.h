@@ -2,6 +2,8 @@
 
 #pragma once
 
+#include <cstdint>
+
 namespace h3::hooks
 {
     // Game ticks per second the game runs at: settings.ini frame_rate, or
@@ -25,4 +27,8 @@ namespace h3::hooks
     // run's inputs only, so a film recorded without them must be replayed
     // without them (tools/films/run_film.sh sets H3_NO_60HZ_FIXES).
     bool ContentFixes();
+
+    // The main thread's game tick as of its last frame (0 before game time
+    // exists), readable from any thread; for logs (H3_LOG_READS).
+    uint32_t CurrentGameTick();
 }

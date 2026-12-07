@@ -5,6 +5,7 @@
 
 #ifdef H3_HAVE_TAG_LAYOUTS
 
+#include "cseries/data_array.h"
 #include "game/game_state_layout.h"
 #include "guest_call.h"
 #include "objects/object_reads.h"
@@ -93,6 +94,44 @@ H3_REPLACE_STORES(82146870, effect_get_location_progress, {
     if (active && inProgress)
         return 0u;
     return ((flags >> 22) & 1) ? 2u : 1u;
+})
+
+// effect_detach_from_object(r3 effect) -> r3 when the handle doesn't
+// resolve in the effects array (TLS 136; datum_try_and_get's checks),
+// else the effect's object's data (+48; object_try_and_get_and_verify_type
+// with any type, inlined) or 0. Clears (+4 = NONE) the first of the
+// object's 8-byte attachments (count s16 +322 / 8, at data + s16 +324)
+// that is kind 2 (byte +0) and holds this effect (name unconfirmed).
+H3_REPLACE_STORES(82234B98, effect_detach_from_object, {
+    constexpr uint32_t kTlsEffects = 136;
+    namespace cseries = h3::native::cseries;
+    uint32_t effect = ctx.r3.u32;
+    uint32_t element = cseries::DatumTryAndGet(objects::TlsSlot(ctx, kTlsEffects), effect);
+    if (element == 0)
+        return effect;
+    uint32_t header = cseries::DatumTryAndGet(objects::TlsSlot(ctx, objects::kTlsObjects), objects::Load32(element + 48));
+    if (header == 0)
+        return 0u;
+    uint32_t type = objects::Load8(header + 3) & 63u;  // slw: 32-63 give 0
+    if (type >= 32)
+        return 0u;
+    uint32_t data = objects::Load32(header + 12);
+    if (data == 0)
+        return 0u;
+    int32_t count = int32_t(uint32_t(int32_t(objects::LoadS16(data + 322))) >> 3);
+    uint32_t entries = data + uint32_t(int32_t(objects::LoadS16(data + 324)));
+    if (count > 0x10000)
+        return std::nullopt;  // a negative s16 count: the original walks far
+    for (int32_t i = 0; i < count; i++)
+    {
+        uint32_t entry = entries + uint32_t(i) * 8;
+        if (objects::Load32(entry + 4) == effect && objects::Load8(entry) == 2)
+        {
+            stores.Store32(entry + 4, objects::kNone);
+            break;
+        }
+    }
+    return data;
 })
 
 #endif

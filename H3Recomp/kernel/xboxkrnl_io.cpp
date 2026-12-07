@@ -8,6 +8,7 @@
 #include "objects.h"
 #include "vfs.h"
 #include "../memory.h"
+#include "../hooks/tick_rate.h"
 
 #include <algorithm>
 #include <cctype>
@@ -562,8 +563,8 @@ PPC_FUNC(__imp__NtReadFile)
 
     uint32_t status = (read == 0 && length != 0) ? kStatusEndOfFile : kStatusSuccess;
     if (g_logReads)
-        fprintf(stderr, "[io] read %s @0x%llX len 0x%X -> 0x%08X (%zu bytes)\n", file->guestPath.c_str(),
-            (unsigned long long)(file->position - read), length, ctx.r8.u32, read);
+        fprintf(stderr, "[io] tick %u read %s @0x%llX len 0x%X -> 0x%08X (%zu bytes)\n", h3::hooks::CurrentGameTick(),
+            file->guestPath.c_str(), (unsigned long long)(file->position - read), length, ctx.r8.u32, read);
     if (g_logFiles && read != length)
         fprintf(stderr, "[io] short read of %s: %zu of %u bytes at 0x%llX\n", file->guestPath.c_str(), read, length,
             (unsigned long long)(file->position - read));
@@ -609,8 +610,8 @@ PPC_FUNC(__imp__NtReadFileScatter)
         file->position = offset + total;
     }
     if (g_logReads)
-        fprintf(stderr, "[io] scatter read %s @0x%llX len 0x%X (%zu bytes)\n", file->guestPath.c_str(),
-            (unsigned long long)(file->position - total), length, total);
+        fprintf(stderr, "[io] tick %u scatter read %s @0x%llX len 0x%X (%zu bytes)\n", h3::hooks::CurrentGameTick(),
+            file->guestPath.c_str(), (unsigned long long)(file->position - total), length, total);
 
     uint32_t status = (total == 0 && length != 0) ? kStatusEndOfFile : kStatusSuccess;
     CompleteIo(ctx.r7.u32, status, uint32_t(total), ctx.r4.u32);

@@ -13,7 +13,8 @@
 #include <cstdint>
 
 PPC_EXTERN_FUNC(sub_820F8688);  // sound reference lookup (recompiled, pure)
-PPC_EXTERN_FUNC(sub_822008F0);  // output user search (recompiled; writes its r4 byte / r5 word only)
+PPC_EXTERN_FUNC(sub_822008F0);
+PPC_EXTERN_FUNC(sub_821FC7D0);  // sound_flag_5_applies_to_object (native replacement, pure)  // output user search (recompiled; writes its r4 byte / r5 word only)
 
 namespace
 {
@@ -356,6 +357,39 @@ H3_REPLACE_STORES(821A5210, sound_find_channel_to_replace, {
         bestDistance = distance(playing);
     }
     return uint32_t(best);
+})
+
+// sound_source_initialize(r3 sound datum, r4 object, r5 s16, r6 point, r7
+// vector, r8 out) -> r3 as entry when the object is NONE, else
+// sound_flag_5_applies_to_object(r3, r4). Out: +0 byte = r5 (0 for -1),
+// +4 the point, +16 the vector (word copies), +36 = NONE, or with the
+// flag and a weapon (header type 2) whose data byte +353 is set, its
+// data +364 (name unconfirmed).
+H3_REPLACE_STORES(821FCA20, sound_source_initialize, {
+    uint32_t object = ctx.r4.u32, point = ctx.r6.u32, vector = ctx.r7.u32, out = ctx.r8.u32;
+    if ((out < point + 12 && point < out + 40) || (out < vector + 12 && vector < out + 40))
+        return std::nullopt;  // the stores would change what it copies
+    WatchOut(stores, run, out, 40);
+    for (uint32_t i = 0; i < 12; i += 4)
+        stores.Store32(out + 4 + i, objects::Load32(point + i));
+    for (uint32_t i = 0; i < 12; i += 4)
+        stores.Store32(out + 16 + i, objects::Load32(vector + i));
+    int16_t index = int16_t(ctx.r5.u32);
+    stores.Store8(out, index == -1 ? 0 : uint8_t(index));
+    stores.Store32(out + 36, objects::kNone);
+    if (object == objects::kNone)
+        return ctx.r3.u32;
+    uint32_t applies = h3::native::Call(ctx, base, sub_821FC7D0, ctx.r3.u32, object);
+    if (uint8_t(applies) == 0)
+        return applies;
+    uint32_t header = objects::ObjectHeader(ctx, object);
+    uint32_t type = objects::Load8(header + 3) & 63u;  // slw: 32-63 give 0
+    if (type >= 32 || ((1u << type) & 4) == 0)
+        return applies;
+    uint32_t data = objects::Load32(header + 12);
+    if (objects::Load8(data + 353) != 0)
+        stores.Store32(out + 36, objects::Load32(data + 364));
+    return applies;
 })
 
 #endif
