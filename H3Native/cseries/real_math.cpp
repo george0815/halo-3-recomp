@@ -9,6 +9,7 @@
 // +0 scale, +4 forward, +16 left, +28 up, +40 position. Names are guesses
 // from Halo's real_math ("name unconfirmed").
 
+#include "cseries/ppc_float.h"
 #include "cseries/store_overlay.h"
 #include "objects/object_reads.h"
 #include "replace.h"
@@ -1297,4 +1298,79 @@ H3_REPLACE_STORES(8213B830, segment_closest_point_to_record, {
         return std::nullopt;
     StoreReal(memory, out + 8, z);
     return matrix;
+})
+
+// ---------------------------------------------------------------------------
+// Batch 36: quaternion_normalize / matrix3x3_from_quaternion callers (their
+// bodies above, inlined: both frameless). Decline in flush mode.
+
+namespace
+{
+    // lis -32253 + 12464 = 0x820330B0 (32767.0); lis -32252 - 7732 =
+    // 0x8203E1CC (1 / 32767).
+    constexpr uint32_t kRealShortScale = 0x820330B0;
+    constexpr uint32_t kRealShortInverse = 0x8203E1CC;
+
+    namespace ppc = h3::native::cseries::ppc;
+}
+
+// quaternion_normalize_pack_shorts(r3 out, r4 quaternion) -> r4: LR and
+// the 96-byte frame recorded; quaternion_normalize(r4) in place, then u16
+// out +0 .. +6 = the low halves of fctiwz(single(q[i] x 32767.0)), each
+// through stfd at the frame +80 (name unconfirmed).
+H3_REPLACE_STORES(82336098, quaternion_normalize_pack_shorts, {
+    if (ppc::FlushModeOn())
+        return std::nullopt;
+    uint32_t sp = ctx.r1.u32, frame = sp - 96, out = ctx.r3.u32, q = ctx.r4.u32;
+    StoreOverlay memory(stores);
+    memory.Store32(sp - 8, uint32_t(ctx.lr));
+    memory.Store32(frame, sp);
+    if (!QuaternionNormalize(memory, q))
+        return std::nullopt;
+    double scale = Real(kRealShortScale);
+    for (uint32_t i = 0; i < 4; i++)
+    {
+        int32_t value = ppc::Fctiwz(Single(Real(memory, q + 4 * i) * scale));
+        uint64_t bits = uint64_t(int64_t(value));
+        memory.Store32(frame + 80, uint32_t(bits >> 32));
+        memory.Store32(frame + 84, uint32_t(bits));
+        memory.Store16(out + 2 * i, uint16_t(memory.Load16(frame + 86)));
+    }
+    return q;
+})
+
+// quaternion_shorts_to_matrix(r3 shorts, r4 out) -> out + 4: LR and the
+// 144-byte frame recorded; the four s16 (std as 64-bit words at the frame
+// +88 / +80 / +96 / +112) x 1/32767 (fcfid, frsp, fmuls) to the frame
+// quaternion +112 .. +124, quaternion_normalize, then
+// matrix3x3_from_quaternion(out +4); out +40 .. +48 = 0.0, out +0 = 1.0
+// (name unconfirmed).
+H3_REPLACE_STORES(82336128, quaternion_shorts_to_matrix, {
+    if (ppc::FlushModeOn())
+        return std::nullopt;
+    uint32_t sp = ctx.r1.u32, frame = sp - 144, source = ctx.r3.u32, out = ctx.r4.u32;
+    StoreOverlay memory(stores);
+    memory.Store32(sp - 8, uint32_t(ctx.lr));
+    memory.Store32(frame, sp);
+    int64_t s[4];
+    for (uint32_t i = 0; i < 4; i++)
+        s[i] = int16_t(memory.Load16(source + 2 * i));
+    const uint32_t spill[4] = { 80, 88, 96, 112 };
+    for (uint32_t i = 0; i < 4; i++)
+    {
+        memory.Store32(frame + spill[i], uint32_t(uint64_t(s[i]) >> 32));
+        memory.Store32(frame + spill[i] + 4, uint32_t(uint64_t(s[i])));
+    }
+    double scale = Real(kRealShortInverse);
+    uint32_t q = frame + 112;
+    for (uint32_t i = 0; i < 4; i++)
+        StoreReal(memory, q + 4 * i, Single(Single(double(s[i])) * scale));
+    if (!QuaternionNormalize(memory, q) || !Matrix3x3FromQuaternion(memory, out + 4, q))
+        return std::nullopt;
+    uint32_t zero = SingleBits(Real(kRealZero));
+    StoreReal(memory, out + 40, Real(kRealZero));
+    memory.Store32(out + 44, zero);
+    memory.Store32(out + 48, zero);
+    StoreReal(memory, out + 0, Real(kRealOne));
+    return out + 4;
 })

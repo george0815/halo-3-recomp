@@ -136,38 +136,108 @@ H3_REPLACE_STORES(82362D08, object_recycling_group_move, {
 // object_recycling_group_remove(r3 object): finds the object in its
 // recycling group's member list (+296 links) and unlinks it as
 // object_recycling_group_move does (name unconfirmed).
-H3_REPLACE_STORES(82112298, object_recycling_group_remove, {
-    uint32_t object = ctx.r3.u32;
-    uint32_t groupIndex = Load32(Data(ctx, object) + kRecyclingGroup);
-    if (groupIndex == kNone)
+namespace
+{
+    // object_recycling_group_remove's body (82112298, frameless) through
+    // memory: what it stores, and r3 (the object).
+    std::optional<uint32_t> RecyclingGroupRemove(StoreOverlay& memory, const PPCContext& ctx, GuestStores& stores, Run run, uint32_t object)
+    {
+        uint32_t groupIndex = memory.Load32(Data(ctx, object) + kRecyclingGroup);
+        if (groupIndex == kNone)
+            return object;
+        uint32_t group = RecyclingGroup(ctx, groupIndex);
+        uint32_t member = memory.Load32(group + 4);
+        uint32_t previous = kNone;
+        for (uint32_t steps = 0; member != kNone; steps++)
+        {
+            if (steps > kMaxChain)
+                return std::nullopt;
+            uint32_t data = Data(ctx, member);
+            uint32_t next = memory.Load32(data + kRecyclingNext);
+            if (member == object)
+            {
+                Watch(stores, run, group, 8);
+                Watch(stores, run, data + kRecyclingGroup, 8);
+                if (previous == kNone)
+                    memory.Store32(group + 4, next);
+                else
+                    memory.Store32(Data(ctx, previous) + kRecyclingNext, memory.Load32(data + kRecyclingNext));
+                memory.Store16(group + 2, uint16_t(memory.Load16(group + 2) - 1));
+                memory.Store32(data + kRecyclingGroup, kNone);
+                memory.Store32(data + kRecyclingNext, kNone);
+                break;
+            }
+            previous = member;
+            member = next;
+        }
         return object;
+    }
+}
+
+H3_REPLACE_STORES(82112298, object_recycling_group_remove, {
     StoreOverlay memory(stores);
-    uint32_t group = RecyclingGroup(ctx, groupIndex);
-    uint32_t member = memory.Load32(group + 4);
-    uint32_t previous = kNone;
-    for (uint32_t steps = 0; member != kNone; steps++)
+    return RecyclingGroupRemove(memory, ctx, stores, run, ctx.r3.u32);
+})
+
+// object_recycling_candidate_set(r3 object, r4 byte set, r5 ticks) -> r3:
+// data byte +282 flags (2 listed, 4 counted, 1 blocked). Set: neither 2
+// nor 1 -> data +284 = object globals (TLS 176) +8, +8 = the object, | 2;
+// header byte +2 bit 0 set, bit 7 clear and +282 bit 4 clear -> globals
+// +4 + 1, | 4; +292 / +296 = NONE; then +288 = max(+288, TLS 188 +12 +
+// r5) (signed `bgt`). Clear: flag 2 -> the globals' +8 list (data +284
+// links; step cap) unlinks the object, +284 = NONE, flag 4 -> +4 - 1 and
+// & ~4, & ~2, then tail-calls object_recycling_group_remove
+// (RecyclingGroupRemove). Frameless (name unconfirmed).
+H3_REPLACE_STORES(820FCAA0, object_recycling_candidate_set, {
+    constexpr uint32_t kTlsGameTime = 188;
+    uint32_t object = ctx.r3.u32;
+    StoreOverlay memory(stores);
+    uint32_t tls = memory.Load32(ctx.r13.u32);
+    uint32_t elements = memory.Load32(memory.Load32(tls + objects::kTlsObjects) + 68);
+    uint32_t header = elements + ((object << 4) & 0x000FFFF0);
+    uint32_t data = memory.Load32(header + 12);
+    uint32_t globals = memory.Load32(tls + kTlsObjectGlobals);
+    if ((ctx.r4.u32 & 0xFF) != 0)
+    {
+        uint8_t flags = memory.Load8(data + 282);
+        if ((flags & 2) == 0 && (flags & 1) == 0)
+        {
+            memory.Store32(data + 284, memory.Load32(globals + 8));
+            memory.Store32(globals + 8, object);
+            memory.Store8(data + 282, memory.Load8(data + 282) | 2);
+            uint8_t headerFlags = memory.Load8(header + 2);
+            if ((headerFlags & 1) != 0 && (headerFlags & 0x80) == 0 && (memory.Load8(data + 282) & 4) == 0)
+            {
+                memory.Store32(globals + 4, memory.Load32(globals + 4) + 1);
+                memory.Store8(data + 282, memory.Load8(data + 282) | 4);
+            }
+            memory.Store32(data + 292, kNone);
+            memory.Store32(data + 296, kNone);
+        }
+        int32_t current = int32_t(memory.Load32(data + 288));
+        int32_t until = int32_t(memory.Load32(memory.Load32(tls + kTlsGameTime) + 12) + ctx.r5.u32);
+        memory.Store32(data + 288, uint32_t(current > until ? current : until));
+        return object;
+    }
+    if ((memory.Load8(data + 282) & 2) == 0)
+        return object;
+    uint32_t link = globals + 8;
+    for (uint32_t steps = 0; memory.Load32(link) != object; steps++)
     {
         if (steps > kMaxChain)
             return std::nullopt;
-        uint32_t data = Data(ctx, member);
-        uint32_t next = memory.Load32(data + kRecyclingNext);
-        if (member == object)
-        {
-            Watch(stores, run, group, 8);
-            Watch(stores, run, data + kRecyclingGroup, 8);
-            if (previous == kNone)
-                memory.Store32(group + 4, next);
-            else
-                memory.Store32(Data(ctx, previous) + kRecyclingNext, memory.Load32(data + kRecyclingNext));
-            memory.Store16(group + 2, uint16_t(memory.Load16(group + 2) - 1));
-            memory.Store32(data + kRecyclingGroup, kNone);
-            memory.Store32(data + kRecyclingNext, kNone);
-            break;
-        }
-        previous = member;
-        member = next;
+        uint32_t other = memory.Load32(elements + ((memory.Load32(link) << 4) & 0x000FFFF0) + 12);
+        link = other + 284;
     }
-    return object;
+    memory.Store32(link, memory.Load32(data + 284));
+    memory.Store32(data + 284, kNone);
+    if ((memory.Load8(data + 282) & 4) != 0)
+    {
+        memory.Store32(globals + 4, memory.Load32(globals + 4) - 1);
+        memory.Store8(data + 282, memory.Load8(data + 282) & 251);
+    }
+    memory.Store8(data + 282, memory.Load8(data + 282) & 253);
+    return RecyclingGroupRemove(memory, ctx, stores, run, object);
 })
 
 // object_clear_references_to(r3 object, r4 other): forgets other in the
@@ -485,33 +555,71 @@ H3_REPLACE_STORES(82353218, object_set_model_state_tags, {
 // +12 handle (0x827D1F0C array, 192-byte elements) at +64, clears bit 2 of
 // that entry's byte +91. r3 = object_try_and_get_and_verify_type(object,
 // all types) (name unconfirmed).
+namespace
+{
+    // object_looping_sound_clear_flag's body (82200008; its LR / frame not
+    // recorded here: the caller records them).
+    uint32_t LoopingSoundClearFlag(GuestStores& stores, const PPCContext& ctx, uint32_t object, uint32_t sound)
+    {
+        uint32_t data = 0;
+        uint32_t header = h3::native::cseries::DatumTryAndGet(objects::TlsSlot(ctx, objects::kTlsObjects), object);
+        if (header != 0 && objects::ShiftBit(Load8(header + 3)) != 0)
+            data = Load32(header + 12);
+        if (Load8(objects::TlsSlot(ctx, kTlsLoopingSounds) + 41) == 0 || data == 0)
+            return data;
+        if (Load16(Data(ctx, object) + 336) == 0xFFFF)
+            return data;
+        uint32_t record = data + uint32_t(int32_t(LoadS16(data + 336)));
+        if (record == 0)
+            return data;
+        uint32_t kind = Load32(record + 116);
+        constexpr uint32_t kSoundArray = 0x827D1F0C;   // lis -32131 = 0x827D0000 + 7948
+        constexpr uint32_t kDescriptors = 0x8279D458;  // lis -32134 = 0x827A0000 - 11176
+        uint32_t handle = Load32(Load32(Load32(kSoundArray) + 68) + (sound & 0xFFFF) * 192 + 12);
+        if (kind > 2)
+            return data;
+        uint32_t descriptor = kind * 300 + kDescriptors;
+        if (descriptor == 0 || int32_t(Load32(descriptor + 56)) <= 0)
+            return data;
+        uint32_t entry = Load32(descriptor + 52) + record + 176;
+        if (entry == 0 || Load32(entry + 64) != handle)
+            return data;
+        stores.Store8(entry + 91, uint8_t(Load8(entry + 91) & 0xFB));
+        return data;
+    }
+}
+
 H3_REPLACE_STORES(82200008, object_looping_sound_clear_flag, {
-    uint32_t object = ctx.r3.u32, sound = ctx.r4.u32;
-    uint32_t data = 0;
-    uint32_t header = h3::native::cseries::DatumTryAndGet(objects::TlsSlot(ctx, objects::kTlsObjects), object);
-    if (header != 0 && objects::ShiftBit(Load8(header + 3)) != 0)
-        data = Load32(header + 12);
-    if (Load8(objects::TlsSlot(ctx, kTlsLoopingSounds) + 41) == 0 || data == 0)
-        return data;
-    if (Load16(Data(ctx, object) + 336) == 0xFFFF)
-        return data;
-    uint32_t record = data + uint32_t(int32_t(LoadS16(data + 336)));
-    if (record == 0)
-        return data;
-    uint32_t kind = Load32(record + 116);
-    constexpr uint32_t kSoundArray = 0x827D1F0C;   // lis -32131 = 0x827D0000 + 7948
-    constexpr uint32_t kDescriptors = 0x8279D458;  // lis -32134 = 0x827A0000 - 11176
-    uint32_t handle = Load32(Load32(Load32(kSoundArray) + 68) + (sound & 0xFFFF) * 192 + 12);
-    if (kind > 2)
-        return data;
-    uint32_t descriptor = kind * 300 + kDescriptors;
-    if (descriptor == 0 || int32_t(Load32(descriptor + 56)) <= 0)
-        return data;
-    uint32_t entry = Load32(descriptor + 52) + record + 176;
-    if (entry == 0 || Load32(entry + 64) != handle)
-        return data;
-    stores.Store8(entry + 91, uint8_t(Load8(entry + 91) & 0xFB));
-    return data;
+    return LoopingSoundClearFlag(stores, ctx, ctx.r3.u32, ctx.r4.u32);
+})
+
+// object_looping_sound_release(r3 object, r4 sound) -> r3: LR, r31 and the
+// 96-byte frame recorded. r3 not NONE -> object_looping_sound_clear_flag
+// (LoopingSoundClearFlag; its LR 0x82200130 and back chain recorded),
+// r3 = its result. Then the first of TLS 448's 32 16-byte slots whose +8
+// is r4 gets +8 = NONE (name unconfirmed).
+H3_REPLACE_STORES(82200110, object_looping_sound_release, {
+    uint32_t sp = ctx.r1.u32, frame = sp - 96, sound = ctx.r4.u32;
+    stores.Store32(sp - 8, uint32_t(ctx.lr));
+    stores.Store64(sp - 16, ctx.r31.u64);
+    stores.Store32(frame, sp);
+    uint32_t result = ctx.r3.u32;
+    if (ctx.r3.u32 != kNone)
+    {
+        stores.Store32(frame - 8, 0x82200130);
+        stores.Store32(frame - 96, frame);
+        result = LoopingSoundClearFlag(stores, ctx, ctx.r3.u32, sound);
+    }
+    uint32_t slot = objects::TlsSlot(ctx, 448);
+    for (uint32_t i = 0; i < 32; i++, slot += 16)
+    {
+        if (Load32(slot + 8) == sound)
+        {
+            stores.Store32(slot + 8, kNone);
+            break;
+        }
+    }
+    return result;
 })
 
 // objects_pool_connect(r3 pool): stores the objects memory pool in TLS 8,

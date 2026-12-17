@@ -3,6 +3,10 @@
 //
 // H3_STATE_HASH=<file>   appends "<copy number> <game tick> <hash>" per copy
 // H3_STATE_MASK=<file>   leaves cosmetic state out of the hash (below)
+// H3_STATE_HASH_RAW=<file> with H3_STATE_HASH: the same lines for the whole
+//                        state, mask or not, plus a 4th column: 64 short
+//                        hashes (4 hex digits each), one per 64 KB block, to
+//                        see where two runs differ without dumps
 // H3_STATE_DUMP=<t>,...  also saves the raw state at those level times
 //                        (below; what compare_hashes.py reports) as
 //                        state_<level time>.bin in the working directory.
@@ -391,6 +395,20 @@ void h3::debug::OnGameStateCopy(const uint8_t* state, uint32_t bytes, uint32_t a
     }
     static uint64_t copies = 0;
     uint64_t copy = copies;
+    static FILE* raw = [] {
+        const char* path = EnvString("H3_STATE_HASH_RAW");
+        return path ? fopen(path, "wb") : nullptr;
+    }();
+    if (raw)
+    {
+        constexpr uint32_t kBlocks = 64;
+        const uint32_t block = bytes / kBlocks;
+        char blocks[kBlocks * 4 + 1];
+        for (uint32_t i = 0; i < kBlocks; i++)
+            snprintf(blocks + i * 4, 5, "%04x", uint32_t(XXH3_64bits(state + i * block, block) & 0xFFFF));
+        fprintf(raw, "%llu %u %016llx %s\n", (unsigned long long)copy, tick, (unsigned long long)XXH3_64bits(state, bytes), blocks);
+        fflush(raw);
+    }
     fprintf(out, "%llu %u %016llx\n", (unsigned long long)copies++, tick, (unsigned long long)XXH3_64bits(hashed, bytes));
     fflush(out);
 
@@ -434,6 +452,26 @@ void h3::debug::OnGameStateCopy(const uint8_t* state, uint32_t bytes, uint32_t a
             inWindow = inWindow || (levelTime >= first && levelTime <= last);
     if (record && inWindow)
         Record(record, state, bytes, windowed ? levelTime : tick);
+
+    // H3_LOG_WORD=<guest address> (debugging): the 32-bit word there each
+    // time it changes from one copy to the next, with the copy's level time
+    // and game tick, as [word] lines (catches writes the write watch misses:
+    // another thread's, while the watched page is open for a single step).
+    static const uint32_t logWord = [] {
+        const char* spec = EnvString("H3_LOG_WORD");
+        return spec ? uint32_t(strtoul(spec, nullptr, 16)) : 0u;
+    }();
+    if (logWord >= address && logWord + 4 <= address + bytes)
+    {
+        static uint32_t last = 0;
+        static bool any = false;
+        uint32_t value = Load32(state + (logWord - address));
+        if (!any || value != last)
+            fprintf(stderr, "[word] %08X level %u tick %u copy %llu: %08X\n", logWord, inLevel ? levelTime : 0, tick,
+                    (unsigned long long)copy, value);
+        last = value;
+        any = true;
+    }
 
     static const char* dumps = EnvString("H3_STATE_DUMP");
     if (dumps && inLevel && !held && DumpRequested(dumps, levelTime))

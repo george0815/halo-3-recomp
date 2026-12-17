@@ -207,11 +207,26 @@ namespace h3::kernel
     // a blocking wait, cleared after; DumpThreadWaits prints them all.
     void SetThreadWait(uint32_t thread, const char* what, uint32_t object, uint32_t detail, uint32_t lr, uint32_t caller = 0);
     void ClearThreadWait(uint32_t thread);
+    // Whether the thread is blocked in a wait now; if so, the wait's return
+    // address and object (H3_AUDIO_LOCKSTEP: is the audio thread idle).
+    bool ThreadWaitSite(uint32_t thread, uint32_t& lr, uint32_t& object);
+    // The threads blocked in a wait that returns to lr now.
+    std::vector<uint32_t> ThreadsWaitingAt(uint32_t lr);
+    // Whether the thread is asleep in a kernel object wait that nothing has
+    // satisfied yet (signaled objects it hasn't woken for count as busy).
+    bool ThreadIdle(uint32_t thread);
     void DumpThreadWaits();
     // Guest thread names, as the game sets them (RtlRaiseException with
     // MSVC's set-thread-name code); empty if unnamed.
     void SetThreadName(uint32_t kthread, const std::string& name);
     std::string ThreadName(uint32_t kthread);
+    // File reads per thread (NtReadFile notes them): the thread other than
+    // exclude that has read most, once it has read at least minimumReads
+    // times (0 before). The game names its threads from the main thread
+    // with its own numbers (xboxkrnl_rtl.cpp), so its ASYNC_IO thread can't
+    // be found by name; this finds it by what it does.
+    void NoteFileRead(uint32_t kthread);
+    uint32_t BusiestReaderThread(uint32_t exclude, uint64_t minimumReads);
     // H3_LOG_WAITS: prints and resets the time threads spent blocked, by
     // caller and object.
     void DumpWaitTotals();

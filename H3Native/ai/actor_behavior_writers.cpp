@@ -333,3 +333,20 @@ H3_REPLACE_STORES(820BBEE0, actor_set_flags_1720_2616, {
     stores.Store32(actor + 2616, set ? (flags | 1) : (flags & ~1u));
     return ctx.r3.u32;
 })
+
+// actor_reset_records_1462_start(r3 actor, r4 record) -> 1:
+// actor_reset_records_1462(r3) (825622D8 as its native: frameless; u16
+// +1462 = 3, four 6-byte records' words = 0x8272D274), then record byte
+// +36 = 0. LR and the 96-byte frame recorded (name unconfirmed).
+H3_REPLACE_STORES(820CA7B8, actor_reset_records_1462_start, {
+    uint32_t sp = ctx.r1.u32;
+    StoreOverlay memory(stores);
+    memory.Store32(sp - 8, uint32_t(ctx.lr));
+    memory.Store32(sp - 96, sp);
+    uint32_t actor = Actor(ctx, ctx.r3.u32);
+    memory.Store16(actor + 1462, 3);
+    for (uint32_t i = 0; i < 4; i++)
+        memory.Store32(actor + 1466 + 6 * i, memory.Load32(kRecordFill));
+    memory.Store8(ctx.r4.u32 + 36, 0);
+    return 1u;
+})

@@ -12,4 +12,7 @@ namespace h3::kernel
     // ordinals that aren't implemented. XenonRecomp only resolves function
     // imports; the module loader patches these into variable import slots.
     uint32_t KernelVariable(uint16_t ordinal);
+
+    // Brings KeTimeStampBundle up to date now (H3_AUDIO_LOCKSTEP).
+    void RefreshTimeStampBundle();
 }

@@ -28,7 +28,15 @@ namespace h3::hooks
     // without them (tools/films/run_film.sh sets H3_NO_60HZ_FIXES).
     bool ContentFixes();
 
+    // Film determinism mode (H3_LOCKSTEP + H3_AUDIO_LOCKSTEP, both set by
+    // tools/films/run_film.sh): replays of a film match word for word.
+    bool FilmDeterminism();
+
     // The main thread's game tick as of its last frame (0 before game time
     // exists), readable from any thread; for logs (H3_LOG_READS).
     uint32_t CurrentGameTick();
+
+    // Film determinism: waits until the render side has finished the last
+    // frame's leaf update (hooks/leaf_systems.cpp).
+    void WaitForLeafUpdate();
 }

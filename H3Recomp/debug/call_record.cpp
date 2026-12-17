@@ -331,6 +331,7 @@ namespace h3::debug
             uint64_t recorded = 0;  // calls replayed
             uint64_t calls = 0, differed = 0;  // of them, answered natively (not nullopt) and compared
             bool hung = false, crashed = false;
+        uint32_t originalCrashed = 0;  // and where it alone crashes too
             uint32_t originalHung = 0;  // snapshots where the original alone hangs too
         };
 
@@ -406,8 +407,20 @@ namespace h3::debug
                 if (child == 0)
                 {
                     close(fds[0]);
+                    // Physical memory is mapped shared: without this the
+                    // child's stores (the original deleting objects, say)
+                    // reached the parent and the replacements replayed after
+                    // it on this snapshot (Batch 40: 8236D598 declined on
+                    // covenant once 8231CF08 had run).
+                    if (!IsolatePhysicalMemory())
+                        _exit(3);
                     native::ForceOriginal() = originalOnly;
-                    alarm(10);  // calls take microseconds; a hang (often the original on stale wide-window state) costs this twice
+                    if (!getenv("H3_NO_MISSED_STORES"))
+                        native::EnableMissedStores();
+                    // Calls take microseconds; a hang (often the original on
+                    // stale wide-window state) costs this twice.
+                    const char* limit = getenv("H3_REPLAY_SECONDS");
+                    alarm(limit ? unsigned(atoi(limit)) : 10);
                     for (const CallRecord* call : found->second)
                     {
                         alignas(0x40) PPCContext ctx{};
@@ -462,7 +475,14 @@ namespace h3::debug
                         t.hung = true;
                 }
                 else
-                    t.crashed = true;
+                {
+                    // Or the original crashes too: recordings don't hold
+                    // arguments on the stack.
+                    if (!runChild(true).ok)
+                        t.originalCrashed++;
+                    else
+                        t.crashed = true;
+                }
             }
         }
 
@@ -489,10 +509,12 @@ namespace h3::debug
                                               : "ok";
             printf("  %-48s %6llu calls, %llu differed  %s", r.name, (unsigned long long)t.calls,
                 (unsigned long long)t.differed, verdict);
-            if (t.recorded > t.calls && !t.originalHung)
+            if (t.recorded > t.calls && !t.originalHung && !t.originalCrashed)
                 printf(" (%llu fell back)", (unsigned long long)(t.recorded - t.calls));
             if (t.originalHung)
                 printf(" (original hangs on %u snapshot(s): stale state, not compared)", t.originalHung);
+            if (t.originalCrashed)
+                printf(" (original crashes on %u snapshot(s): not compared)", t.originalCrashed);
             printf("\n");
             failed += t.hung || t.crashed || t.differed;
         }

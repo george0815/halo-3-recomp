@@ -12,6 +12,7 @@
 #include "objects/object_reads.h"
 
 #include <cstdint>
+#include <optional>
 
 namespace h3::native::cseries
 {
@@ -131,6 +132,77 @@ namespace h3::native::cseries
         }
         memory.Store32(array + data_array::kActualCount, memory.Load32(array + data_array::kActualCount) - 1);
         return true;
+    }
+
+    // The longest active-bit scan the call helpers below follow (a first
+    // unallocated index past it is stale: the caller declines).
+    constexpr int32_t kMaxIteratorScan = 0x100000;
+
+    // Records a 64-bit register stored big-endian (std) through memory.
+    inline void StoreRegister(StoreOverlay& memory, uint32_t address, uint64_t value)
+    {
+        memory.Store32(address, uint32_t(value >> 32));
+        memory.Store32(address + 4, uint32_t(value));
+    }
+
+    // data_iterator_next (sub_82084740) called with the stack pointer sp
+    // (the caller's r1 at the bl), return address lr, the caller's r30 /
+    // r31 (all 64 bits) and the iterator register (r3, 64 bits), through
+    // a StoreOverlay. Records its frame (LR at sp - 8, r30 / r31 at -24 /
+    // -16, the back chain at sp - 112) and data_next_index's (sub_821EC7B0)
+    // std of its r31 (the iterator register) at sp - 120; then the next
+    // active index after the iterator's +8 (below the array's first
+    // unallocated index): +8 = index, +4 = its handle (salt << 16 |
+    // index), returns the element; none: +4 = NONE, +8 = the maximum
+    // count, returns 0. nullopt (nothing to trust) for a scan past
+    // kMaxIteratorScan.
+    inline std::optional<uint32_t> DataIteratorNextCall(StoreOverlay& memory, uint32_t sp, uint32_t lr, uint64_t r30, uint64_t r31,
+        uint64_t iteratorRegister)
+    {
+        uint32_t iterator = uint32_t(iteratorRegister);
+        memory.Store32(sp - 8, lr);
+        StoreRegister(memory, sp - 24, r30);
+        StoreRegister(memory, sp - 16, r31);
+        memory.Store32(sp - 112, sp);
+        StoreRegister(memory, sp - 120, iteratorRegister);
+        uint32_t array = memory.Load32(iterator + 0);
+        int32_t index = int32_t(memory.Load32(iterator + 8) + 1);
+        int32_t end = int32_t(memory.Load32(array + data_array::kFirstUnallocated));
+        if (index >= 0 && index < end)
+        {
+            if (end - index > kMaxIteratorScan)
+                return std::nullopt;
+            uint32_t bits = memory.Load32(array + data_array::kActiveBits);
+            for (; index < end; index++)
+            {
+                uint32_t word = memory.Load32(bits + uint32_t(index >> 5) * 4);
+                if (((word >> (uint32_t(index) & 31)) & 1) == 0)
+                    continue;
+                uint32_t element = memory.Load32(array + data_array::kElementBytes) * uint32_t(index) +
+                    memory.Load32(array + data_array::kElements);
+                memory.Store32(iterator + 8, uint32_t(index));
+                memory.Store32(iterator + 4, uint32_t(memory.Load16(element)) << 16 | uint32_t(index));
+                return element;
+            }
+        }
+        memory.Store32(iterator + 4, kNoneHandle);
+        memory.Store32(iterator + 8, memory.Load32(array + data_array::kMaximumCount));
+        return 0u;
+    }
+
+    // datum_delete (sub_82085528) called with the stack pointer sp, return
+    // address lr and the caller's r29 .. r31 (64 bits): records its
+    // __savegprlr_29 (r29 .. r31 at sp - 32 .. -16, LR at -8) and the back
+    // chain at sp - 112, then DatumDelete. false: the caller declines.
+    inline bool DatumDeleteCall(StoreOverlay& memory, uint32_t sp, uint32_t lr, uint64_t r29, uint64_t r30, uint64_t r31,
+        uint32_t array, uint32_t handle)
+    {
+        StoreRegister(memory, sp - 32, r29);
+        StoreRegister(memory, sp - 24, r30);
+        StoreRegister(memory, sp - 16, r31);
+        memory.Store32(sp - 8, lr);
+        memory.Store32(sp - 112, sp);
+        return DatumDelete(memory, array, handle);
     }
 
     // data_array_connect (sub_821EC830): recomputes the array's elements /

@@ -26,12 +26,14 @@
 #include "config/env.h"
 #include "config/settings.h"
 #include "memory.h"
+#include "kernel/thread.h"
 #include "gpu/frame_capture.h"
 
 #include <algorithm>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <atomic>
 #include <ctime>
 #include <thread>
@@ -72,6 +74,7 @@ namespace
 namespace h3::debug
 {
     void ProvideWatchAddress(uint32_t address);  // debug/write_watch.cpp
+    void OnGameTimeInitialize(uint32_t count);   // debug/write_watch.cpp
 }
 
 namespace
@@ -115,11 +118,165 @@ namespace
 {
     uint32_t g_gameTimeInits = 0;  // game_time_initialize calls (1: menu, 2: first level)
 }
+namespace
+{
+    // The game state's effect messaging queue (TLS 612): a count, 64 bytes
+    // of entry states, then kQueueCapacity messages of kQueueEntryBytes.
+    constexpr uint32_t kEffectQueueSlot = 612;
+    constexpr uint32_t kQueueEntries = 68, kQueueEntryBytes = 92, kQueueCapacity = 512;
+
+    // Film determinism, at a level's first tick and after a revert: free
+    // elements (salt 0) of the cosmetic data arrays and of the lists objects
+    // are in are zeroed. They keep
+    // what they held when freed, the menu's ones with the menu's timing in
+    // it: effect seeds, ages, light radii, how far a device in the menu's
+    // scene had got (found by playing films with menus of different
+    // length). The level load frees the last of them after
+    // game_time_initialize, too late for ClearMenuLeftovers. Nothing reads
+    // them again: datum_new (sub_820AAE70) zeroes an element it hands out.
+    // H3_KEEP_FREE_ELEMENTS=1 (testing): left alone, for comparing with
+    // hashes from before this existed.
+    void ClearFreeElements(PPCContext& ctx)
+    {
+        static const bool keep = EnvFlag("H3_KEEP_FREE_ELEMENTS");
+        if (keep)
+            return;
+        uint32_t tls = GuestRef<uint32_t>(ctx.r13.u32);
+        // Data array header: maximum count, element bytes, elements.
+        constexpr uint32_t kCosmeticSlots[] = {
+            12,   // cluster collideable object reference
+            16,   // collideable object cluster reference
+            24,   // cluster noncollideable object reference
+            28,   // noncollideable object cluster reference
+            36,   // cluster light reference
+            40,   // light cluster reference
+            136,  // effect
+            200,  // effect event
+            232,  // lights
+            236,  // effect location
+            296,  // device groups
+            440,  // effect geometry sample
+            460,  // object list header
+            476,  // screen_effect
+            620,  // list object reference
+            692,  // chud widgets
+        };
+        constexpr uint32_t kMaximumCount = 32, kElementBytes = 36, kElements = 68;
+        for (uint32_t slot : kCosmeticSlots)
+        {
+            uint32_t array = GuestRef<uint32_t>(tls + slot);
+            if (!array)
+                continue;
+            uint32_t count = GuestRef<uint32_t>(array + kMaximumCount);
+            uint32_t bytes = GuestRef<uint32_t>(array + kElementBytes);
+            uint32_t element = GuestRef<uint32_t>(array + kElements);
+            for (uint32_t i = 0; element && i < count; i++, element += bytes)
+                if (uint16_t(GuestRef<uint16_t>(element)) == 0)
+                    std::memset(GuestPtr<uint8_t>(element), 0, bytes);
+        }
+    }
+
+    // The frame of a level's first tick (or a revert's): set in
+    // sub_820983E0, read in sub_8212BCE0, both on the main thread.
+    bool g_levelFirstFrame = false;
+
+    // Film determinism, in the first frame of a level: each observer's
+    // offset from its goal (TLS 716, +912, 52 bytes). The observer update
+    // (sub_8212BCE0) works it out again every frame before using it; in
+    // this frame it's the jump from where the menu's camera was, which may
+    // still have been moving (Tsavo, Sierra 117).
+    void ClearObserverOffsets(PPCContext& ctx)
+    {
+        uint32_t tls = GuestRef<uint32_t>(ctx.r13.u32);
+        constexpr uint32_t kObserverSlot = 716;
+        constexpr uint32_t kObserverFirst = 4, kObserverBytes = 968, kObservers = 4;
+        constexpr uint32_t kOffset = 912, kOffsetBytes = 52;
+        if (uint32_t observers = GuestRef<uint32_t>(tls + kObserverSlot))
+            for (uint32_t i = 0; i < kObservers; i++)
+                std::memset(GuestPtr<uint8_t>(observers + kObserverFirst + i * kObserverBytes + kOffset), 0, kOffsetBytes);
+    }
+
+    // Film determinism (H3_LOCKSTEP + H3_AUDIO_LOCKSTEP), at a level's
+    // game_time_initialize: game state the level load doesn't reset, which
+    // still holds what the menu left (how much the menu did there depends
+    // on the host's timing). Only read once the level writes it again, but
+    // two replays' states differed word for word.
+    //  - The effect messaging queue: old messages past the ones sent since
+    //    (effect handles with other salts). Cleared when empty.
+    //  - Each observer's (camera's) transition coefficients (TLS 716, 968
+    //    bytes per observer from +4; the arrays from +600 to +912, read by
+    //    sub_82203950 / sub_82203B00 only while a transition runs).
+    //  - The scripted camera's scene time (TLS 140, +4, seconds): the
+    //    director update (sub_82290F80) adds each tick to it and only a
+    //    scene start (sub_82291948) zeroes it, so a level that doesn't open
+    //    with a scene goes on from the menu's (Oddball, Storm, Covenant,
+    //    Tsavo; a tick apart in two Oddball replays).
+    //  - The scripted camera's ticks left (TLS 140, +20): a camera point's
+    //    start (sub_822913F8) sets it, sub_82290F80 counts it down to 0.
+    //    The main menu's takes ~4300 ticks, so a film started sooner
+    //    (Tsavo, Sierra 117) went on counting (a tick apart in two replays).
+    //  - The playing sounds array's next salt (*0x827D1F0C, +64; outside
+    //    the game state): it goes up with every sound the menu starts, and
+    //    objects and first person weapons keep handles with it. Set to
+    //    0xF000, past the menu's (from 0xEF75 on), so no old handle fits a
+    //    new sound.
+    //  - Free elements of the cosmetic data arrays: ClearFreeElements.
+    void ClearMenuLeftovers(PPCContext& ctx)
+    {
+        uint32_t tls = GuestRef<uint32_t>(ctx.r13.u32);
+        if (uint32_t queue = GuestRef<uint32_t>(tls + kEffectQueueSlot);
+            queue && uint32_t(GuestRef<uint32_t>(queue)) == 0)
+            std::memset(GuestPtr<uint8_t>(queue + kQueueEntries), 0, kQueueEntryBytes * kQueueCapacity);
+        constexpr uint32_t kObserverSlot = 716;
+        constexpr uint32_t kObserverFirst = 4, kObserverBytes = 968, kObservers = 4;
+        constexpr uint32_t kTransitionStart = 600, kTransitionEnd = 912;
+        if (uint32_t observers = GuestRef<uint32_t>(tls + kObserverSlot))
+            for (uint32_t i = 0; i < kObservers; i++)
+                std::memset(GuestPtr<uint8_t>(observers + kObserverFirst + i * kObserverBytes + kTransitionStart), 0,
+                            kTransitionEnd - kTransitionStart);
+        constexpr uint32_t kScriptedCameraSlot = 140, kSceneSeconds = 4, kTicksLeft = 20;
+        if (uint32_t camera = GuestRef<uint32_t>(tls + kScriptedCameraSlot))
+        {
+            GuestRef<float>(camera + kSceneSeconds) = 0.0f;
+            GuestRef<uint32_t>(camera + kTicksLeft) = 0;
+        }
+        constexpr uint32_t kPlayingSounds = 0x827D1F0C, kNextSalt = 64;
+        constexpr uint16_t kLevelSalt = 0xF000;
+        if (uint32_t sounds = GuestRef<uint32_t>(kPlayingSounds))
+            GuestRef<uint16_t>(sounds + kNextSalt) = kLevelSalt;
+    }
+}
+
+// Effect message queue reset (r3 = the queue): count and entry states to 0.
+// The game state's queue (TLS 612) takes messages from several threads, in
+// an order that varies from run to run; its old messages stay behind until
+// overwritten. In film determinism mode the used entries are zeroed too:
+// nothing reads them after the reset.
+PPC_FUNC_IMPL(__imp__sub_8223CB20);
+PPC_FUNC(sub_8223CB20)
+{
+    const bool film = hooks::FilmDeterminism();
+    if (film)
+    {
+        uint32_t queue = ctx.r3.u32;
+        if (queue == uint32_t(GuestRef<uint32_t>(uint32_t(GuestRef<uint32_t>(ctx.r13.u32)) + kEffectQueueSlot)))
+        {
+            uint32_t used = std::min<uint32_t>(GuestRef<uint32_t>(queue), kQueueCapacity);
+            std::memset(GuestPtr<uint8_t>(queue + kQueueEntries), 0, used * kQueueEntryBytes);
+        }
+    }
+    __imp__sub_8223CB20(ctx, base);
+}
+
 // Runs with the configured tick rate in place, and resets the local
 // random seed so films replay identically.
 PPC_FUNC(sub_821D6F30)
 {
     g_gameTimeInits++;
+    debug::OnGameTimeInitialize(g_gameTimeInits);
+    const bool film = hooks::FilmDeterminism();
+    if (film && g_gameTimeInits >= 2)
+        ClearMenuLeftovers(ctx);
     WithTickRate(ctx, base, __imp__sub_821D6F30);
     hooks::ResetLocalRandomSeed();
 }
@@ -129,6 +286,101 @@ PPC_FUNC_IMPL(__imp__sub_821D7098);
 PPC_FUNC(sub_821D7098)
 {
     WithTickRate(ctx, base, __imp__sub_821D7098);
+}
+
+// The main loop's real seconds since the last frame (sub_821A8ED8 takes
+// it from here; GetTickCount-based): besides game_time_update it drives
+// the observer (camera) update (sub_8212BCE0 -> sub_82204940 writes the
+// camera position, which is the sound listener's, TLS 716 + 272). With
+// H3_LOCKSTEP and H3_AUDIO_LOCKSTEP (film determinism) it returns one
+// tick's seconds instead (1/60 s without game time), like game_time_update
+// gets: the camera, and so how loud each sound is and when it is dropped
+// (sound slot +20, written by sub_820FD418), then doesn't depend on how
+// fast the host ran the frames (covenant: camera 0.01 apart by tick 945).
+//
+// It also keeps the frame's vblank counts in the game state (main_timing,
+// TLS 312: +16 now, +24 at the call, +32 the frame's target), from the
+// 60 Hz vblank interrupt's count (0x830EA118): how far that had got at a
+// tick depended on how long the menus and the load took (Tsavo: 168
+// apart). In film determinism mode they're moved onto a vblank count
+// that follows the kernel clock (60 per second of its audio time, which
+// restarts at each level start), +24 one behind +16 (no wait). The interrupt
+// itself stays on the wall clock: this function waits until its count
+// passes +16, so the real counts go back in for the call.
+//
+// This runs before AdvanceLockstep, which rebases the clock at a level
+// start or revert: RestampMainTiming then redoes that iteration's stamps,
+// which otherwise still held the menu's and the load's time (the only
+// words two replays differed in at level tick 0 and after reverts).
+namespace
+{
+    constexpr uint32_t kMainTimingSlot = 312;
+    constexpr uint32_t kMillisecondStamp = 8;  // u64, main_timing
+    constexpr uint32_t kCountFields[] = { 16, 24, 32 };
+    uint64_t g_vblankShift = 0, g_vblankShifted = 0;  // the last shift, and +16 after it
+}
+
+PPC_FUNC_IMPL(__imp__sub_82088640);
+PPC_FUNC(sub_82088640)
+{
+    const bool lockstep = hooks::FilmDeterminism();
+    uint64_t& shift = g_vblankShift;
+    uint64_t& shifted = g_vblankShifted;
+    uint32_t timing = GuestRef<uint32_t>(uint32_t(GuestRef<uint32_t>(ctx.r13.u32)) + kMainTimingSlot);
+    if (lockstep && timing && shift && uint64_t(GuestRef<uint64_t>(timing + 16)) == shifted)
+        for (uint32_t field : kCountFields)
+            GuestRef<uint64_t>(timing + field) = uint64_t(GuestRef<uint64_t>(timing + field)) - shift;
+    shift = 0;
+    __imp__sub_82088640(ctx, base);
+    if (lockstep)
+    {
+        uint32_t gameTime = GuestRef<uint32_t>(uint32_t(GuestRef<uint32_t>(ctx.r13.u32)) + kGameTimeSlot);
+        ctx.f1.f64 = gameTime ? double(float(GuestRef<float>(gameTime + 8))) : double(float(1.0 / 60.0));
+        uint64_t microseconds;
+        if (timing && h3::apu::LockstepClock(microseconds))
+        {
+            shift = microseconds * 60 / 1'000'000 - uint64_t(GuestRef<uint64_t>(timing + 16));
+            for (uint32_t field : kCountFields)
+                GuestRef<uint64_t>(timing + field) = uint64_t(GuestRef<uint64_t>(timing + field)) + shift;
+            shifted = GuestRef<uint64_t>(timing + 16);
+            // +24 (the count when the call started) is one behind unless
+            // the call waited, which depends on the host's frame times.
+            GuestRef<uint64_t>(timing + 24) = shifted - 1;
+        }
+    }
+}
+
+// Milliseconds since boot (the kernel's tick count).
+PPC_FUNC_IMPL(__imp__sub_82080608);
+namespace
+{
+    // main_timing's stamps again, from the clock AdvanceLockstep just
+    // rebased (see sub_82088640).
+    void RestampMainTiming(PPCContext& ctx, uint8_t* base)
+    {
+        uint32_t timing = GuestRef<uint32_t>(uint32_t(GuestRef<uint32_t>(ctx.r13.u32)) + kMainTimingSlot);
+        uint64_t microseconds;
+        if (!timing || !h3::apu::LockstepClock(microseconds))
+            return;
+        PPCContext call = ctx;
+        __imp__sub_82080608(call, base);
+        GuestRef<uint64_t>(timing + kMillisecondStamp) = uint64_t(call.r3.u32);
+        // When the last frame ended (sub_82142500), on the menu's clock
+        // until this level's first one does.
+        constexpr uint32_t kFrameEndStamp = 56;
+        GuestRef<uint64_t>(timing + kFrameEndStamp) = uint64_t(call.r3.u32);
+        // The interrupt's count behind +16: before the first shift +16
+        // itself, after it what the shift was added to (a revert may have
+        // put a saved +16 back since).
+        uint64_t count = GuestRef<uint64_t>(timing + 16);
+        uint64_t real = g_vblankShift ? g_vblankShifted - g_vblankShift : count;
+        uint64_t ahead = uint64_t(GuestRef<uint64_t>(timing + 32)) - count;  // the frame's target
+        g_vblankShifted = microseconds * 60 / 1'000'000;
+        g_vblankShift = g_vblankShifted - real;
+        GuestRef<uint64_t>(timing + 16) = g_vblankShifted;
+        GuestRef<uint64_t>(timing + 24) = g_vblankShifted - 1;
+        GuestRef<uint64_t>(timing + 32) = g_vblankShifted + ahead;
+    }
 }
 
 // game_time_update (f1 = real seconds since the last frame; once per main
@@ -145,16 +397,86 @@ static std::atomic<uint32_t> g_captureRequestTick{ 0 };
 // game time globals of the main thread (for CurrentGameTick).
 static std::atomic<uint32_t> g_gameTimeGlobals{ 0 };
 
+namespace
+{
+    // The sound system's clock (its globals, *0x827D1F10, outside the game
+    // state) after AdvanceLockstep moved the kernel clock. Its update
+    // (sub_821A39E8) adds the milliseconds since the last one (+164) to its
+    // running time (+168), and steps the fade-in a level starts with (+616,
+    // volume 0 to 1 in a second) by them. A level load starts both over,
+    // before or after the clock moves depending on how long the load's
+    // reads took: before, the move (minutes) ended the fade at once, so
+    // quiet looping sounds started right away, not up to 50 ticks later,
+    // with other cosmetic draws each tick (Oddball, level tick 1; seen with
+    // H3_NO_FONT_WAIT=1 every time, without it about one run in eight).
+    // Now the move never counts as time, and at a level start (not a
+    // revert) the running time and the fade always start from 0.
+    void RestartSoundClock(PPCContext& ctx, uint8_t* base)
+    {
+        constexpr uint32_t kSoundGlobals = 0x827D1F10;
+        constexpr uint32_t kLastUpdate = 164, kRunningTime = 168, kStartFade = 616;
+        uint32_t sound = GuestRef<uint32_t>(kSoundGlobals);
+        if (!sound)
+            return;
+        uint32_t gameTime = GuestRef<uint32_t>(uint32_t(GuestRef<uint32_t>(ctx.r13.u32)) + kGameTimeSlot);
+        bool levelStart = gameTime && uint32_t(GuestRef<uint32_t>(gameTime + 12)) == 0;
+        PPCContext call = ctx;
+        __imp__sub_82080608(call, base);
+        fprintf(stderr, "[tickrate] sound clock at the level start (%s): last update %u, now %u, running time %u, fade %g\n",
+                levelStart ? "start" : "revert", uint32_t(GuestRef<uint32_t>(sound + kLastUpdate)), call.r3.u32,
+                uint32_t(GuestRef<uint32_t>(sound + kRunningTime)), double(float(GuestRef<float>(sound + kStartFade))));
+        GuestRef<uint32_t>(sound + kLastUpdate) = call.r3.u32;
+        if (levelStart)
+        {
+            GuestRef<uint32_t>(sound + kRunningTime) = 0;
+            GuestRef<float>(sound + kStartFade) = 0.0f;
+        }
+    }
+}
+
+bool h3::hooks::FilmDeterminism()
+{
+    static const bool on = EnvFlag("H3_LOCKSTEP") && EnvFlag("H3_AUDIO_LOCKSTEP");
+    return on;
+}
+
 uint32_t h3::hooks::CurrentGameTick()
 {
     uint32_t gameTime = g_gameTimeGlobals.load(std::memory_order_relaxed);
     return gameTime ? uint32_t(GuestRef<uint32_t>(gameTime + 12)) : 0u;
 }
 
+// Observer update (f1 = seconds), once per frame: see ClearObserverOffsets.
+PPC_FUNC_IMPL(__imp__sub_8212BCE0);
+PPC_FUNC(sub_8212BCE0)
+{
+    __imp__sub_8212BCE0(ctx, base);
+    if (g_levelFirstFrame)
+        ClearObserverOffsets(ctx);
+}
+
 PPC_FUNC_IMPL(__imp__sub_820983E0);
 // game_time_update (see above).
 PPC_FUNC(sub_820983E0)
 {
+    // Film determinism (H3_LOCKSTEP + H3_AUDIO_LOCKSTEP): the main thread's
+    // unused stack (below the stack pointer) is zeroed once per main loop
+    // iteration. The game reads stack it never wrote: each effect message
+    // (sub_8223CB78) is copied whole, 92 bytes, from a buffer its caller
+    // fills only partly, and the rest was whatever earlier calls left
+    // there, which varies with the host's timing (waits, real-time
+    // branches). Zeroed here, that rest comes only from this iteration's
+    // calls (Tsavo: the effect messaging queue, TLS 612).
+    {
+        const bool scrub = hooks::FilmDeterminism();
+        if (scrub)
+        {
+            uint32_t limit = kernel::CurrentThread()->stackLimit;
+            if (limit && limit < ctx.r1.u32)
+                std::memset(base + limit, 0, ctx.r1.u32 - limit);
+        }
+    }
+    hooks::WaitForLeafUpdate();
     static const uint32_t delayMs = EnvNumber("H3_FRAME_DELAY_MS");
     g_gameTimeGlobals.store(GuestRef<uint32_t>(uint32_t(GuestRef<uint32_t>(ctx.r13.u32)) + kGameTimeSlot), std::memory_order_relaxed);
     if (delayMs)
@@ -175,7 +497,15 @@ PPC_FUNC(sub_820983E0)
         if (audioLockstep)
         {
             uint32_t gameTime = GuestRef<uint32_t>(uint32_t(GuestRef<uint32_t>(ctx.r13.u32)) + kGameTimeSlot);
-            h3::apu::AdvanceLockstep((lockstep || lockstepTicks) && !gameTime ? 1.0 / 60.0 : ctx.f1.f64);
+            bool rebased = h3::apu::AdvanceLockstep((lockstep || lockstepTicks) && !gameTime ? 1.0 / 60.0 : ctx.f1.f64, gameTime != 0,
+                                                    gameTime ? uint32_t(GuestRef<uint32_t>(gameTime + 12)) : 0u);
+            g_levelFirstFrame = rebased && hooks::FilmDeterminism();
+            if (g_levelFirstFrame)
+            {
+                RestampMainTiming(ctx, base);
+                RestartSoundClock(ctx, base);
+                ClearFreeElements(ctx);
+            }
         }
     }
     // H3_CAPTURE_HOLD_TICKS=1 (testing, with H3_CAPTURE_LEVEL_TICK): after
@@ -191,6 +521,16 @@ PPC_FUNC(sub_820983E0)
         uint32_t tick = gameTime ? uint32_t(GuestRef<uint32_t>(gameTime + 12)) : 0u;
         for (int waited = 0; tick > g_captureRequestTick && h3::gpu::capture::Busy() && waited < 60000; waited++)
             std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    // H3_LOG_LOCAL_SEED=1 (debugging, determinism): the cosmetic ("local")
+    // random seed (0x827E3648, hooks/random_seed.cpp) before each frame's
+    // ticks, with the game tick, as [localseed] lines.
+    static const bool logLocalSeed = EnvFlag("H3_LOG_LOCAL_SEED");
+    if (logLocalSeed)
+    {
+        uint32_t gameTime = GuestRef<uint32_t>(uint32_t(GuestRef<uint32_t>(ctx.r13.u32)) + kGameTimeSlot);
+        fprintf(stderr, "[localseed] tick %u seed %08X\n", gameTime ? uint32_t(GuestRef<uint32_t>(gameTime + 12)) : 0u,
+                uint32_t(GuestRef<uint32_t>(0x827E3648u)));
     }
     __imp__sub_820983E0(ctx, base);
 

@@ -20,8 +20,20 @@ namespace h3::apu
     void UnregisterClient(uint32_t index);
 
     // H3_AUDIO_LOCKSTEP (testing): runs the audio frames for seconds of
-    // game time and waits for them (main thread, once per frame).
-    void AdvanceLockstep(double seconds);
+    // game time and waits for them (main thread, once per frame; inLevel:
+    // game time exists, tick: its tick count). True when the kernel clock
+    // was rebased: a level's first call, or the first after a revert.
+    bool AdvanceLockstep(double seconds, bool inLevel, uint32_t tick);
+    // H3_AUDIO_LOCKSTEP: waits until the game's audio threads are idle.
+    void WaitForAudioIdle();
+    // H3_AUDIO_LOCKSTEP: a guest thread woke from a wait at lr (the kernel
+    // calls it); the second audio pipeline thread holds for the first.
+    void OnThreadWoken(uint32_t kthread, uint32_t lr);
+    // H3_AUDIO_LOCKSTEP: called before an XMA context decodes.
+    void BeforeXmaDecode();
+    // H3_LOCKSTEP + H3_AUDIO_LOCKSTEP: audio time since the first level
+    // grant, in microseconds; false when not in that mode (yet).
+    bool LockstepClock(uint64_t& microseconds);
 
     // Queues the frame at guestAddress for output.
     void SubmitFrame(uint32_t index, uint32_t guestAddress);

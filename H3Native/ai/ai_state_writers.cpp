@@ -5,7 +5,9 @@
 // the iterators filter on, +168 u16 next squad in a list, +170 byte),
 // decompiled as H3_REPLACE_STORES (replace.h). The game state is read in
 // guest memory the way the originals read it (by index, no salt check)
-// and every store is recorded. The only recompiled callees,
+// and every store is recorded. 82512088 is also a function
+// (SquadIteratorNextWithValue) for the squad-cell actor iterators
+// (820AA188 / 820AA338), which call it. The only recompiled callees,
 // actor_get_weapon (sub_820AE510) and character_get_weapon_properties
 // (sub_820C0430, native), are pure. Names are guesses ("name
 // unconfirmed").
@@ -117,33 +119,44 @@ H3_REPLACE_STORES(820AA268, squad_iterator_next, {
     }
 })
 
+namespace
+{
+    // 82512088 squad_iterator_next_with_value(iterator) through memory
+    // (callers store into the iterator first). Frameless; nullopt for a
+    // chain past kMaxChain.
+    std::optional<uint32_t> SquadIteratorNextWithValue(StoreOverlay& memory, const PPCContext& ctx, uint32_t iterator)
+    {
+        uint32_t next = memory.Load32(iterator + 12);
+        memory.Store32(iterator + 8, kNone);
+        if (next == kNone)
+            return 0u;
+        int32_t wanted = int16_t(memory.Load16(iterator + 18));
+        for (uint32_t steps = 0;; steps++)
+        {
+            if (steps > kMaxChain)
+                return std::nullopt;
+            uint32_t squad = Squad(ctx, next);
+            memory.Store32(iterator + 8, next);
+            uint32_t following = uint32_t(int32_t(int16_t(memory.Load16(squad + kSquadNext))));
+            memory.Store32(iterator + 12, following);
+            if (int16_t(memory.Load16(squad + 98)) == wanted)
+                return squad;
+            memory.Store32(iterator + 8, kNone);
+            next = following;
+            if (next == kNone)
+                return 0u;
+        }
+    }
+}
+
 // squad_iterator_next_with_value(r3 iterator) -> the next squad whose s16
 // +98 is the iterator's s16 +18, or 0 at the end. The iterator: +8 the
 // squad found (NONE until one is; stored as each squad is looked at), +12
 // the next squad (the squads' s16 +168, sign-extended) (name unconfirmed).
 H3_REPLACE_STORES(82512088, squad_iterator_next_with_value, {
-    uint32_t iterator = ctx.r3.u32;
-    uint32_t next = Load32(iterator + 12);
-    Watch(stores, run, iterator + 8, 8);
-    stores.Store32(iterator + 8, kNone);
-    if (next == kNone)
-        return 0;
-    int32_t wanted = LoadS16(iterator + 18);
-    for (uint32_t steps = 0;; steps++)
-    {
-        if (steps > kMaxChain)
-            return std::nullopt;
-        uint32_t squad = Squad(ctx, next);
-        stores.Store32(iterator + 8, next);
-        uint32_t following = uint32_t(int32_t(LoadS16(squad + kSquadNext)));
-        stores.Store32(iterator + 12, following);
-        if (LoadS16(squad + 98) == wanted)
-            return squad;
-        stores.Store32(iterator + 8, kNone);
-        next = following;
-        if (next == kNone)
-            return 0;
-    }
+    StoreOverlay memory(stores);
+    Watch(stores, run, ctx.r3.u32 + 8, 8);
+    return SquadIteratorNextWithValue(memory, ctx, ctx.r3.u32);
 })
 
 // squad_list_remove(r3 u16 *link, r4 s16 squad) -> 1 when the squad was
@@ -241,4 +254,93 @@ H3_REPLACE_STORES(82504C30, actor_set_flag_2616_bit_11, {
     uint32_t flags = Load32(actor + 2616);
     stores.Store32(actor + 2616, set ? (flags | 0x800) : (flags & ~0x800u));
     return ctx.r3.u32;
+})
+
+namespace
+{
+    constexpr uint32_t kSquadCells = 368;      // TLS 368: a data array of 10-byte elements (s16 +4: a squad list)
+    constexpr uint32_t kSquadFirstActor = 108; // squad: the first actor (NONE: none)
+    constexpr uint32_t kActorNextInSquad = 28; // actor: the next actor in the squad
+}
+
+// squad_cell_actor_iterator_new(r3 cell, r4 value, r5 iterator) -> the first
+// squad, 0 when none, or r3 as it came with AI off: LR, r30 / r31 at -24
+// / -16 and the 112-byte frame recorded. Byte +20 = 0; AI on (TLS 112
+// byte +1): u16 +16 / +18 = r3 / r4, +0 / +8 = NONE, +12 = the cell's
+// (TLS 368, low half of r3) s16 +4, then 82512088 (frameless): a squad ->
+// +4 = its first actor (+108); else byte +20 = 1 (name unconfirmed).
+H3_REPLACE_STORES(820AA188, squad_cell_actor_iterator_new, {
+    uint32_t iterator = ctx.r5.u32, sp = ctx.r1.u32;
+    StoreOverlay memory(stores);
+    memory.Store32(sp - 8, uint32_t(ctx.lr));
+    memory.Store32(sp - 24, uint32_t(ctx.r30.u64 >> 32));
+    memory.Store32(sp - 20, ctx.r30.u32);
+    memory.Store32(sp - 16, uint32_t(ctx.r31.u64 >> 32));
+    memory.Store32(sp - 12, ctx.r31.u32);
+    memory.Store32(sp - 112, sp);
+    memory.Store8(iterator + 20, 0);
+    uint32_t tls = memory.Load32(ctx.r13.u32);
+    if (memory.Load8(memory.Load32(tls + tls::kAiGlobals) + 1) == 0)
+    {
+        memory.Store8(iterator + 20, 1);
+        return ctx.r3.u32;
+    }
+    memory.Store16(iterator + 16, uint16_t(ctx.r3.u32));
+    memory.Store16(iterator + 18, uint16_t(ctx.r4.u32));
+    memory.Store32(iterator + 0, kNone);
+    memory.Store32(iterator + 8, kNone);
+    uint32_t cell = memory.Load32(memory.Load32(tls + kSquadCells) + 68) + (ctx.r3.u32 & 0xFFFF) * 10;
+    memory.Store32(iterator + 12, uint32_t(int32_t(int16_t(memory.Load16(cell + 4)))));
+    std::optional<uint32_t> squad = SquadIteratorNextWithValue(memory, ctx, iterator);
+    if (!squad)
+        return std::nullopt;
+    if (*squad == 0)
+    {
+        memory.Store8(iterator + 20, 1);
+        return 0u;
+    }
+    memory.Store32(iterator + 4, memory.Load32(Squad(ctx, memory.Load32(iterator + 8)) + kSquadFirstActor));
+    return *squad;
+})
+
+// squad_cell_actor_iterator_next(r3 iterator) -> the next actor, 0 at the end:
+// LR and the 96-byte frame recorded. Byte +20 set -> +0 = NONE, 0. Else
+// while +4 is NONE: 82512088 (frameless) for the next squad; none -> byte
+// +20 = 1, +0 = NONE, 0; else +4 = its first actor (+108). Then +0 = +4,
+// +4 = the actor's (TLS 92) +28, r3 = the actor (name unconfirmed).
+H3_REPLACE_STORES(820AA338, squad_cell_actor_iterator_next, {
+    uint32_t iterator = ctx.r3.u32, sp = ctx.r1.u32;
+    StoreOverlay memory(stores);
+    memory.Store32(sp - 8, uint32_t(ctx.lr));
+    memory.Store32(sp - 96, sp);
+    if (memory.Load8(iterator + 20) != 0)
+    {
+        memory.Store32(iterator + 0, kNone);
+        return 0u;
+    }
+    for (uint32_t steps = 0;; steps++)
+    {
+        if (steps > kMaxChain)
+            return std::nullopt;
+        uint32_t actorIndex = memory.Load32(iterator + 4);
+        if (actorIndex != kNone)
+        {
+            memory.Store32(iterator + 0, actorIndex);
+            uint32_t actor = Actor(ctx, actorIndex);
+            memory.Store32(iterator + 4, memory.Load32(actor + kActorNextInSquad));
+            if (actor != 0)
+                return actor;
+            continue;
+        }
+        std::optional<uint32_t> squad = SquadIteratorNextWithValue(memory, ctx, iterator);
+        if (!squad)
+            return std::nullopt;
+        if (*squad == 0)
+        {
+            memory.Store8(iterator + 20, 1);
+            memory.Store32(iterator + 0, kNone);
+            return 0u;
+        }
+        memory.Store32(iterator + 4, memory.Load32(Squad(ctx, memory.Load32(iterator + 8)) + kSquadFirstActor));
+    }
 })

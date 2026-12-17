@@ -4,6 +4,7 @@
 // frameless, stack-free leaves with no float arithmetic. Names are guesses
 // ("name unconfirmed").
 
+#include "cseries/store_overlay.h"
 #include "objects/object_reads.h"
 #include "replace.h"
 
@@ -65,4 +66,49 @@ H3_REPLACE_STORES(82396BB8, constant_table_lookup_three, {
     }
     stores.Store32(ctx.r6.u32, objects::Load32(kIndexedWords + (uint32_t(j) << 2)));
     return ctx.r3.u32;
+})
+
+// keyed_word_table_find(r3 / r4 key halves, r5 out) -> 1 with *r5 = the
+// found entry's word, else 0: LR, r30 / r31 and the 112-byte frame
+// recorded. The table: TLS 116's word x 50196 + 0x82A18D30 (lis -32094 -
+// 29392), - 33796 (addis -1, + 31740). 820B0C08 (frameless, inlined):
+// bucket = s16(r4 x 3307 + r3 x 3) & s16 table +33794, head = s16 table
+// +2 bucket; chain through 8-byte nodes at +1024 (u16 +4 key, s16 +6
+// next) for the key (r3 << 12 | r4) & 0xFFFF; found -> table + (i + 128)
+// x 8 (name unconfirmed).
+H3_REPLACE_STORES(821571B0, keyed_word_table_find, {
+    constexpr uint32_t kTables = 0x82A18D30;
+    constexpr uint32_t kTableBytes = 50196;
+    constexpr uint32_t kMaxChain = 0x10000;
+    h3::native::cseries::StoreOverlay memory(stores);
+    uint32_t sp = ctx.r1.u32;
+    memory.Store32(sp - 8, uint32_t(ctx.lr));
+    memory.Store32(sp - 24, uint32_t(ctx.r30.u64 >> 32));
+    memory.Store32(sp - 20, ctx.r30.u32);
+    memory.Store32(sp - 16, uint32_t(ctx.r31.u64 >> 32));
+    memory.Store32(sp - 12, ctx.r31.u32);
+    memory.Store32(sp - 112, sp);
+    uint32_t index = memory.Load32(memory.Load32(ctx.r13.u32) + 116);
+    uint32_t table = index * kTableBytes + kTables - 0x10000 + 31740;
+    uint32_t key = ((ctx.r3.u32 << 12) | ctx.r4.u32) & 0xFFFF;
+    int32_t mask = int16_t(memory.Load16(table + 33794));
+    int32_t bucket = int16_t(uint16_t(ctx.r4.u32 * 3307 + ctx.r3.u32 * 3)) & mask;
+    int32_t node = int16_t(memory.Load16(table + (uint32_t(bucket) << 1)));
+    uint32_t found = 0;
+    for (uint32_t steps = 0; node != -1; steps++)
+    {
+        if (steps > kMaxChain)
+            return std::nullopt;
+        uint32_t at = (uint32_t(node) << 3) + table;
+        if (memory.Load16(at + 1028) == key)
+        {
+            found = ((uint32_t(node) + 128) << 3) + table;
+            break;
+        }
+        node = int16_t(memory.Load16(at + 1030));
+    }
+    if (found == 0)
+        return 0u;
+    memory.Store32(ctx.r5.u32, memory.Load32(found));
+    return 1u;
 })

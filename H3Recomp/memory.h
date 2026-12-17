@@ -61,6 +61,9 @@ namespace h3
     // Reserves the 4 GiB guest range and maps the physical memory views.
     // Returns false if the host can't reserve it.
     bool InitGuestMemory();
+    // In a forked call-replay child: the physical views become copy-on-write
+    // so the child's stores don't reach the parent (memory.cpp).
+    bool IsolatePhysicalMemory();
 
     // A host pointer to guest memory. The bytes are as the guest stores
     // them (big-endian); GuestRef<T> swaps on access.

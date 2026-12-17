@@ -61,3 +61,23 @@ PPC_FUNC(sub_8229FEC0)
         h3::GuestRef<uint16_t>(ctx.r3.u32 + 38) = 0;
     __imp__sub_8229FEC0(ctx, base);
 }
+
+// The same in a projectile's target (names unconfirmed): sub_8234EBA0 fires
+// a weapon's barrel. It builds the target {u32 object, s16 index} at +104 of
+// its 9024-byte frame, loads it as 8 bytes and stores those at the new
+// projectile's +380 (sub_82351588 says whether it has one), so the struct's
+// last two bytes, never written, go into the object's +386. They held what
+// earlier code had left on the stack (or the pellet count, when the function
+// had converted it there): Floodgate's replays differed from level time 2379
+// on with the time spent in the menus. The target's readers seen use only the
+// object and the index.
+// Zeroed before the call: only this function's own code writes there
+// (sub_8251C360, which also gets the address, sets the object alone).
+PPC_FUNC_IMPL(__imp__sub_8234EBA0);
+PPC_FUNC(sub_8234EBA0)
+{
+    static const bool off = h3::EnvFlag("H3_NO_EVENT_PAYLOAD_FIX");
+    if (!off)
+        h3::GuestRef<uint16_t>(ctx.r1.u32 - 9024 + 110) = 0;
+    __imp__sub_8234EBA0(ctx, base);
+}

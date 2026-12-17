@@ -220,24 +220,36 @@ subsystems with the best references first.
 
 ### 6.0 Infrastructure (before replacing anything)
 - [~] Symbol database: `private/re/symbols.csv` built by
-      `private/re/build_symbols.py` (HaloScript table alignment against
+      `tools/re/naming/build_symbols.py` (HaloScript table alignment against
       H3EK's `halo3_tag_test.exe`, handler callees, hand-identified
-      functions; 1,305 names), applied to the Ghidra project
+      functions; 1,338 names, 2026-12-09), applied to the Ghidra project
 - [~] Subsystem map: which address ranges are which source files
-      (`private/re/README.md`; from `__FILE__` strings and named functions)
-- [ ] Bring the tools into the repo (`tools/re/`): symbol pipeline, call
-      graph, string references, Ghidra scripts; data stays in `private/`
-- [ ] Type database: structures as C++ headers (`H3Native/types/`), from
+      (`tools/re/subsystems.md`, used by the progress page; from `__FILE__`
+      strings and named functions)
+- [x] Bring the tools into the repo (`tools/re/`, 2026-12-09): the
+      naming pipeline (`naming/`: HaloScript table alignment against
+      `halo3_tag_test.exe`, call graph, derived names, string references,
+      PC executable scans), Ghidra scripts (`ghidra/`) and the porting kit
+      (`port.py`: listings, constants, return addresses, callers,
+      candidates, replay summaries; `markers.py`: branch coverage markers);
+      data stays in `private/` ([tools/re/README.md](https://github.com/george0815/halo-3-recomp/blob/main/tools/re/README.md))
+- [~] Type database: structures as C++ headers (`H3Native/types/`), from
       `halo3_tag_test.exe` (tag field definitions, asserts naming fields)
-      and the retail code; one source of truth, exported to Ghidra
-- [ ] Replacement registry: each decompiled function declares the guest
-      address it replaces (`H3_REPLACES(0x8250AFA8)`); a generated table
-      overrides the recompiled symbol (as `hooks/` do today). Each one
-      can be switched back to the recompiled version at runtime
-      (`H3_ORIGINAL=<name|address|subsystem>`) for A/B runs
-- [ ] Progress report: functions and bytes replaced per subsystem, and
-      what's left (from the registry, the call graph and the symbol
-      database); shown in the README
+      and the retail code; one source of truth, exported to Ghidra.
+      Started 2026-12-09: every game state slot generated from a snapshot
+      and the allocation registry (`game_state_slots.h`, 144 slots, by
+      `tools/re/type_db.py`), data array / object headers and datum handles
+      (`data_array.h`). Left: per-structure fields (objects, units, actors,
+      globals) gathered from the ports, and the Ghidra export
+- [x] Replacement registry: each decompiled function declares the guest
+      address it replaces (`H3_REPLACE_*(8209CB80, name, ...)`,
+      `H3Native/replace.h`), which overrides the recompiled symbol; each
+      one can be switched back to the recompiled version at runtime
+      (`H3_ORIGINAL=<name,...>` or `*`) for A/B runs, and checked against
+      it on every call (`H3_CHECK_NATIVE`)
+- [x] Progress report: functions and bytes replaced and verified, per
+      subsystem (`tools/re/progress.py`, the [Port progress](progress.html)
+      page)
 - [ ] Naming, round 2: callers and callees of named functions, RTTI
       vtables (217 classes), tag group constants (4-character group tags
       in code), string references; matching against `halo3_tag_test.exe`
@@ -257,6 +269,18 @@ subsystems with the best references first.
       state block and the object/AI data arrays) from the recompiled
       build, recorded once per film, is the reference; a replacement that
       changes any tick's checksum fails, at that tick
+- [x] Unmasked determinism (2026-12-09 to 2026-12-18): two replays of a film
+      match word for word, with no mask. Film-test mode (`H3_LOCKSTEP` +
+      `H3_AUDIO_LOCKSTEP`) runs audio, XMA decoding, the kernel clock and
+      the game's vblank counts on game time, gives threads other than the
+      main one cosmetic seeds of their own, waits for the IO thread and
+      the render side each frame, clears memory the game leaves stale
+      (object block padding, effect messages), and starts every level from
+      the same copy of the game state, so nothing is left of the menu
+      (`hooks/level_reset.cpp`). All ten films, each played twice with
+      different menu lengths: every level tick identical (688,000 ticks),
+      and the references were recorded again from these runs. Next: use
+      the unmasked references for regressions, with the replacements on
 - [~] Film library: a few films per mission covering combat, vehicles,
       cutscenes and multiplayer variants, played headless at maximum
       speed in CI-style batch runs (`tools/films/run_film.sh`; masks and

@@ -97,4 +97,28 @@ namespace h3::native::cseries::ppc
         PPCFPSCRRegister host{};
         return (host.getcsr() & PPCFPSCRRegister::FlushMask) != 0;
     }
+
+    // Turns that mode off for a replacement's lifetime, on the host and in
+    // the context its callees get, and back on at the end. Recompiled code
+    // sets the mode it needs again after every call, so a caller can't tell
+    // that the original would have left it off.
+    class FlushModeOff
+    {
+    public:
+        explicit FlushModeOff(PPCContext& ctx) : m_saved(ctx.fpscr.getcsr())
+        {
+            ctx.fpscr.csr = m_saved & ~uint32_t(PPCFPSCRRegister::FlushMask);
+            ctx.fpscr.setcsr(ctx.fpscr.csr);
+        }
+        ~FlushModeOff()
+        {
+            PPCFPSCRRegister host{};
+            host.setcsr(m_saved);
+        }
+        FlushModeOff(const FlushModeOff&) = delete;
+        FlushModeOff& operator=(const FlushModeOff&) = delete;
+
+    private:
+        uint32_t m_saved;
+    };
 }

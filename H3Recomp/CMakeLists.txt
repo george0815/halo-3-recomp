@@ -37,6 +37,7 @@ add_library(H3Runtime STATIC
     input/input.cpp
     net/link.cpp
     debug/call_record.cpp
+    debug/missed_stores.cpp
     debug/first_calls.cpp
     debug/profiler.cpp
     debug/state_hash.cpp
@@ -45,6 +46,14 @@ add_library(H3Runtime STATIC
     hooks/ai_combat.cpp
     hooks/biped_physics.cpp
     hooks/block_copy.cpp
+    hooks/leaf_systems.cpp
+    hooks/level_reset.cpp
+    hooks/cloth_wind.cpp
+    hooks/effect_log.cpp
+    hooks/effect_messages.cpp
+    hooks/effect_requests.cpp
+    hooks/font_load.cpp
+    hooks/memset.cpp
     hooks/campaign.cpp
     hooks/cinematic_camera.cpp
     hooks/damage_log.cpp

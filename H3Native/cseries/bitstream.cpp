@@ -321,3 +321,61 @@ H3_REPLACE_STORES(822210E8, bitstream_reset, {
     memory.Store8(stream + kDebugFlag, 1);
     return result;
 })
+
+// bitstream_write_finish(r3 stream) -> r3 as it came: the window (used
+// bits u = +40) shifted to the top when u isn't 64 and flushed as the
+// write flush does (8 bytes, or bytewise up to the end; the buffer bit
+// count is not touched there); then +24 = +24 + u, the window and u = 0,
+// +8 = bytes = (+24 + 7) / 8 (srawi / addze: toward zero), +4 = buffer
+// start (+0) + bytes, +16 = 2, and +8 rounded up to a multiple of +12
+// (divw: 0 for a zero divisor) when it isn't one (name unconfirmed).
+H3_REPLACE_STORES(820A2DC0, bitstream_write_finish, {
+    constexpr uint32_t kBuffer = 0;
+    constexpr uint32_t kSize = 8;
+    constexpr uint32_t kAlignment = 12;
+    constexpr uint32_t kMode = 16;
+    uint32_t stream = ctx.r3.u32;
+    WatchStream(stores, run, stream);
+    StoreOverlay memory(stores);
+    uint32_t used = memory.Load32(stream + kWindowUsed);
+    if (used != 64)
+        Store64(memory, stream + kWindow, Sld(Load64(memory, stream + kWindow), uint32_t(64 - used)));
+    uint32_t pointer = memory.Load32(stream + kPointer);
+    uint32_t end = memory.Load32(stream + kEnd);
+    uint64_t window = Load64(memory, stream + kWindow);
+    if (!(pointer + 8 > end))
+    {
+        Store64(memory, pointer, window);
+        memory.Store32(stream + kPointer, memory.Load32(stream + kPointer) + 8);
+    }
+    else if (pointer < end)
+    {
+        for (uint32_t n = 0;; n++)
+        {
+            if (n >= kMaxBytes)
+                return std::nullopt;
+            uint32_t at = memory.Load32(stream + kPointer);
+            memory.Store8(at, uint8_t(window >> 56));
+            window <<= 8;
+            uint32_t next = memory.Load32(stream + kPointer) + 1;
+            memory.Store32(stream + kPointer, next);
+            if (!(next < memory.Load32(stream + kEnd)))
+                break;
+        }
+    }
+    uint32_t total = memory.Load32(stream + kBufferBits) + used;
+    int32_t alignment = int32_t(memory.Load32(stream + kAlignment));
+    uint32_t start = memory.Load32(stream + kBuffer);
+    Store64(memory, stream + kWindow, 0);
+    int32_t bytes = int32_t(total + 7) / 8;
+    memory.Store32(stream + kWindowUsed, 0);
+    memory.Store32(stream + kBufferBits, total);
+    int32_t quotient = (alignment == 0 || (bytes == INT32_MIN && alignment == -1)) ? 0 : bytes / alignment;
+    memory.Store32(stream + kSize, uint32_t(bytes));
+    memory.Store32(stream + kEnd, uint32_t(bytes) + start);
+    uint32_t remainder = uint32_t(bytes) - uint32_t(quotient) * uint32_t(alignment);
+    memory.Store32(stream + kMode, 2);
+    if (remainder != 0)
+        memory.Store32(stream + kSize, uint32_t(bytes) - remainder + uint32_t(alignment));
+    return stream;
+})

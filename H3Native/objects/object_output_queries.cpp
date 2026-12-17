@@ -1391,27 +1391,58 @@ namespace
     }
 }
 
+namespace
+{
+    // object_get_relative_facing_vector's body (82367060), shared with its
+    // tail-calling caller 82372970.
+    uint32_t RelativeFacingVector(const PPCContext& ctx, GuestStores& stores, Run run, uint32_t object, uint32_t out)
+    {
+        uint32_t data = objects::ObjectData(ctx, object);
+        double ax = Real(data + 400), ay = Real(data + 404);
+        Normalize2(ax, ay);
+        double fx = Real(data + 96), fy = Real(data + 100);
+        Normalize2(fx, fy);
+        double cxAx = Single(fx * ax);
+        double fyAx = Single(fy * ax);
+        double c = Single(fy * ay + cxAx);
+        double s = Single(ay * fx - fyAx);
+        double p0 = Real(data + 496), p1 = Real(data + 500);
+        WatchOut(stores, run, out, 12);
+        stores.Store32(out + 8, objects::FloatRegisterBits(objects::Load32(data + 504)));
+        stores.Store32(out + 4, objects::SingleBits(p0 * s + Single(p1 * c)));
+        stores.Store32(out + 0, objects::SingleBits(p0 * c - Single(p1 * s)));
+        return object;
+    }
+}
+
 // object_get_relative_facing_vector(r3 object, r4 out): normalizes the 2D
 // +400 direction (a) and the 2D +96 forward (f), takes c = f.x a.x + f.y
 // a.y and s = a.y f.x - f.y a.x (f rotated into a's frame), then out = (
 // +496 c - +500 s, +496 s + +500 c, +504) (+504 copied through a float
 // register) (name unconfirmed: +400 looks like the aiming direction).
 H3_REPLACE_STORES(82367060, object_get_relative_facing_vector, {
+    return RelativeFacingVector(ctx, stores, run, ctx.r3.u32, ctx.r4.u32);
+})
+
+// object_get_facing_vector_by_type(r3 object, r4 out) -> r3: the
+// definition's +824 record with byte +40 == 4 -> out = the +496 .. +504
+// words with +4 = 0.0 (stw +0, stw +4, stfs 0.0 at +4, stw +8); otherwise
+// the tail call to object_get_relative_facing_vector (82367060, as its
+// native). Frameless (name unconfirmed).
+H3_REPLACE_STORES(82372970, object_get_facing_vector_by_type, {
     uint32_t object = ctx.r3.u32, out = ctx.r4.u32;
     uint32_t data = objects::ObjectData(ctx, object);
-    double ax = Real(data + 400), ay = Real(data + 404);
-    Normalize2(ax, ay);
-    double fx = Real(data + 96), fy = Real(data + 100);
-    Normalize2(fx, fy);
-    double cxAx = Single(fx * ax);
-    double fyAx = Single(fy * ax);
-    double c = Single(fy * ay + cxAx);
-    double s = Single(ay * fx - fyAx);
-    double p0 = Real(data + 496), p1 = Real(data + 500);
+    uint32_t definition = objects::RawTagAddress(objects::Load32(data + 0));
+    if (objects::Load8(objects::Load32(definition + 824) + 40) != 4)
+        return RelativeFacingVector(ctx, stores, run, object, out);
     WatchOut(stores, run, out, 12);
-    stores.Store32(out + 8, objects::FloatRegisterBits(objects::Load32(data + 504)));
-    stores.Store32(out + 4, objects::SingleBits(p0 * s + Single(p1 * c)));
-    stores.Store32(out + 0, objects::SingleBits(p0 * c - Single(p1 * s)));
+    h3::native::cseries::StoreOverlay memory(stores);
+    uint32_t zero = objects::FloatRegisterBits(objects::Load32(kRealZero));
+    memory.Store32(out + 0, memory.Load32(data + 496));
+    memory.Store32(out + 4, memory.Load32(data + 500));
+    uint32_t z = memory.Load32(data + 504);
+    memory.Store32(out + 4, zero);
+    memory.Store32(out + 8, z);
     return object;
 })
 

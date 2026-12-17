@@ -76,6 +76,36 @@ namespace h3::kernel
         g_dispatcherCv.wait(lock, ready);
     }
 
+    namespace
+    {
+        // Threads asleep in WaitForObjects (H3_AUDIO_LOCKSTEP's idle test),
+        // guarded by the dispatcher lock.
+        struct BlockedWait
+        {
+            const std::vector<std::shared_ptr<KernelObject>>* objects;
+            bool waitAll;
+        };
+        std::unordered_map<uint32_t, BlockedWait> g_blocked;
+    }
+
+    bool ThreadIdle(uint32_t thread)
+    {
+        auto lock = DispatcherLock();
+        auto it = g_blocked.find(thread);
+        if (it == g_blocked.end())
+            return false;
+        // Signaled but not yet woken (it would return on its next check):
+        // not idle.
+        bool all = true, any = false;
+        for (const auto& object : *it->second.objects)
+        {
+            bool signaled = object->IsSignaled(thread);
+            all = all && signaled;
+            any = any || signaled;
+        }
+        return it->second.waitAll ? !all : !any;
+    }
+
     // KeWaitForMultipleObjects' core. Loops under the dispatcher lock: queued
     // user APCs end an alertable wait first; then, wait-all succeeds when
     // every object is signaled (all of them are satisfied together), wait-any
@@ -85,6 +115,12 @@ namespace h3::kernel
         Deadline deadline, uint32_t thread, const Thread* alertableThread)
     {
         auto lock = DispatcherLock();
+        g_blocked[thread] = { &objects, waitAll };
+        struct Unblock
+        {
+            uint32_t thread;
+            ~Unblock() { g_blocked.erase(thread); }  // under the lock: destroyed before it
+        } unblock{ thread };
         while (true)
         {
             if (alertableThread != nullptr && !alertableThread->userApcs.empty())
@@ -174,6 +210,27 @@ namespace h3::kernel
         g_threadWaits.erase(it);
     }
 
+    std::vector<uint32_t> ThreadsWaitingAt(uint32_t lr)
+    {
+        std::lock_guard lock(g_threadWaitMutex);
+        std::vector<uint32_t> threads;
+        for (const auto& [thread, wait] : g_threadWaits)
+            if (wait.lr == lr)
+                threads.push_back(thread);
+        return threads;
+    }
+
+    bool ThreadWaitSite(uint32_t thread, uint32_t& lr, uint32_t& object)
+    {
+        std::lock_guard lock(g_threadWaitMutex);
+        auto it = g_threadWaits.find(thread);
+        if (it == g_threadWaits.end())
+            return false;
+        lr = it->second.lr;
+        object = it->second.object;
+        return true;
+    }
+
     // H3_LOG_WAITS: the 16 call sites and objects threads spent the most time
     // blocked on since the last report, then starts over.
     void DumpWaitTotals()
@@ -213,6 +270,29 @@ namespace h3::kernel
         std::lock_guard lock(g_threadNameMutex);
         auto it = g_threadNames.find(kthread);
         return it != g_threadNames.end() ? it->second : std::string();
+    }
+
+    namespace
+    {
+        std::mutex g_readerMutex;
+        std::unordered_map<uint32_t, uint64_t> g_fileReads;  // KTHREAD -> NtReadFile calls
+    }
+
+    void NoteFileRead(uint32_t kthread)
+    {
+        std::lock_guard lock(g_readerMutex);
+        g_fileReads[kthread]++;
+    }
+
+    uint32_t BusiestReaderThread(uint32_t exclude, uint64_t minimumReads)
+    {
+        std::lock_guard lock(g_readerMutex);
+        uint32_t best = 0;
+        uint64_t bestCount = 0;
+        for (const auto& [kthread, count] : g_fileReads)
+            if (kthread != exclude && count > bestCount)
+                best = kthread, bestCount = count;
+        return bestCount >= minimumReads ? best : 0;
     }
 
     // Prints what every blocked guest thread waits on (for a hang: which

@@ -23,6 +23,7 @@
 
 #pragma once
 
+#include "missed_stores.h"
 #include "memory.h"
 #include "native.h"
 
@@ -59,6 +60,53 @@ namespace h3::native
         Registration(uint32_t address, const char* name) { Replacements().push_back({ address, name }); }
     };
 
+    // Runs the body, for H3_CHECK_NATIVE with its callees' stores noted and
+    // undone (missed_stores.h).
+    template <typename Body>
+    auto RunBody(const PPCContext& ctx, const char* name, Body&& body)
+    {
+        if (!CheckNativeFor(name) || !BeginBody())
+            return KeepFloatMode(body);
+        ForceOriginal() = true;
+        auto result = KeepFloatMode(body);
+        ForceOriginal() = false;
+        EndBody(ctx.r1.u32);
+        return result;
+    }
+
+    // Runs the original for H3_CHECK_NATIVE; false if its stores aren't the
+    // recorded ones (stores: the replacement's GuestStores) and the callees'.
+    inline bool CheckedOriginal(PPCContext& ctx, uint8_t* base, PPCFunc* original, const char* name,
+        bool (*covered)(const void*, uint32_t) = nullptr, const void* stores = nullptr)
+    {
+        uint32_t stackPointer = ctx.r1.u32;
+        if (!BeginOriginal())
+        {
+            original(ctx, base);
+            return true;
+        }
+        ForceOriginal() = true;
+        original(ctx, base);
+        ForceOriginal() = false;
+        return EndOriginal(name, stackPointer, covered, stores);
+    }
+
+    // Runs a native body and puts the host's floating point mode (MXCSR:
+    // flush denormals, rounding) back as it was. A body may call recompiled
+    // VMX code, which turns flush mode on and notes that in the context it
+    // gets: a copy. The caller's own context would still say "off", and its
+    // next scalar code wouldn't turn it off.
+    template <typename Body>
+    auto KeepFloatMode(Body&& body)
+    {
+        PPCFPSCRRegister host{};
+        uint32_t saved = host.getcsr();
+        auto result = body();
+        if (host.getcsr() != saved)
+            host.setcsr(saved);
+        return result;
+    }
+
     // H3_REPLACE_INT's body: runs the original when H3_ORIGINAL names this
     // function or the native body declines (nullopt); with H3_CHECK_NATIVE
     // runs both, keeps the original's result and logs a mismatch; otherwise
@@ -73,7 +121,7 @@ namespace h3::native
             return;
         }
         PPCContext entry = ctx;
-        std::optional<uint32_t> result = body(entry);
+        std::optional<uint32_t> result = RunBody(ctx, name, [&] { return body(entry); });
         if (!result)
         {
             original(ctx, base);
@@ -81,8 +129,8 @@ namespace h3::native
         }
         if (CheckNativeFor(name))
         {
-            original(ctx, base);
-            checker.Compare(ctx.r3.u32 == *result, [&] {
+            bool complete = CheckedOriginal(ctx, base, original, name);
+            checker.Compare(complete && ctx.r3.u32 == *result, [&] {
                 char text[128];
                 snprintf(text, sizeof(text), "r3 %08X r4 %08X: native %08X, original %08X", entry.r3.u32, entry.r4.u32, *result,
                     ctx.r3.u32);
@@ -105,7 +153,7 @@ namespace h3::native
             return;
         }
         PPCContext entry = ctx;
-        std::optional<float> result = body(entry);
+        std::optional<float> result = RunBody(ctx, name, [&] { return body(entry); });
         if (!result)
         {
             original(ctx, base);
@@ -113,9 +161,9 @@ namespace h3::native
         }
         if (CheckNativeFor(name))
         {
-            original(ctx, base);
+            bool complete = CheckedOriginal(ctx, base, original, name);
             float theirs = float(ctx.f1.f64);
-            checker.Compare(memcmp(&theirs, &*result, sizeof(float)) == 0, [&] {
+            checker.Compare(complete && memcmp(&theirs, &*result, sizeof(float)) == 0, [&] {
                 char text[128];
                 snprintf(text, sizeof(text), "r3 %08X f1 %g: native %.9g, original %.9g", entry.r3.u32, entry.f1.f64, *result,
                     theirs);
@@ -141,7 +189,7 @@ namespace h3::native
             return;
         }
         PPCContext entry = ctx;
-        std::optional<double> result = body(entry);
+        std::optional<double> result = RunBody(ctx, name, [&] { return body(entry); });
         if (!result)
         {
             original(ctx, base);
@@ -149,9 +197,9 @@ namespace h3::native
         }
         if (CheckNativeFor(name))
         {
-            original(ctx, base);
+            bool complete = CheckedOriginal(ctx, base, original, name);
             double theirs = ctx.f1.f64;
-            checker.Compare(memcmp(&theirs, &*result, sizeof(double)) == 0, [&] {
+            checker.Compare(complete && memcmp(&theirs, &*result, sizeof(double)) == 0, [&] {
                 char text[160];
                 snprintf(text, sizeof(text), "r3 %08X f1 %.17g: native %.17g, original %.17g", entry.r3.u32, entry.f1.f64,
                     *result, theirs);
@@ -173,7 +221,7 @@ namespace h3::native
             return;
         }
         PPCContext entry = ctx;
-        std::optional<uint64_t> result = body(entry);
+        std::optional<uint64_t> result = RunBody(ctx, name, [&] { return body(entry); });
         if (!result)
         {
             original(ctx, base);
@@ -181,8 +229,8 @@ namespace h3::native
         }
         if (CheckNativeFor(name))
         {
-            original(ctx, base);
-            checker.Compare(ctx.r3.u64 == *result, [&] {
+            bool complete = CheckedOriginal(ctx, base, original, name);
+            checker.Compare(complete && ctx.r3.u64 == *result, [&] {
                 char text[160];
                 snprintf(text, sizeof(text), "r3 %08X r4 %08X: native %016llX, original %016llX", entry.r3.u32, entry.r4.u32,
                     (unsigned long long)*result, (unsigned long long)ctx.r3.u64);
@@ -229,6 +277,15 @@ namespace h3::native
         {
             const uint8_t* bytes = GuestPtr<uint8_t>(address);
             m_watched.push_back({ address, std::vector<uint8_t>(bytes, bytes + size) });
+        }
+
+        // Whether a recorded store writes this byte (missed_stores.h).
+        static bool Covers(const void* stores, uint32_t address)
+        {
+            for (const Store& s : static_cast<const GuestStores*>(stores)->m_stores)
+                if (address - s.address < s.size)
+                    return true;
+            return false;
         }
 
         // Writes the recorded stores in order (big-endian, as the game does).
@@ -340,7 +397,7 @@ namespace h3::native
         PPCContext entry = ctx;
         GuestStores stores;
         bool check = CheckNativeFor(name);
-        std::optional<uint32_t> result = body(entry, stores, check ? Run::Check : Run::Game);
+        std::optional<uint32_t> result = RunBody(ctx, name, [&] { return body(entry, stores, check ? Run::Check : Run::Game); });
         if (!result)
         {
             original(ctx, base);
@@ -348,9 +405,9 @@ namespace h3::native
         }
         if (check)
         {
-            original(ctx, base);
+            bool complete = CheckedOriginal(ctx, base, original, name, GuestStores::Covers, &stores);
             std::string what;
-            bool same = ctx.r3.u32 == *result && stores.Match(what);
+            bool same = complete && ctx.r3.u32 == *result && stores.Match(what);
             checker.Compare(same, [&] {
                 char text[192];
                 snprintf(text, sizeof(text), "r3 %08X r4 %08X r1 %08X: r3 native %08X, original %08X; %s", entry.r3.u32, entry.r4.u32,
@@ -397,7 +454,7 @@ namespace h3::native
         PPCContext entry = ctx;
         GuestStores stores;
         bool check = CheckNativeFor(name);
-        std::optional<float> result = body(entry, stores, check ? Run::Check : Run::Game);
+        std::optional<float> result = RunBody(ctx, name, [&] { return body(entry, stores, check ? Run::Check : Run::Game); });
         if (!result)
         {
             original(ctx, base);
@@ -405,10 +462,10 @@ namespace h3::native
         }
         if (check)
         {
-            original(ctx, base);
+            bool complete = CheckedOriginal(ctx, base, original, name, GuestStores::Covers, &stores);
             float theirs = float(ctx.f1.f64);
             std::string what;
-            bool same = memcmp(&theirs, &*result, sizeof(float)) == 0 && stores.Match(what);
+            bool same = complete && memcmp(&theirs, &*result, sizeof(float)) == 0 && stores.Match(what);
             checker.Compare(same, [&] {
                 char text[192];
                 snprintf(text, sizeof(text), "r3 %08X r4 %08X: f1 native %.9g, original %.9g; %s", entry.r3.u32, entry.r4.u32,
@@ -449,7 +506,7 @@ namespace h3::native
         PPCContext entry = ctx;
         GuestStores stores;
         bool check = CheckNativeFor(name);
-        std::optional<double> result = body(entry, stores, check ? Run::Check : Run::Game);
+        std::optional<double> result = RunBody(ctx, name, [&] { return body(entry, stores, check ? Run::Check : Run::Game); });
         if (!result)
         {
             original(ctx, base);
@@ -457,10 +514,10 @@ namespace h3::native
         }
         if (check)
         {
-            original(ctx, base);
+            bool complete = CheckedOriginal(ctx, base, original, name, GuestStores::Covers, &stores);
             double theirs = ctx.f1.f64;
             std::string what;
-            bool same = memcmp(&theirs, &*result, sizeof(double)) == 0 && stores.Match(what);
+            bool same = complete && memcmp(&theirs, &*result, sizeof(double)) == 0 && stores.Match(what);
             checker.Compare(same, [&] {
                 char text[224];
                 snprintf(text, sizeof(text), "f1 %.17g f2 %.17g r4 %08X: f1 native %.17g, original %.17g; %s", entry.f1.f64,

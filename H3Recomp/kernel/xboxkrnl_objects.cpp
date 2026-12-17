@@ -4,6 +4,7 @@
 
 #include <ppc_recomp_shared.h>
 
+#include "apu/audio_system.h"
 #include "imports.h"
 #include "module.h"
 #include "objects.h"
@@ -79,6 +80,7 @@ namespace
             uint32_t(objects[0]->type) | uint32_t(objects.size()) << 8, uint32_t(ctx.lr), caller);
         uint32_t status = WaitForObjects(objects, waitAll, DeadlineFromGuest(timeoutPtr), kthread, thread.get());
         ClearThreadWait(kthread);
+        apu::OnThreadWoken(kthread, uint32_t(ctx.lr));
         if (status == kStatusUserApc)
             DeliverUserApcs(ctx);
         return status;

@@ -68,6 +68,12 @@ namespace h3::native::cseries
             m_stores.Store32(address, value);
             Bytes(address, value, 4);
         }
+        void StoreFloat(uint32_t address, float value)
+        {
+            uint32_t bits;
+            std::memcpy(&bits, &value, sizeof(bits));
+            Store32(address, bits);
+        }
 
     private:
         void Bytes(uint32_t address, uint32_t value, uint32_t size)

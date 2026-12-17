@@ -8,6 +8,7 @@
 // Reads that follow a store go through a StoreOverlay. Every original is
 // frameless and stack-free. Names are guesses ("name unconfirmed").
 
+#include "cseries/data_array.h"
 #include "cseries/ppc_float.h"
 #include "cseries/store_overlay.h"
 #include "game/game_state_layout.h"
@@ -76,30 +77,88 @@ H3_REPLACE_STORES(8252CDD8, actor_reset_firing_state_full, {
 // of link +12, its +32 head) takes +44 as its next (prop reference +44);
 // the next one (+44 not NONE) takes +48 as its previous (+48); then link
 // +12 / +48 / +44 = NONE (name unconfirmed).
+namespace
+{
+    // prop_link_unlink's body (825575D8, frameless) through memory.
+    void PropLinkUnlink(StoreOverlay& memory, const PPCContext& ctx, uint32_t link)
+    {
+        uint32_t next = memory.Load32(link + 48);
+        if (next == objects::kNone)
+        {
+            uint32_t prop = Element(memory, ctx, tls::kProps, memory.Load32(link + 12), kPropBytes);
+            memory.Store32(prop + 32, memory.Load32(link + 44));
+        }
+        else
+        {
+            uint32_t reference = Element(memory, ctx, tls::kPropReferences, next, kPropReferenceBytes);
+            memory.Store32(reference + 44, memory.Load32(link + 44));
+        }
+        uint32_t previous = memory.Load32(link + 44);
+        if (previous != objects::kNone)
+        {
+            uint32_t reference = Element(memory, ctx, tls::kPropReferences, previous, kPropReferenceBytes);
+            memory.Store32(reference + 48, memory.Load32(link + 48));
+        }
+        memory.Store32(link + 12, objects::kNone);
+        memory.Store32(link + 48, objects::kNone);
+        memory.Store32(link + 44, objects::kNone);
+    }
+}
+
 H3_REPLACE_STORES(825575D8, prop_link_unlink, {
-    uint32_t link = ctx.r3.u32;
     StoreOverlay memory(stores);
-    uint32_t next = memory.Load32(link + 48);
-    if (next == objects::kNone)
-    {
-        uint32_t prop = Element(memory, ctx, tls::kProps, memory.Load32(link + 12), kPropBytes);
-        memory.Store32(prop + 32, memory.Load32(link + 44));
-    }
-    else
-    {
-        uint32_t reference = Element(memory, ctx, tls::kPropReferences, next, kPropReferenceBytes);
-        memory.Store32(reference + 44, memory.Load32(link + 44));
-    }
-    uint32_t previous = memory.Load32(link + 44);
-    if (previous != objects::kNone)
-    {
-        uint32_t reference = Element(memory, ctx, tls::kPropReferences, previous, kPropReferenceBytes);
-        memory.Store32(reference + 48, memory.Load32(link + 48));
-    }
-    memory.Store32(link + 12, objects::kNone);
-    memory.Store32(link + 48, objects::kNone);
-    memory.Store32(link + 44, objects::kNone);
+    PropLinkUnlink(memory, ctx, ctx.r3.u32);
     return ctx.r3.u32;
+})
+
+// actor_remove_from_group(r3 group handle, r4 actor handle) -> r3 (the
+// last unlinked prop reference when any ran): the TLS 160 group (264
+// bytes) +32 actor chain (actor +112 links; step cap): the actor found ->
+// its link = its +112, +108 = NONE; then every prop reference of the
+// actor's +100 list (TLS 104, 60 bytes, +36 next read before the call)
+// goes through prop_link_unlink (PropLinkUnlink, frameless), and the
+// group's u16 +16 - 1. Not found: nothing. LR, r31 and the 96-byte frame
+// recorded (name unconfirmed).
+H3_REPLACE_STORES(82555490, actor_remove_from_group, {
+    constexpr uint32_t kTlsGroups = 160;
+    constexpr uint32_t kMaxChain = 4096;
+    uint32_t actorHandle = ctx.r4.u32, sp = ctx.r1.u32;
+    StoreOverlay memory(stores);
+    memory.Store32(sp - 8, uint32_t(ctx.lr));
+    h3::native::cseries::StoreRegister(memory, sp - 16, ctx.r31.u64);
+    memory.Store32(sp - 96, sp);
+    uint32_t group = Element(memory, ctx, kTlsGroups, ctx.r3.u32, 264);
+    uint32_t link = group + 32;
+    if (memory.Load32(link) == objects::kNone)
+        return ctx.r3.u32;
+    uint32_t actor = 0;
+    for (uint32_t steps = 0;; steps++)
+    {
+        if (steps > kMaxChain)
+            return std::nullopt;
+        uint32_t handle = memory.Load32(link);
+        actor = Element(memory, ctx, tls::kActors, handle, kActorBytes);
+        if (handle == actorHandle)
+            break;
+        link = actor + 112;
+        if (memory.Load32(link) == objects::kNone)
+            return ctx.r3.u32;
+    }
+    memory.Store32(link, memory.Load32(actor + 112));
+    memory.Store32(actor + 108, objects::kNone);
+    uint32_t result = ctx.r3.u32;
+    uint32_t reference = memory.Load32(Element(memory, ctx, tls::kActors, actorHandle, kActorBytes) + 100);
+    for (uint32_t steps = 0; reference != objects::kNone; steps++)
+    {
+        if (steps > kMaxChain)
+            return std::nullopt;
+        uint32_t element = Element(memory, ctx, tls::kPropReferences, reference, kPropReferenceBytes);
+        reference = memory.Load32(element + 36);
+        PropLinkUnlink(memory, ctx, element);
+        result = element;
+    }
+    memory.Store16(group + 16, uint16_t(memory.Load16(group + 16) - 1));
+    return result;
 })
 
 // actor_pending_action_update(r3 actor) -> 0 or 3: s16 +1168 NONE or byte
@@ -276,4 +335,73 @@ H3_REPLACE_STORES(82552D78, prop_reference_clear_target, {
     memory.Store8(prop + 78, 0);
     memory.Store8(prop + 79, 0);
     return ctx.r3.u32;
+})
+
+// prop_reference_level_update(r3 prop reference, r4 state) -> r3 as it
+// came, or prop_reference_get_target_record's result (820AF9F0, inlined:
+// TLS 360 element of +20 (256 bytes) + 4, or the +12 prop's element + 84
+// when +20 is NONE) once it ran. LR and the 96-byte frame recorded. The
+// +12 prop's byte +43 clear, or the record's byte +100 set -> state +64 =
+// 0.0. Else state +64 above 1.0 (`ble`: NaN not) -> 1.0; the target:
+// byte r3 +6 == 3 -> 1.0, else the high nibble of byte r3 +30 as a signed
+// << 24 below 0x20000000 or s8 state +52 == 4 -> 0.0, 3 -> 0.3 (0x82022518),
+// 2 -> 0.6 (0x82022514), else 0.8 (0x82022510); target < +64 (`bge` skips:
+// NaN takes the target) -> +64 = single(+64 x 0.995 + single(target x
+// 0.005)) (0x82000BCC / 0x82000BD0, fmuls then fmadds), else +64 = the
+// target (name unconfirmed).
+H3_REPLACE_STORES(82563F78, prop_reference_level_update, {
+    if (ppc::FlushModeOn())
+        return std::nullopt;
+    constexpr uint32_t kRealOne = 0x820221FC;
+    constexpr uint32_t kLevelThree = 0x82022518;
+    constexpr uint32_t kLevelTwo = 0x82022514;
+    constexpr uint32_t kLevelOther = 0x82022510;
+    constexpr uint32_t kKeep = 0x82000BCC;
+    constexpr uint32_t kBlend = 0x82000BD0;
+    StoreOverlay memory(stores);
+    uint32_t reference = ctx.r3.u32, state = ctx.r4.u32, sp = ctx.r1.u32;
+    memory.Store32(sp - 8, uint32_t(ctx.lr));
+    memory.Store32(sp - 96, sp);
+    uint32_t prop = Element(memory, ctx, tls::kProps, memory.Load32(reference + 12), kPropBytes);
+    uint32_t zeroBits = objects::FloatRegisterBits(objects::Load32(kRealZero));
+    if (memory.Load8(prop + 43) == 0)
+    {
+        memory.Store32(state + 64, zeroBits);
+        return reference;
+    }
+    uint32_t target = memory.Load32(reference + 20);
+    uint32_t record = target != objects::kNone
+        ? memory.Load32(memory.Load32(memory.Load32(ctx.r13.u32) + kTlsPropTargets) + kDataOffset) + ((target << 8) & 0x00FFFF00) + 4
+        : prop + 84;
+    if (memory.Load8(record + 100) != 0)
+    {
+        memory.Store32(state + 64, zeroBits);
+        return record;
+    }
+    if (Real(memory, state + 64) > Real(memory, kRealOne))
+        memory.Store32(state + 64, objects::FloatRegisterBits(objects::Load32(kRealOne)));
+    uint32_t levelAt = kRealOne;
+    if (memory.Load8(reference + 6) != 3)
+    {
+        int32_t nibble = int32_t((uint32_t(memory.Load8(reference + 30)) << 24) & 0xF0000000);
+        int32_t kind = int8_t(memory.Load8(state + 52));
+        if (nibble < 0x20000000 || kind == 4)
+            levelAt = kRealZero;
+        else if (kind == 3)
+            levelAt = kLevelThree;
+        else if (kind == 2)
+            levelAt = kLevelTwo;
+        else
+            levelAt = kLevelOther;
+    }
+    double level = Real(memory, levelAt);
+    double current = Real(memory, state + 64);
+    if (level < current)
+    {
+        double blended = Single(level * Real(memory, kBlend));
+        memory.Store32(state + 64, SingleBits(current * Real(memory, kKeep) + blended));
+        return record;
+    }
+    memory.Store32(state + 64, objects::FloatRegisterBits(memory.Load32(levelAt)));
+    return record;
 })

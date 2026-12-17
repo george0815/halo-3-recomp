@@ -22,6 +22,10 @@
 #                    ignores the press while it's still loading the film's
 #                    map, "Loading... n%"; Floodgate's and Crow's Nest's
 #                    are Ready ~2000-2500 frames after the press would be)
+#   --expect <hash>  the film's reference hash.txt: 600 ticks into the
+#                    level, retry (up to 3 attempts) when the run already
+#                    differs from it past the first 62 ticks (a menu press
+#                    lost or doubled opened a neighbouring film)
 #
 # Writes <out dir>/hash.txt ("<copy> <tick> <hash>" per game tick, menus
 # included; compare_hashes.py compares the last level), run.log, and the
@@ -69,7 +73,8 @@ STEP=60
 usage() { sed -n '2,24p' "$0" | sed 's/^# \{0,1\}//'; exit 1; }
 [[ $# -ge 1 ]] || usage
 OUT="$1"; shift
-CATEGORY=0 INDEX=0 SECONDS_TO_RUN=120 MASK="" RECORD=0 DUMP="" SNAPSHOTS=0 START_WAIT=""
+TOOLS="$(cd "$(dirname "$0")" && pwd)"
+CATEGORY=0 INDEX=0 SECONDS_TO_RUN=120 MASK="" RECORD=0 DUMP="" SNAPSHOTS=0 START_WAIT="" EXPECT=""
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --category) CATEGORY="$2"; shift 2 ;;
@@ -80,6 +85,7 @@ while [[ $# -gt 0 ]]; do
         --dump) DUMP="$2"; shift 2 ;;
         --snapshots) SNAPSHOTS=1; shift ;;
         --start-wait) START_WAIT="$2"; shift 2 ;;
+        --expect) EXPECT="$(realpath "$2")"; shift 2 ;;
         *) usage ;;
     esac
 done
@@ -138,6 +144,10 @@ fi
 
 env=(H3_RANDOM_SEED=1 H3_LOCKSTEP=1 H3_NO_WARMUP=1 H3_STATE_HASH="$OUT/hash.txt" H3_INPUT_SCRIPT="$script")
 [[ -n "${H3_FILM_WITH_60HZ_FIXES:-}" ]] || env+=(H3_NO_60HZ_FIXES=1)
+# Audio, camera and kernel clock in step with game time (film determinism,
+# docs/debugging.md H3_AUDIO_LOCKSTEP); references from before 2026-12-08
+# were recorded without it: H3_FILM_NO_AUDIO_LOCKSTEP=1 to compare with those.
+[[ -n "${H3_FILM_NO_AUDIO_LOCKSTEP:-}" ]] || env+=(H3_AUDIO_LOCKSTEP=1)
 [[ -n "$MASK" ]] && env+=(H3_STATE_MASK="$MASK")
 [[ $RECORD == 1 ]] && env+=(H3_STATE_RECORD="$OUT/record.bin")
 [[ -n "$DUMP" ]] && env+=(H3_STATE_DUMP="$DUMP")
@@ -161,6 +171,7 @@ STALL_SECONDS=${H3_FILM_STALL_SECONDS:-60}
 # (and the level) later.
 LEVEL_DEADLINE=$(( 150 + START_WAIT / 60 ))
 ATTEMPTS=3
+EXPECT_TICKS=600
 for ((attempt = 1; attempt <= ATTEMPTS; attempt++)); do
     rm -f "$OUT"/hash.txt "$OUT"/record.bin "$OUT"/frame_*.png "$OUT"/state_*.bin
     if (( attempt > 1 )); then
@@ -171,7 +182,7 @@ for ((attempt = 1; attempt <= ATTEMPTS; attempt++)); do
     pid=$!
     # Never leave the game running if this script stops early.
     trap 'kill "$pid" 2>/dev/null || true' EXIT
-    last_tick="" stalled=0 elapsed=0 in_level=0 lost=0
+    last_tick="" stalled=0 elapsed=0 in_level=0 lost=0 checked=0
     while kill -0 "$pid" 2>/dev/null; do
         available=$(awk '/MemAvailable/ {print $2}' /proc/meminfo)
         if (( available < MIN_AVAILABLE_KB )); then
@@ -181,6 +192,24 @@ for ((attempt = 1; attempt <= ATTEMPTS; attempt++)); do
         tick=$(tail -n 1 "$OUT/hash.txt" 2>/dev/null | awk '{print $2}' || true)
         if [[ -n "$tick" && -n "$last_tick" ]] && (( tick < last_tick )); then
             in_level=1
+        fi
+        # --expect: once the level has run EXPECT_TICKS ticks, its start
+        # must match the reference (but for the first 62 ticks, which
+        # differ run to run): a menu press lost or doubled while the film
+        # list loads opens a neighbouring film; retry then.
+        if (( in_level && !checked )) && [[ -n "$EXPECT" ]] && (( tick >= EXPECT_TICKS )); then
+            checked=1
+            spans=$(python3 "$TOOLS/compare_hashes.py" --prefix "$EXPECT" "$OUT/hash.txt" 2>/dev/null || true)
+            bad=0
+            for span in ${spans//,/ }; do
+                (( ${span%-*} < EXPECT_TICKS && ${span#*-} > 61 )) && bad=1
+            done
+            if (( bad )); then
+                echo "attempt $attempt: level start differs from $EXPECT ($spans): wrong film? retrying" >&2
+                lost=1
+                kill "$pid"
+                break
+            fi
         fi
         if (( !in_level && elapsed >= LEVEL_DEADLINE )); then
             echo "attempt $attempt: no level after ${LEVEL_DEADLINE} s (START FILM press lost?): retrying" >&2

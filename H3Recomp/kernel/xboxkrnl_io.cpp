@@ -6,6 +6,7 @@
 #include "imports.h"
 #include "config/env.h"
 #include "objects.h"
+#include "thread.h"
 #include "vfs.h"
 #include "../memory.h"
 #include "../hooks/tick_rate.h"
@@ -540,6 +541,7 @@ PPC_FUNC(__imp__NtOpenFile)
 //     PLARGE_INTEGER byteOffset)
 PPC_FUNC(__imp__NtReadFile)
 {
+    NoteFileRead(CurrentThread()->kthread);
     auto file = LookupHandleAs<File>(ctx.r3.u32);
     if (!file || file->stream == nullptr)
     {
@@ -580,6 +582,7 @@ PPC_FUNC(__imp__NtReadFile)
 // Each segment element points at one 4 KiB page.
 PPC_FUNC(__imp__NtReadFileScatter)
 {
+    NoteFileRead(CurrentThread()->kthread);
     auto file = LookupHandleAs<File>(ctx.r3.u32);
     if (!file || file->stream == nullptr)
     {

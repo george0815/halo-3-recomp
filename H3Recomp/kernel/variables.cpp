@@ -1,5 +1,6 @@
 // xboxkrnl variable exports. Reference: Xenia's xboxkrnl_module.cc.
 
+#include "apu/audio_system.h"
 #include "variables.h"
 #include "imports.h"
 #include "modules.h"
@@ -36,11 +37,34 @@ namespace h3::kernel
         // X_TIME_STAMP_BUNDLE: interrupt time (100 ns since boot), system
         // time (FILETIME), tick count (ms since boot). The real kernel
         // updates it from the clock interrupt; Xenia uses a 1 ms timer.
+        //
+        // H3_LOCKSTEP with H3_AUDIO_LOCKSTEP (film determinism): from the
+        // first level frame on, the clock runs on audio time (frames the
+        // lockstep grants, apu::LockstepClock) instead of the host's, so
+        // game code that times things in milliseconds (the sound system:
+        // covenant's sounds ended a tick apart between replays) sees the same
+        // times at the same ticks.
         void UpdateTimeStampBundle(std::chrono::steady_clock::time_point boot)
         {
             constexpr uint64_t kUnixEpochAsFileTime = 116444736000000000ull;
-            auto sinceBoot = std::chrono::steady_clock::now() - boot;
-            auto sinceEpoch = std::chrono::system_clock::now().time_since_epoch();
+            auto now = std::chrono::steady_clock::now();
+            auto wallNow = std::chrono::system_clock::now();
+            static std::chrono::steady_clock::time_point virtualBase{};
+            static std::chrono::system_clock::time_point virtualWallBase{};
+            uint64_t microseconds = 0;
+            if (apu::LockstepClock(microseconds))
+            {
+                // The audio clock counts from boot and from a fixed date, not
+                // from whenever it took over: the real time until then varied
+                // from run to run, and with it every timestamp after.
+                (void)virtualBase;
+                (void)virtualWallBase;
+                now = boot + std::chrono::microseconds(microseconds);
+                wallNow = std::chrono::system_clock::time_point{} + std::chrono::seconds(1190700000) +  // 2007-09-25
+                          std::chrono::microseconds(microseconds);
+            }
+            auto sinceBoot = now - boot;
+            auto sinceEpoch = wallNow.time_since_epoch();
             GuestRef<uint64_t>(g_timeStampBundle + 0x00) =
                 uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(sinceBoot).count() / 100);
             GuestRef<uint64_t>(g_timeStampBundle + 0x08) =
@@ -52,16 +76,20 @@ namespace h3::kernel
         // Creates KeTimeStampBundle (interrupt time, system time, tick count) and a
         // host thread that keeps it ticking every millisecond, as the console's clock
         // interrupt does.
+        std::chrono::steady_clock::time_point g_boot;
+        std::mutex g_bundleMutex;
+
         void StartTimeStampBundle()
         {
             g_timeStampBundle = SystemAlloc(0x18);
-            auto boot = std::chrono::steady_clock::now();
+            auto boot = g_boot = std::chrono::steady_clock::now();
             UpdateTimeStampBundle(boot);
             std::thread([boot]
             {
                 for (;;)
                 {
                     std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                    std::lock_guard lock(g_bundleMutex);
                     UpdateTimeStampBundle(boot);
                 }
             }).detach();
@@ -138,5 +166,16 @@ namespace h3::kernel
         if (it == variables.end())
             it = variables.emplace(ordinal, CreateVariable(ordinal)).first;
         return it->second;
+    }
+
+    // Brings KeTimeStampBundle up to date now (H3_AUDIO_LOCKSTEP: right
+    // after the frames of a main loop iteration ran, so the game reads the
+    // new audio time at once instead of up to a millisecond later).
+    void RefreshTimeStampBundle()
+    {
+        if (!g_timeStampBundle)
+            return;
+        std::lock_guard lock(g_bundleMutex);
+        UpdateTimeStampBundle(g_boot);
     }
 }

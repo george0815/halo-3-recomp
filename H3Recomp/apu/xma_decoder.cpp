@@ -1,7 +1,10 @@
 // XMA decoder (xma_decoder.h): the context data layout, frame/packet
 // parsing, and decoding through FFmpeg's xmaframes decoder.
 
+#include "hooks/tick_rate.h"
+#include "kernel/thread.h"
 #include "apu/xma_decoder.h"
+#include "apu/audio_system.h"
 
 #include "memory.h"
 #include "config/env.h"
@@ -20,6 +23,7 @@ extern "C"
 #include <condition_variable>
 #include <cstdio>
 #include <cstring>
+#include <string>
 #include <mutex>
 #include <thread>
 #include <tuple>
@@ -252,6 +256,28 @@ namespace h3::apu
             bool allocated = false;
             bool enabled = false;
 
+            void LogKick(const ContextData& before, const ContextData& after)
+            {
+                // H3_LOG_XMA_KICKS=1 (debugging, determinism): every decode
+                // with the game tick and thread, and the buffer state before
+                // and after ([xmakick]), to compare two replays kick by kick.
+                static const bool logKicks = EnvFlag("H3_LOG_XMA_KICKS");
+                if (!logKicks)
+                    return;
+                {
+                    auto state = [](const ContextData& d) {
+                        char text[96];
+                        snprintf(text, sizeof text, "v%u%u cur%u rd%u wr%u ord%u ovalid%u", unsigned(d.input_buffer_0_valid),
+                                 unsigned(d.input_buffer_1_valid), unsigned(d.current_buffer), unsigned(d.input_buffer_read_offset),
+                                 unsigned(d.output_buffer_write_offset), unsigned(d.output_buffer_read_offset), unsigned(d.output_buffer_valid));
+                        return std::string(text);
+                    };
+                    kernel::GuestThread* thread = kernel::CurrentThread();
+                    fprintf(stderr, "[xmakick] tick %u ctx %u thread %08X %s -> %s\n", hooks::CurrentGameTick(), id,
+                            thread ? thread->kthread : 0u, state(before).c_str(), state(after).c_str());
+                }
+            }
+
             // Decodes as much as the context's buffers allow, if it's been
             // kicked. Returns whether it did anything.
             bool Work()
@@ -267,9 +293,13 @@ namespace h3::apu
                 if (SubframeModel())
                 {
                     WorkSubframes(data, before, pointer);
+                    ContextData after;
+                    after.Load(pointer);
+                    LogKick(before, after);
                     return true;
                 }
                 Decode(data);
+                LogKick(before, data);
                 if (LogXma())
                 {
                     // Anything the game wrote while we decoded would be
@@ -1290,8 +1320,11 @@ namespace h3::apu
         std::atomic<bool> g_pending{ false };
 
         // H3_AUDIO_LOCKSTEP (testing; see apu/audio_system.cpp): no decoder
-        // thread; a kick decodes at once on the thread that kicks, so what the
-        // game finds decoded doesn't depend on the host's thread timing.
+        // thread; a kick decodes at once on the thread that kicks. Open
+        // issue: the game's two audio pipeline threads share contexts, and
+        // the one decoding can race the other reading the same context's
+        // output (its read offset): Tsavo, context 24 at tick 3685, output
+        // read offset 4 in one run and 5 in the other.
         bool SynchronousDecode()
         {
             static const bool on = EnvFlag("H3_AUDIO_LOCKSTEP");
@@ -1376,6 +1409,10 @@ namespace h3::apu
         g_contexts[id].Enable();
         if (SynchronousDecode())
         {
+            // Decoded at the kick. (Deferring every decode to the audio
+            // frame's end made replays diverge from the level's first tick
+            // instead of tick ~3685.)
+            BeforeXmaDecode();
             g_contexts[id].Work();
             return;
         }

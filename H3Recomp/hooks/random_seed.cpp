@@ -34,12 +34,18 @@
 // With the switch, each make_clock_seed call returns the n-th value of a
 // fixed sequence instead, the local seed starts from a fixed value and goes
 // back to it when a level's game time starts (ResetLocalRandomSeed), and
-// the second thread's three uses get a seed of their own
-// (LocalRandomSeedBase, mid-asm hooks in H3RecompLib/config/halo3.toml).
+// off the main thread every use gets a seed of that thread's own
+// (LocalRandomSeedBase: mid-asm hooks in H3RecompLib/config/halo3.toml on
+// all 45 places the code addresses the local seed; the first three were
+// found by hand, the rest by scanning the listings in 2026-12 after a write
+// watch on the seed caught the second thread in four more functions,
+// sub_8222F218, sub_822308C8, sub_82149720 and sub_8244AE08, which made
+// Tsavo's seed a draw ahead in one run at tick 37 and diverge from tick 130).
 // With H3_LOCKSTEP (hooks/tick_rate.cpp) for one tick per frame, two
 // replays of a film then match word for word.
 
 #include "hooks/random_seed.h"
+#include "hooks/tick_rate.h"
 #include "config/env.h"
 #include "kernel/thread.h"
 #include "memory.h"
@@ -47,7 +53,10 @@
 #include <ppc_recomp_shared.h>
 
 #include <atomic>
+#include <mutex>
+#include <vector>
 #include <cstdint>
+#include <cstdio>
 
 namespace
 {
@@ -57,6 +66,10 @@ namespace
 
     // The thread that reset the seeds at startup (the main thread).
     std::atomic<uint32_t> g_mainThread{ 0 };
+
+    // The per-thread seeds (LocalRandomSeedBase), reset with the shared one.
+    std::mutex g_threadSeedsMutex;
+    std::vector<uint32_t> g_threadSeeds;  // guest addresses
 
     // splitmix64's finalizer: spreads consecutive inputs over all bits.
     uint64_t Mix(uint64_t value)
@@ -80,6 +93,12 @@ namespace
         static const uint64_t seed = h3::EnvNumber("H3_RANDOM_SEED");
         return seed;
     }
+
+    // A thread's own seed's start (LocalRandomSeedBase; ResetLocalRandomSeed).
+    uint64_t ThreadSeedStart()
+    {
+        return Mix(Seed() + 1);
+    }
 }
 
 // uint32_t make_clock_seed()
@@ -92,7 +111,16 @@ PPC_FUNC(sub_821F6C58)
         return;
     }
     static std::atomic<uint64_t> calls{ 0 };
-    ctx.r3.u64 = uint32_t(Mix(Seed() ^ (calls++ << 32)));
+    uint64_t index = calls++;
+    ctx.r3.u64 = uint32_t(Mix(Seed() ^ (index << 32)));
+    // H3_LOG_CLOCK_SEEDS=1 (debugging): each call, its caller, thread and the
+    // game tick (which call gets which value depends on the order threads
+    // call in).
+    static const bool log = h3::EnvFlag("H3_LOG_CLOCK_SEEDS");
+    if (log)
+        fprintf(stderr, "[seed] #%llu tick %u lr %08X thread %08X main %d -> %08X\n", (unsigned long long)index,
+                h3::hooks::CurrentGameTick(), uint32_t(ctx.lr), h3::kernel::CurrentThread()->kthread,
+                h3::kernel::CurrentThread()->kthread == g_mainThread ? 1 : 0, ctx.r3.u32);
 }
 
 // void random_seeds_reset()
@@ -110,9 +138,19 @@ PPC_FUNC(sub_821F6BA0)
 // Puts the local random seed back to H3_RANDOM_SEED (films replay alike).
 void h3::hooks::ResetLocalRandomSeed()
 {
-    if (Fixed())
-        h3::GuestRef<uint32_t>(kLocalRandomSeed) = uint32_t(Mix(~Seed()));
+    if (!Fixed())
+        return;
+    h3::GuestRef<uint32_t>(kLocalRandomSeed) = uint32_t(Mix(~Seed()));
+    // The other threads' own seeds too: they stepped with every draw those
+    // threads made in the menus and loading screens, as many as the host's
+    // timing gave them (Crow's Nest: an effect the level load creates off
+    // the main thread, sub_82234688, took its +0x84 from one; 0x7FDD,
+    // 0xFC98, 0x8799 or 0x9C2D at level tick 100 in different replays).
+    std::lock_guard lock(g_threadSeedsMutex);
+    for (uint32_t address : g_threadSeeds)
+        h3::GuestRef<uint32_t>(address) = uint32_t(ThreadSeedStart());
 }
+
 
 // Mid-asm hook after "lis rX,0x827E" in the second thread's uses of the
 // local seed: off the main thread, points rX at a seed of that thread's own
@@ -123,8 +161,55 @@ void LocalRandomSeedBase(PPCRegister& reg)
         return;
     thread_local uint32_t seed = [] {
         uint32_t address = h3::SystemAlloc(4);
-        h3::GuestRef<uint32_t>(address) = uint32_t(Mix(Seed() + 1));
+        h3::GuestRef<uint32_t>(address) = uint32_t(ThreadSeedStart());
+        std::lock_guard lock(g_threadSeedsMutex);
+        g_threadSeeds.push_back(address);
+        return address;
+    }();
+    // H3_LOG_THREAD_SEEDS=1 (debugging): each use off the main thread, with
+    // the thread, game tick and the seed before it ([threadseed]).
+    static const bool log = h3::EnvFlag("H3_LOG_THREAD_SEEDS");
+    if (log)
+        fprintf(stderr, "[threadseed] thread %08X tick %u seed %08X\n", h3::kernel::CurrentThread()->kthread,
+                h3::hooks::CurrentGameTick(), uint32_t(h3::GuestRef<uint32_t>(seed)));
+    reg.u64 = seed - kLocalRandomSeedLow;
+}
+
+// Mid-asm hook after "lis rX,0x827E" in the networking code's uses of the
+// local seed (sub_8208F7E8 and the 0x8239D000-0x82445000 range: sessions,
+// online): they draw on the main thread, but when depends on real-time
+// network timers (Tsavo's traced seed writes: sub_823A3070 and
+// sub_8208F7E8 drew at tick 2104 in one run and 2107 in the other), and
+// every later cosmetic draw shifted with them. With H3_RANDOM_SEED they
+// always use a seed of their own, so the shared one only steps for
+// gameplay-side cosmetics.
+void NetworkRandomSeedBase(PPCRegister& reg)
+{
+    if (!Fixed())
+        return;
+    static const uint32_t seed = [] {
+        uint32_t address = h3::SystemAlloc(4);
+        h3::GuestRef<uint32_t>(address) = uint32_t(Mix(Seed() + 2));
         return address;
     }();
     reg.u64 = seed - kLocalRandomSeedLow;
+}
+
+// The game's time(nullptr) (sub_82095DB8: seconds since 1970, also stored
+// at r3 when set). Film determinism: a fixed date (the one the lockstep
+// clock counts from, kernel/variables.cpp). The multiplayer lobby stamps the
+// game type's date with it, inside the game state: Oddball's two replays
+// differed in that one word (A586CE5C) all game.
+PPC_FUNC_IMPL(__imp__sub_82095DB8);
+PPC_FUNC(sub_82095DB8)
+{
+    constexpr uint64_t kFilmDate = 1190700000;  // 2007-09-25
+    if (!h3::hooks::FilmDeterminism())
+    {
+        __imp__sub_82095DB8(ctx, base);
+        return;
+    }
+    if (ctx.r3.u32 != 0)
+        h3::GuestRef<uint64_t>(ctx.r3.u32) = kFilmDate;
+    ctx.r3.u64 = kFilmDate;
 }

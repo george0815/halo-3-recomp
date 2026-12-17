@@ -173,3 +173,69 @@ H3_REPLACE_STORES(82113D78, ai_point_near_or_facing, {
     dot = Single(double(LoadFloat(u)) * double(LoadFloat(v)) + dot);
     return dot > double(LoadFloat(kRealFacing)) ? 1u : 0u;  // blelr: NaN false
 })
+
+// actor_slot_iterator_next(r3 iterator) -> the next matching 16-byte slot
+// or 0. Iterator: +0 actor handle, s16 +4 index (-1 before the first),
+// s16 +6 key, byte +8 phase. Phase 0 walks the actor's (TLS 92, 2700
+// bytes) four slots at +648, phase 1 the ten at +104 of its +108 record
+// (TLS 160, 264 bytes; NONE -> 0). Each step stores index + 1 (0 from
+// -1) to +4 (re-read); a slot matches when its s16 +0 isn't -1, its +8
+// isn't NONE and its s16 +0 is the key. Phase 0 running out (or entered
+// at index 4 or more) -> +4 = -1, +8 = 1 and phase 1 (the listing's
+// branch back to the top). Phase 1 at index 10 or more -> 0 (name
+// unconfirmed).
+H3_REPLACE_STORES(820C82C0, actor_slot_iterator_next, {
+    constexpr uint32_t kTlsActorsSlot = 92;
+    constexpr uint32_t kTlsRecordsSlot = 160;
+    uint32_t iterator = ctx.r3.u32;
+    StoreOverlay memory(stores);
+    auto index = [&] { return int32_t(int16_t(memory.Load16(iterator + 4))); };
+    auto actorData = [&] {
+        uint32_t actors = objects::Load32(objects::Load32(ctx.r13.u32) + kTlsActorsSlot);
+        return memory.Load32(actors + 68) + (memory.Load32(iterator + 0) & 0xFFFF) * kActorBytes;
+    };
+    auto start = [&] {
+        int32_t i = index();
+        memory.Store16(iterator + 4, uint16_t(i == -1 ? 0 : i + 1));
+    };
+    auto matches = [&](uint32_t slot) {
+        int32_t key = int16_t(memory.Load16(slot + 0));
+        if (key == -1 || memory.Load32(slot + 8) == kNone)
+            return false;
+        return key == int32_t(int16_t(memory.Load16(iterator + 6)));
+    };
+    if (memory.Load8(iterator + 8) == 0)
+    {
+        if (index() < 4)
+        {
+            start();
+            while (index() < 4)
+            {
+                int32_t i = index();
+                uint32_t slot = actorData() + (uint32_t(i) << 4) + 648;
+                if (matches(slot))
+                    return slot;
+                memory.Store16(iterator + 4, uint16_t(i + 1));
+            }
+        }
+        memory.Store16(iterator + 4, 0xFFFF);
+        memory.Store8(iterator + 8, 1);
+    }
+    if (index() >= 10)
+        return 0u;
+    uint32_t record = memory.Load32(actorData() + 108);
+    if (record == kNone)
+        return 0u;
+    uint32_t records = objects::Load32(objects::Load32(ctx.r13.u32) + kTlsRecordsSlot);
+    uint32_t base = memory.Load32(records + 68) + (record & 0xFFFF) * 264;
+    start();
+    while (index() < 10)
+    {
+        int32_t i = index();
+        uint32_t slot = base + (uint32_t(i) << 4) + 104;
+        if (matches(slot))
+            return slot;
+        memory.Store16(iterator + 4, uint16_t(i + 1));
+    }
+    return 0u;
+})

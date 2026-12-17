@@ -12,8 +12,8 @@ aren't in the repository.
 
 ## Progress
 
-As of 2026-12-01: **692 of the game's 22,400 functions rewritten** (3.09%),
-**650 of them verified** by replaying recorded calls through both versions
+As of 2026-12-09: **1,163 of the game's 22,400 functions rewritten** (5.19%),
+**1,121 of them verified** by replaying recorded calls through both versions
 (the rest have no recorded calls yet). Charts, history and the numbers per
 subsystem: [Port progress](progress.html). To update the site:
 `tools/re/publish_progress.sh` (replays the recordings, regenerates
@@ -57,7 +57,10 @@ between porting batches: work in progress counts as rewritten.
 5. **Simulation (6.4)** started 2026-12-01, subsystem by subsystem, with
    the remaining tag readers ported as part of each. Objects first:
    batch 19 ported 36 (state writers in `objects/object_state_writers.cpp`,
-   iterators in `objects/object_iterators.cpp`). Rule for game-state
+   iterators in `objects/object_iterators.cpp`); batches 20-42 (2026-12-02
+   to 12-09) added 471 more across objects, AI, animation, sound state,
+   resources, effects and UI records, all verified by call replay, with Halo and Cortana matching
+   their film references with every replacement on. Rule for game-state
    writers: a native body has no effect beyond its recorded stores (no
    recompiled callee with side effects), since `H3_CHECK_NATIVE` runs the
    original as well.

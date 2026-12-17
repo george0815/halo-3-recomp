@@ -1,0 +1,178 @@
+// Whether an actor keeps after its target (docs/ROADMAP.md 6.4 simulation,
+// AI; addresses 8252-8253), decompiled as H3_REPLACE_STORES (replace.h).
+// The callees store only to their stack or an output given in a
+// GuestFrame; they are called (guest_call.h). Frames are recorded (cseries/
+// call_frame.h). Float natives turn flush mode off and decline on NaN
+// inputs. Names are guesses ("name unconfirmed").
+
+#include "cseries/call_frame.h"
+#include "cseries/data_array.h"
+#include "cseries/ppc_float.h"
+#include "cseries/store_overlay.h"
+#include "game/game_state_layout.h"
+#include "guest_call.h"
+#include "objects/object_reads.h"
+#include "replace.h"
+
+#include <cmath>
+#include <cstdint>
+#include <optional>
+
+PPC_EXTERN_FUNC(sub_8209A080);  // object_get_origin
+PPC_EXTERN_FUNC(sub_8209B308);  // vector3d_normalize
+PPC_EXTERN_FUNC(sub_8209CB80);  // object_get_velocities
+PPC_EXTERN_FUNC(sub_820AE5E0);
+PPC_EXTERN_FUNC(sub_820AF9F0);
+PPC_EXTERN_FUNC(sub_820AFAF0);
+PPC_EXTERN_FUNC(sub_820B6668);  // actor_get_vehicle_properties
+PPC_EXTERN_FUNC(sub_820B7EB8);  // how near an actor has to come
+PPC_EXTERN_FUNC(sub_820CB3C0);  // its kind's pursuit properties
+
+namespace
+{
+    namespace objects = h3::native::objects;
+    namespace cseries = h3::native::cseries;
+    namespace ppc = h3::native::cseries::ppc;
+    namespace tls = h3::native::game::tls;
+    using h3::native::Call;
+    using h3::native::GuestFrame;
+    using cseries::PushFrame;
+    using cseries::Store64;
+    using cseries::StoreOverlay;
+    using objects::Single;
+    using objects::SingleBits;
+
+    constexpr uint32_t kNone = 0xFFFFFFFF;
+    // lis -32254 (0x82020000) + 9500 0.0, + 8700 1.0, + 17108 3.0.
+    constexpr uint32_t kRealZero = 0x8202251C;
+    constexpr uint32_t kRealOne = 0x820221FC;
+    constexpr uint32_t kRealThree = 0x820242D4;
+
+    uint32_t Element(const StoreOverlay& memory, const PPCContext& ctx, uint32_t slot, uint32_t index, uint32_t bytes)
+    {
+        return memory.Load32(objects::TlsSlot(ctx, slot) + 68) + (index & 0xFFFF) * bytes;
+    }
+    uint32_t ObjectHeader(const StoreOverlay& memory, const PPCContext& ctx, uint32_t object)
+    {
+        return memory.Load32(objects::TlsSlot(ctx, tls::kObjects) + 68) + ((object << 4) & 0x000FFFF0);
+    }
+}
+
+// actor_pursuit_update(r3 actor, r4 state) -> -1 to stop, -2 to go on: by
+// the ticks since the order (TLS 180, +144): over u16 +58 stop, up to +56 go
+// on; between, stop when the target is too far away (the properties' +20)
+// or enough others (+36) of its group pursue more urgently (+48).
+// Stopping flags the target (u16 |= 8). Saves r25-r31, a 160-byte frame
+// (name unconfirmed).
+H3_REPLACE_STORES(82539E68, actor_pursuit_update, {
+    ppc::FlushModeOff flushModeOff(ctx);
+    StoreOverlay memory(stores);
+    auto real = [&](uint32_t address) { return double(memory.LoadFloat(address)); };
+    auto half = [&](uint32_t address) { return int32_t(int16_t(memory.Load16(address))); };
+    constexpr uint32_t kStop = kNone, kGoOn = uint32_t(-2);
+    uint32_t index = ctx.r3.u32, state = ctx.r4.u32, actor = Element(memory, ctx, tls::kActors, index, 2700);
+    uint32_t order = Element(memory, ctx, 180, memory.Load32(state + 36), 204);
+    PushFrame(memory, ctx, 25, 160);
+    int32_t passed = int32_t(memory.Load32(objects::TlsSlot(ctx, tls::kGameTimeGlobals) + 12) - memory.Load32(order + 144));
+    double ticks = Single(double(passed));
+    uint32_t properties = Call(ctx, base, sub_820CB3C0, index), target = memory.Load32(actor + 1196);
+    auto decide = [&]() -> std::optional<uint32_t> {
+        if (properties == 0 || target == kNone || ticks > double(half(state + 58)))
+            return kStop;
+        if (!(ticks > double(half(state + 56))))
+            return kGoOn;
+        uint32_t reference = Element(memory, ctx, tls::kPropReferences, target, 60);
+        GuestFrame buffer(ctx, base, 16);
+        Call(ctx, base, sub_8209A080, memory.Load32(reference + 16), buffer.Address(0));
+        uint32_t point = Call(ctx, base, sub_820AF9F0, reference);
+        double apart[3];
+        for (uint32_t i = 0; i < 3; i++)
+            apart[i] = Single(double(objects::LoadFloat(buffer.Address(i * 4))) - real(point + 4 + i * 4));
+        double square = Single(apart[2] * apart[2] + Single(apart[0] * apart[0]));
+        double distance = Single(std::sqrt(Single(apart[1] * apart[1] + square)));
+        if (std::isnan(distance))
+            return std::nullopt;
+        if (distance > real(properties + 20))
+            return kStop;
+        int32_t most = half(properties + 36), others = 0;
+        uint32_t group = memory.Load32(actor + 108), steps = 0;
+        if (most <= 0 || group == kNone)
+            return kGoOn;
+        for (uint32_t other = memory.Load32(Element(memory, ctx, 160, group, 264) + 32), next; other != kNone; other = next)
+        {
+            uint32_t element = Element(memory, ctx, tls::kActors, other, 2700);
+            next = memory.Load32(element + 112);
+            if (++steps > 0x1000)
+                return std::nullopt;
+            if (element == actor)
+                continue;
+            int32_t slot = int16_t(uint16_t(Call(ctx, base, sub_820AE5E0, other, 46u)));
+            if (slot == -1)
+                continue;
+            if (slot < 0 || slot >= 8)
+                return std::nullopt;  // the original reads through null
+            uint32_t behavior = element + uint32_t(half(element + uint32_t(slot + 314) * 2)) + 116;
+            if (int32_t(memory.Load32(behavior + 48)) > int32_t(memory.Load32(state + 48)))
+                others++;
+        }
+        return others < most ? kGoOn : kStop;
+    };
+    std::optional<uint32_t> result = decide();
+    if (result && *result == kStop && target != kNone)
+        if (uint32_t flags = Call(ctx, base, sub_820AFAF0, target))
+            memory.Store16(flags, uint16_t(memory.Load16(flags) | 8));
+    return result;
+})
+
+// actor_vehicle_lead_get(r3 actor, r4 optional out lead, r5 target) -> bool
+// still far: how much the actor's vehicle (+904) gains on the target (the
+// difference of their speeds along the way there, x the properties' +152 or
+// 1.0), and whether the distance left (+52, less both radii and that) is
+// above 3 x sub_820B7EB8. Saves r21-r31, f30 / f31, a 224-byte frame (name
+// unconfirmed).
+H3_REPLACE_STORES(8252FAF8, actor_vehicle_lead_get, {
+    ppc::FlushModeOff flushModeOff(ctx);
+    StoreOverlay memory(stores);
+    auto real = [&](uint32_t address) { return double(memory.LoadFloat(address)); };
+    auto at = [](uint32_t address) { return double(objects::LoadFloat(address)); };
+    uint32_t index = ctx.r3.u32, out = ctx.r4.u32, target = ctx.r5.u32, sp = ctx.r1.u32;
+    Store64(memory, sp - 112, ctx.f30.u64);
+    Store64(memory, sp - 104, ctx.f31.u64);
+    PushFrame(memory, ctx, 21, 224);
+    uint32_t actor = Element(memory, ctx, tls::kActors, index, 2700), vehicle = memory.Load32(actor + 904);
+    uint32_t data = memory.Load32(ObjectHeader(memory, ctx, vehicle) + 12);
+    uint32_t properties = Call(ctx, base, sub_820B6668, index, memory.Load32(data));
+    if (properties == 0)
+        return std::nullopt;  // the original reads through null
+    uint32_t reference = Element(memory, ctx, tls::kPropReferences, target, 60), known = memory.Load32(reference + 20);
+    uint32_t prop = Element(memory, ctx, 144, memory.Load32(reference + 12), 196);
+    uint32_t record = known != kNone ? memory.Load32(objects::TlsSlot(ctx, 360) + 68) + ((known << 8) & 0x00FFFF00) + 4 : prop + 84;
+    double radii = real(data + 44);
+    uint32_t other = memory.Load32(record + 68), owner = memory.Load32(prop + 36);
+    if (other == kNone && owner != kNone)
+    {
+        uint32_t unit = memory.Load32(Element(memory, ctx, tls::kActors, owner, 2700) + 20);
+        if (unit != kNone && memory.Load8(ObjectHeader(memory, ctx, unit) + 3) == 12)
+            other = unit;
+    }
+    if (other != kNone)
+        radii = Single(real(memory.Load32(ObjectHeader(memory, ctx, other) + 12) + 44) + radii);
+    GuestFrame buffer(ctx, base, 32);
+    uint32_t way = buffer.Address(0), velocity = buffer.Address(16);
+    Call(ctx, base, sub_8209CB80, vehicle, velocity, 0u);
+    for (uint32_t i = 0; i < 12; i += 4)
+        h3::GuestRef<uint32_t>(way + i) = SingleBits(Single(real(record + 4 + i) - real(actor + 856 + i)));
+    Call(ctx, base, sub_8209B308, way);
+    const double d[3] = { at(way), at(way + 4), at(way + 8) };
+    double own = Single(at(velocity) * d[0] + Single(at(velocity + 8) * d[2] + Single(at(velocity + 4) * d[1])));
+    double theirs = Single(real(record + 28) * d[0] + Single(real(record + 36) * d[2] + Single(real(record + 32) * d[1])));
+    double scale = real(properties + 152) > real(kRealZero) ? real(properties + 152) : real(kRealOne);
+    double lead = Single(Single(own - theirs) * scale), left = Single(Single(real(reference + 52) - radii) - lead);
+    Call(ctx, base, sub_820B7EB8, index);
+    double near = Single(ctx.f1.f64 * real(kRealThree));
+    if (std::isnan(lead) || std::isnan(left) || std::isnan(near))
+        return std::nullopt;
+    if (out != 0)
+        memory.Store32(out, SingleBits(lead));
+    return left > near ? 1 : 0;
+})

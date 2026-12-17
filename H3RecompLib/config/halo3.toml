@@ -260,3 +260,262 @@ name = "LocalRandomSeedBase"
 address = 0x822302A0  # sub_82230150
 registers = ["r11"]
 after_instruction = true
+
+# Every other access of the local seed (lis rX,0x827E; 13896(rX) or addi rX,rX,13896),
+# found by scanning the recompiled listings (2026-12-14): the same redirect, so no
+# thread but the main one steps the shared seed. Tsavo's watch found a second thread
+# in sub_8222F218, sub_822308C8, sub_82149720, sub_8244AE08; the rest are covered too.
+# NetworkRandomSeedBase: the networking code's uses (sub_8208F7E8 and the
+# 0x8239D000-0x82445000 range) draw on the main thread at times set by real-time
+# network timers; they always get a seed of their own (hooks/random_seed.cpp).
+[[midasm_hook]]
+name = "NetworkRandomSeedBase"
+address = 0x8208FA60  # sub_8208F7E8
+registers = ["r11"]
+after_instruction = true
+
+[[midasm_hook]]
+name = "NetworkRandomSeedBase"
+address = 0x8208FB28  # sub_8208F7E8
+registers = ["r11"]
+after_instruction = true
+
+[[midasm_hook]]
+name = "NetworkRandomSeedBase"
+address = 0x8208FBE0  # sub_8208F7E8
+registers = ["r11"]
+after_instruction = true
+
+[[midasm_hook]]
+name = "LocalRandomSeedBase"
+address = 0x821A3048  # sub_821A2FE0
+registers = ["r30"]
+after_instruction = true
+
+[[midasm_hook]]
+name = "LocalRandomSeedBase"
+address = 0x821A3D6C  # sub_821A3CD0
+registers = ["r11"]
+after_instruction = true
+
+[[midasm_hook]]
+name = "LocalRandomSeedBase"
+address = 0x821F6BE4  # sub_821F6BA0
+registers = ["r10"]
+after_instruction = true
+
+[[midasm_hook]]
+name = "LocalRandomSeedBase"
+address = 0x821F8480  # sub_821F8378
+registers = ["r10"]
+after_instruction = true
+
+[[midasm_hook]]
+name = "LocalRandomSeedBase"
+address = 0x821F98B0  # sub_821F9748
+registers = ["r11"]
+after_instruction = true
+
+[[midasm_hook]]
+name = "LocalRandomSeedBase"
+address = 0x821F9AD4  # sub_821F9AA0
+registers = ["r11"]
+after_instruction = true
+
+[[midasm_hook]]
+name = "LocalRandomSeedBase"
+address = 0x8222B118  # sub_8222B078
+registers = ["r31"]
+after_instruction = true
+
+[[midasm_hook]]
+name = "LocalRandomSeedBase"
+address = 0x8222F4A0  # sub_8222F218
+registers = ["r11"]
+after_instruction = true
+
+[[midasm_hook]]
+name = "LocalRandomSeedBase"
+address = 0x822309A0  # sub_822308C8
+registers = ["r11"]
+after_instruction = true
+
+[[midasm_hook]]
+name = "LocalRandomSeedBase"
+address = 0x822309E0  # sub_822308C8
+registers = ["r11"]
+after_instruction = true
+
+[[midasm_hook]]
+name = "LocalRandomSeedBase"
+address = 0x82234710  # sub_82234688
+registers = ["r11"]
+after_instruction = true
+
+[[midasm_hook]]
+name = "LocalRandomSeedBase"
+address = 0x8223F07C  # sub_8223EE80
+registers = ["r11"]
+after_instruction = true
+
+[[midasm_hook]]
+name = "LocalRandomSeedBase"
+address = 0x82262FE4  # sub_82262FC8
+registers = ["r11"]
+after_instruction = true
+
+[[midasm_hook]]
+name = "LocalRandomSeedBase"
+address = 0x82297748  # sub_822976A8
+registers = ["r11"]
+after_instruction = true
+
+[[midasm_hook]]
+name = "LocalRandomSeedBase"
+address = 0x822A09EC  # sub_822A0928
+registers = ["r11"]
+after_instruction = true
+
+[[midasm_hook]]
+name = "LocalRandomSeedBase"
+address = 0x8236AD48  # sub_8236AC90
+registers = ["r31"]
+after_instruction = true
+
+[[midasm_hook]]
+name = "LocalRandomSeedBase"
+address = 0x8236C7B0  # sub_8236C708
+registers = ["r31"]
+after_instruction = true
+
+[[midasm_hook]]
+name = "NetworkRandomSeedBase"
+address = 0x8239D754  # sub_8239D6E0
+registers = ["r11"]
+after_instruction = true
+
+[[midasm_hook]]
+name = "NetworkRandomSeedBase"
+address = 0x823A30F4  # sub_823A3070
+registers = ["r11"]
+after_instruction = true
+
+[[midasm_hook]]
+name = "NetworkRandomSeedBase"
+address = 0x823B72F0  # sub_823B71F8
+registers = ["r11"]
+after_instruction = true
+
+[[midasm_hook]]
+name = "NetworkRandomSeedBase"
+address = 0x823E4494  # sub_823E4440
+registers = ["r11"]
+after_instruction = true
+
+[[midasm_hook]]
+name = "LocalRandomSeedBase"
+address = 0x82102138  # sub_82101FD0
+registers = ["r11"]
+after_instruction = true
+
+[[midasm_hook]]
+name = "NetworkRandomSeedBase"
+address = 0x823EDAFC  # sub_823EDA68
+registers = ["r29"]
+after_instruction = true
+
+[[midasm_hook]]
+name = "NetworkRandomSeedBase"
+address = 0x824268D8  # sub_824260C8
+registers = ["r11"]
+after_instruction = true
+
+[[midasm_hook]]
+name = "NetworkRandomSeedBase"
+address = 0x82440F2C  # sub_82440E60
+registers = ["r10"]
+after_instruction = true
+
+[[midasm_hook]]
+name = "NetworkRandomSeedBase"
+address = 0x824414A0  # sub_82440E60
+registers = ["r11"]
+after_instruction = true
+
+[[midasm_hook]]
+name = "NetworkRandomSeedBase"
+address = 0x824414F0  # sub_82440E60
+registers = ["r10"]
+after_instruction = true
+
+[[midasm_hook]]
+name = "NetworkRandomSeedBase"
+address = 0x82441528  # sub_82440E60
+registers = ["r10"]
+after_instruction = true
+
+[[midasm_hook]]
+name = "NetworkRandomSeedBase"
+address = 0x824415FC  # sub_82440E60
+registers = ["r11"]
+after_instruction = true
+
+[[midasm_hook]]
+name = "LocalRandomSeedBase"
+address = 0x8244AEDC  # sub_8244AE08
+registers = ["r29"]
+after_instruction = true
+
+[[midasm_hook]]
+name = "LocalRandomSeedBase"
+address = 0x8247B860  # sub_8247B838
+registers = ["r11"]
+after_instruction = true
+
+[[midasm_hook]]
+name = "LocalRandomSeedBase"
+address = 0x8247B894  # sub_8247B838
+registers = ["r11"]
+after_instruction = true
+
+[[midasm_hook]]
+name = "LocalRandomSeedBase"
+address = 0x824A01A0  # sub_824A0190
+registers = ["r11"]
+after_instruction = true
+
+[[midasm_hook]]
+name = "LocalRandomSeedBase"
+address = 0x824DAC24  # sub_824DAB48
+registers = ["r10"]
+after_instruction = true
+
+[[midasm_hook]]
+name = "LocalRandomSeedBase"
+address = 0x821246E4  # sub_82123978
+registers = ["r10"]
+after_instruction = true
+
+[[midasm_hook]]
+name = "LocalRandomSeedBase"
+address = 0x8212C0A8  # sub_8212BF98
+registers = ["r31"]
+after_instruction = true
+
+[[midasm_hook]]
+name = "LocalRandomSeedBase"
+address = 0x8213A8B4  # sub_8213A0E0
+registers = ["r10"]
+after_instruction = true
+
+[[midasm_hook]]
+name = "LocalRandomSeedBase"
+address = 0x8257B1A8  # sub_8257AFA8
+registers = ["r11"]
+after_instruction = true
+
+[[midasm_hook]]
+name = "LocalRandomSeedBase"
+address = 0x821497B8  # sub_82149720
+registers = ["r11"]
+after_instruction = true

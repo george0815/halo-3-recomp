@@ -146,6 +146,28 @@ namespace h3
         return g_base != nullptr;
     }
 
+    // Call replay (debug/call_record.cpp): run in a forked child so its
+    // stores stay there. Plain guest memory is private already (copy on
+    // write after fork), but the physical views map the memfd shared, so a
+    // child's stores to them (object data, 0xA0000000+) reached the parent
+    // and every later replacement's replay on the same snapshot. Remaps the
+    // views copy-on-write (MAP_PRIVATE): the child's stores stay its own.
+    // Each view then gets its own copy of a page it writes, so a store through
+    // one view no longer shows through another within the child (rare in a
+    // single call; originals and replacements see the same).
+    bool IsolatePhysicalMemory()
+    {
+#ifdef _WIN32
+        return false;
+#else
+        auto remap = [](uint32_t guest, uint64_t offset, uint64_t size) {
+            return mmap(g_base + guest, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_FIXED, g_physicalFd, offset) != MAP_FAILED;
+        };
+        return remap(kPhysicalMemoryBase, 0, kPhysicalMemorySize) && remap(kPhysicalViewC, 0, kPhysicalMemorySize) &&
+               remap(kPhysicalViewE, kViewEOffset, kPhysicalMemorySize - kViewEOffset);
+#endif
+    }
+
     // Releases the host pages behind a range so they read back as zero (and
     // stop using host memory).
     static void ZeroPages(uint32_t address, uint32_t size)

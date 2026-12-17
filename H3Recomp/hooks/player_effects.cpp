@@ -19,7 +19,15 @@
 // values (scaled by the shake's current intensity), and the seed is put
 // back afterwards so the rest of the game's cosmetic randomness goes on as
 // if the call had drawn nothing.
+//
+// H3_LOCKSTEP with H3_AUDIO_LOCKSTEP (film determinism): the shake draws
+// from a seed made from the tick and player instead (and the local seed is
+// put back after), so it doesn't depend on how many cosmetic draws other
+// main-thread code made first; that count follows sounds and effects that
+// differ between replays, and the shaken camera is the sound listener
+// (covenant: the camera move sub_82202A50 differed with equal inputs).
 
+#include "config/env.h"
 #include "cseries/trig.h"
 #include "hooks/tick_rate.h"
 #include "memory.h"
@@ -27,6 +35,8 @@
 #include <ppc_recomp_shared.h>
 
 #include <cstdint>
+#include <cstdio>
+#include <string>
 #include <unordered_map>
 
 namespace
@@ -55,6 +65,55 @@ namespace
 PPC_FUNC_IMPL(__imp__sub_8212BF98);
 PPC_FUNC(sub_8212BF98)
 {
+    const bool filmDeterminism = h3::hooks::FilmDeterminism();
+    if (filmDeterminism && ctx.r3.u32 != kNone)
+    {
+        uint32_t gameTime = h3::GuestRef<uint32_t>(uint32_t(h3::GuestRef<uint32_t>(ctx.r13.u32)) + kTlsGameTime);
+        uint32_t tick = gameTime ? uint32_t(h3::GuestRef<uint32_t>(gameTime + kGameTimeTick)) : 0u;
+        auto& seed = h3::GuestRef<uint32_t>(kLocalRandomSeed);
+        uint32_t current = seed;
+        uint32_t mixed = tick * 0x9E3779B9u ^ (ctx.r3.u32 + 1) * 0x85EBCA6Bu;
+        mixed ^= mixed >> 15;
+        seed = mixed * 0x2C1B3C6Du;
+        static const bool log = h3::EnvFlag("H3_LOG_CAMERA");
+        uint32_t matrix = ctx.r4.u32, player = ctx.r3.u32, used = seed;
+        auto dump = [&] {
+            std::string out;
+            char buffer[16];
+            for (uint32_t i = 0; i < 52; i += 4)
+            {
+                snprintf(buffer, sizeof buffer, " %08X", uint32_t(h3::GuestRef<uint32_t>(matrix + i)));
+                out += buffer;
+            }
+            return out;
+        };
+        std::string before = log ? dump() : std::string();
+        if (log)
+        {
+            // TLS 248: the second shake source's state (+0 tag handle, +8 its time).
+            uint32_t tls248 = h3::GuestRef<uint32_t>(uint32_t(h3::GuestRef<uint32_t>(ctx.r13.u32)) + 248);
+            char buffer[64];
+            snprintf(buffer, sizeof buffer, " tls248 %08X %08X %08X %08X", uint32_t(h3::GuestRef<uint32_t>(tls248)),
+                     uint32_t(h3::GuestRef<uint32_t>(tls248 + 4)), uint32_t(h3::GuestRef<uint32_t>(tls248 + 8)),
+                     uint32_t(h3::GuestRef<uint32_t>(tls248 + 12)));
+            before += buffer;
+            // TLS 204 + player * 164 + 52: the player's impulse / effect block.
+            uint32_t block = h3::GuestRef<uint32_t>(uint32_t(h3::GuestRef<uint32_t>(ctx.r13.u32)) + 204) + player * 164 + 52;
+            snprintf(buffer, sizeof buffer, " block@%08X", block);
+            before += buffer;
+            for (uint32_t i = 0; i < 164; i += 4)
+            {
+                snprintf(buffer, sizeof buffer, " %08X", uint32_t(h3::GuestRef<uint32_t>(block + i)));
+                before += buffer;
+            }
+        }
+        __imp__sub_8212BF98(ctx, base);
+        if (log)
+            fprintf(stderr, "[camshake] tick %u player %u seed %08X->%08X%s ->%s\n", tick, player, used, uint32_t(seed), before.c_str(),
+                    dump().c_str());
+        seed = current;
+        return;
+    }
     if (!h3::hooks::ContentFixes() || ctx.r3.u32 == kNone)
     {
         __imp__sub_8212BF98(ctx, base);
@@ -82,6 +141,38 @@ PPC_FUNC(sub_8212BF98)
     uint32_t current = seed;
     seed = draw.seed;
     __imp__sub_8212BF98(ctx, base);
+    seed = current;
+}
+
+// H3_LOCKSTEP with H3_AUDIO_LOCKSTEP (film determinism): sub_8223EE80
+// (camera impulse start, see below) draws the impulse's direction from the
+// local random seed too; like the shake above it draws from a seed made
+// from the tick, the effect state (r4) and how many impulses started this
+// tick, and the local seed is put back after (covenant: the impulse
+// direction at TLS 204 + 52 + 12 differed between replays at tick 621).
+PPC_FUNC_IMPL(__imp__sub_8223EE80);
+PPC_FUNC(sub_8223EE80)
+{
+    const bool filmDeterminism = h3::hooks::FilmDeterminism();
+    if (!filmDeterminism)
+    {
+        __imp__sub_8223EE80(ctx, base);
+        return;
+    }
+    uint32_t gameTime = h3::GuestRef<uint32_t>(uint32_t(h3::GuestRef<uint32_t>(ctx.r13.u32)) + kTlsGameTime);
+    uint32_t tick = gameTime ? uint32_t(h3::GuestRef<uint32_t>(gameTime + kGameTimeTick)) : 0u;
+    static uint32_t lastTick = kNone, startsThisTick = 0;
+    if (tick != lastTick)
+    {
+        lastTick = tick;
+        startsThisTick = 0;
+    }
+    auto& seed = h3::GuestRef<uint32_t>(kLocalRandomSeed);
+    uint32_t current = seed;
+    uint32_t mixed = tick * 0x9E3779B9u ^ ctx.r4.u32 * 0x85EBCA6Bu ^ (++startsThisTick) * 0xC2B2AE35u;
+    mixed ^= mixed >> 16;
+    seed = mixed * 0x7FEB352Du;
+    __imp__sub_8223EE80(ctx, base);
     seed = current;
 }
 

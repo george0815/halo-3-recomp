@@ -17,6 +17,7 @@
 // unconfirmed").
 
 #include "cseries/store_overlay.h"
+#include "objects/animation_state_calls.h"
 #include "objects/object_reads.h"
 #include "replace.h"
 
@@ -350,12 +351,9 @@ H3_REPLACE_STORES(820DD230, animation_state_compare_15, {
     return ctx.r3.u32;
 })
 
-// animation_state_compare_16(r3 out flags, r4 state, r5 state) -> r3 as
-// it came: *r3 = which words differ: bit 0 +0, bit 1 +4, bit 2 +8, bit 3
-// +12 (name unconfirmed).
-H3_REPLACE_STORES(820DD038, animation_state_compare_16, {
-    uint32_t out = ctx.r3.u32, a = ctx.r4.u32, b = ctx.r5.u32;
-    StoreOverlay memory(stores);
+// 820DD038 as a function (objects/animation_state_calls.h).
+void h3::native::objects::animation_calls::StateCompare16(StoreOverlay& memory, uint32_t out, uint32_t a, uint32_t b)
+{
     uint32_t b0 = memory.Load32(b), a0 = memory.Load32(a), a4 = memory.Load32(a + 4), b4 = memory.Load32(b + 4);
     uint32_t flags = b0 != a0 ? 1u : 0u;
     memory.Store32(out, flags);
@@ -368,5 +366,13 @@ H3_REPLACE_STORES(820DD038, animation_state_compare_16, {
         flags = memory.Load32(out);
         memory.Store32(out, differs ? (flags | bit) : (flags & ~bit));
     }
+}
+
+// animation_state_compare_16(r3 out flags, r4 state, r5 state) -> r3 as
+// it came: *r3 = which words differ: bit 0 +0, bit 1 +4, bit 2 +8, bit 3
+// +12 (name unconfirmed).
+H3_REPLACE_STORES(820DD038, animation_state_compare_16, {
+    StoreOverlay memory(stores);
+    h3::native::objects::animation_calls::StateCompare16(memory, ctx.r3.u32, ctx.r4.u32, ctx.r5.u32);
     return ctx.r3.u32;
 })

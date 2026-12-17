@@ -19,6 +19,8 @@
 #include "memory.h"
 #include "config/env.h"
 #include "debug/state_hash.h"
+#include "kernel/objects.h"
+#include "kernel/thread.h"
 
 #if defined(__linux__) && defined(__x86_64__)
 #include <signal.h>
@@ -32,6 +34,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <mutex>
+#include <string>
 
 extern "C" char __executable_start;
 
@@ -60,7 +63,24 @@ namespace h3::debug
             uint32_t firstFrame, lastFrame;  // swaps of its first and last access
             uint32_t firstLevel, lastLevel;  // level times (debug/state_hash.h) of the same
             uint32_t lastValue;              // the watched range's first word after its last write
+            uint32_t threads[4];             // guest threads (KTHREAD) it ran on, first four
+            uint32_t threadCount;
         };
+        // The guest thread making the access (0: a host thread).
+        uint32_t CurrentKThread()
+        {
+            kernel::GuestThread* thread = kernel::CurrentThread();
+            return thread ? thread->kthread : 0;
+        }
+        void AddThread(Site& site)
+        {
+            uint32_t kthread = CurrentKThread();
+            for (uint32_t i = 0; i < site.threadCount; i++)
+                if (site.threads[i] == kthread)
+                    return;
+            if (site.threadCount < 4)
+                site.threads[site.threadCount++] = kthread;
+        }
         thread_local long t_site = -1;  // the site whose write is being single-stepped
         std::atomic<uint32_t> g_frame{ 0 };  // the current swap (UpdateWriteWatch)
         Site g_sites[kMaxSites];
@@ -105,10 +125,24 @@ namespace h3::debug
             return false;
         }
 
+        // H3_WATCH_TRACE=1: also every access in order (host address and
+        // level time), written to watch_trace.txt, for comparing two runs'
+        // sequences (which code wrote, tick by tick).
+        struct TraceEntry
+        {
+            uint64_t rip;
+            uint32_t level;
+        };
+        constexpr size_t kMaxTrace = 4 << 20;
+        TraceEntry* g_trace = nullptr;
+        size_t g_traceCount = 0;
+
         // Counts a write from a host instruction.
         void Record(uint64_t rip, uint32_t offset)
         {
             std::lock_guard lock(g_mutex);
+            if (g_trace && g_traceCount < kMaxTrace)
+                g_trace[g_traceCount++] = { rip, CurrentLevelTime() };
             for (size_t i = 0; i < g_siteCount; i++)
                 if (g_sites[i].rip == rip)
                 {
@@ -117,6 +151,7 @@ namespace h3::debug
                     g_sites[i].maxOffset = std::max(g_sites[i].maxOffset, offset);
                     g_sites[i].lastFrame = g_frame.load();
                     g_sites[i].lastLevel = CurrentLevelTime();
+                    AddThread(g_sites[i]);
                     t_site = long(i);
                     return;
                 }
@@ -124,7 +159,8 @@ namespace h3::debug
             {
                 uint32_t level = CurrentLevelTime();
                 t_site = long(g_siteCount);
-                g_sites[g_siteCount++] = { rip, 1, offset, offset, offset, g_frame.load(), g_frame.load(), level, level, 0 };
+                g_sites[g_siteCount] = { rip, 1, offset, offset, offset, g_frame.load(), g_frame.load(), level, level, 0, {}, 0 };
+                AddThread(g_sites[g_siteCount++]);
             }
         }
 
@@ -192,12 +228,28 @@ namespace h3::debug
             fprintf(file, "# base %lx\n", static_cast<unsigned long>(reinterpret_cast<uint64_t>(&__executable_start)));
             std::lock_guard lock(g_mutex);
             for (size_t i = 0; i < g_siteCount; i++)
-                fprintf(file, "%lx %lu first offset 0x%X range 0x%X-0x%X frames %u-%u level %u-%u last %08X\n",
+            {
+                fprintf(file, "%lx %lu first offset 0x%X range 0x%X-0x%X frames %u-%u level %u-%u last %08X threads",
                     static_cast<unsigned long>(g_sites[i].rip - reinterpret_cast<uint64_t>(&__executable_start)),
                     static_cast<unsigned long>(g_sites[i].count), g_sites[i].firstOffset, g_sites[i].minOffset, g_sites[i].maxOffset,
                     g_sites[i].firstFrame, g_sites[i].lastFrame, g_sites[i].firstLevel, g_sites[i].lastLevel, g_sites[i].lastValue);
+                for (uint32_t t = 0; t < g_sites[i].threadCount; t++)
+                {
+                    std::string name = g_sites[i].threads[t] ? kernel::ThreadName(g_sites[i].threads[t]) : "host";
+                    fprintf(file, " %08X(%s)", g_sites[i].threads[t], name.empty() ? "?" : name.c_str());
+                }
+                fprintf(file, "\n");
+            }
             fclose(file);
             fprintf(stderr, "[watch] %zu access sites -> %s\n", g_siteCount, name);
+            if (g_trace)
+                if (FILE* trace = fopen("watch_trace.txt", "w"))
+                {
+                    for (size_t i = 0; i < g_traceCount; i++)
+                        fprintf(trace, "%u %lx\n", g_trace[i].level,
+                            static_cast<unsigned long>(g_trace[i].rip - reinterpret_cast<uint64_t>(&__executable_start)));
+                    fclose(trace);
+                }
         }
     }
 
@@ -208,6 +260,15 @@ namespace h3::debug
         if (!g_armed.load())
             g_provided = GuestToPhysical(address);
     }
+
+    // H3_WATCH_AFTER_INIT=<n>: the watch's swaps count from the n-th
+    // game_time_initialize (1 the menu, 2 the first level's load), and a
+    // first swap of 0 arms it right there, before the load creates the
+    // level's objects (swap counts before a level vary from run to run).
+    std::atomic<uint32_t> g_afterInit{ 0 };
+    std::atomic<bool> g_initSeen{ false };
+    std::atomic<uint32_t> g_frameOffset{ 0 };
+    std::atomic<uint32_t> g_rawFrame{ 0 };  // the swap count itself
 
     // Called on every swap.
     void UpdateWriteWatch(uint32_t frame)
@@ -232,6 +293,9 @@ namespace h3::debug
             g_bytes = *end == ':' ? uint32_t(strtoul(end + 1, &end, 0)) : 0;
             if (!g_bytes)
                 return false;
+            if (EnvFlag("H3_WATCH_TRACE"))
+                g_trace = new TraceEntry[kMaxTrace];
+            g_afterInit = EnvNumber("H3_WATCH_AFTER_INIT");
             struct sigaction action{};
             action.sa_flags = SA_SIGINFO | SA_NODEFER;
             action.sa_sigaction = OnSegv;
@@ -242,6 +306,13 @@ namespace h3::debug
         }();
         if (!parsed)
             return;
+        g_rawFrame = frame;
+        if (g_afterInit.load())
+        {
+            if (!g_initSeen.load())
+                return;
+            frame -= g_frameOffset.load();
+        }
         g_frame = frame;
         if (!g_address && g_provided.load())
             g_address = g_provided.load();
@@ -261,11 +332,30 @@ namespace h3::debug
         else if (g_armed.load() && frame % 300 == 0)
             Write();  // so far: a run killed before <last swap> still leaves a report
     }
+
+    // game_time_initialize ran for the count-th time (hooks/tick_rate.cpp).
+    void OnGameTimeInitialize(uint32_t count)
+    {
+        if (g_afterInit.load())
+            fprintf(stderr, "[watch] game_time_initialize %u at swap %u\n", count, g_rawFrame.load());
+        if (!g_afterInit.load() || count != g_afterInit.load() || g_initSeen.load())
+            return;
+        g_frameOffset = g_rawFrame.load();
+        g_frame = 0;
+        g_initSeen = true;
+        if (g_first == 0 && g_address && !g_armed.load() && !g_done)
+        {
+            g_armed = true;
+            Protect(g_protection);
+            fprintf(stderr, "[watch] armed at game_time_initialize %u\n", count);
+        }
+    }
 }
 #else
 namespace h3::debug
 {
     // Platforms without the watch (it needs POSIX signals): no-ops.
+    void OnGameTimeInitialize(uint32_t) {}
     void UpdateWriteWatch(uint32_t) {}
     void ProvideWatchAddress(uint32_t) {}
 }

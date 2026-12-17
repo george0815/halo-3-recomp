@@ -8,6 +8,7 @@
 // nothing here calls recompiled code. Names are guesses ("name
 // unconfirmed") unless noted.
 
+#include "cseries/data_array.h"
 #include "cseries/store_overlay.h"
 #include "objects/object_reads.h"
 #include "replace.h"
@@ -764,4 +765,229 @@ H3_REPLACE_STORES(8231C050, object_compute_node_mask, {
     memory.Store32(out, memory.Load32(*masks) & low);
     memory.Store32(out + 4, memory.Load32(*masks + 4) & highWord);
     return r3;
+})
+
+namespace
+{
+    // object_cluster_reference_iterator_new (82116480, frameless) through
+    // memory, as its native: the iterator's +0 / +4 and the s16 r3.
+    std::optional<uint32_t> ClusterIteratorNew(StoreOverlay& memory, const PPCContext& ctx, uint32_t iterator, uint32_t object)
+    {
+        uint32_t root = kNone;
+        for (uint32_t steps = 0; object != kNone; steps++)
+        {
+            if (steps > kMaxChain)
+                return std::nullopt;
+            root = object;
+            object = memory.Load32(Data(ctx, object) + 16);
+        }
+        uint32_t rootData = Data(ctx, root);
+        uint32_t slot = memory.Load32(ctx.r13.u32) + (((memory.Load32(rootData + 4) >> 9) & 1) ? 12u : 24u);
+        memory.Store32(iterator, slot);
+        uint32_t first = memory.Load32(rootData + 80);
+        memory.Store32(iterator + 4, first);
+        if (first == kNone)
+            return kNone;
+        uint32_t array = memory.Load32(slot + 4);
+        uint32_t element = memory.Load32(array + 68) + (first & 0xFFFF) * memory.Load32(array + 36);
+        memory.Store32(iterator + 4, memory.Load32(element + 8));
+        return uint32_t(int32_t(int16_t(uint16_t(memory.Load32(element + 4)))));
+    }
+
+    // Whether the bit for a cluster reference (s16: high byte the s8 word
+    // row x 8, low byte's top three bits more words, its low five the bit)
+    // is set in the mask array.
+    bool ClusterBitSet(const StoreOverlay& memory, uint32_t mask, uint32_t frame)
+    {
+        int32_t row = int8_t(memory.Load8(frame + 80));
+        uint32_t low = memory.Load8(frame + 81);
+        uint32_t word = uint32_t((row << 3) + int32_t(low >> 5));
+        return (memory.Load32(word * 4 + mask) & (1u << (low & 31))) != 0;
+    }
+}
+
+// object_cluster_in_mask(r3 object, r4 mask words, r5 out byte) -> 1 with
+// *out = 1 when one of the object's root cluster references (iterator at
+// frame +88: ClusterIteratorNew (82116480) then datum_list_iterator_next
+// (8231AD80), both frameless, as their natives) has its bit in the mask;
+// else 0. Only for data +352 bit 2. Each s16 goes through sth at frame
+// +80 twice and lbz (0xFF high byte: the end). __savegprlr_29 and the
+// 128-byte frame recorded; more than 4096 references decline (name
+// unconfirmed).
+H3_REPLACE_STORES(823614C8, object_cluster_in_mask, {
+    uint32_t object = ctx.r3.u32, mask = ctx.r4.u32, sp = ctx.r1.u32, frame = sp - 128;
+    StoreOverlay memory(stores);
+    h3::native::cseries::StoreRegister(memory, sp - 32, ctx.r29.u64);
+    h3::native::cseries::StoreRegister(memory, sp - 24, ctx.r30.u64);
+    h3::native::cseries::StoreRegister(memory, sp - 16, ctx.r31.u64);
+    memory.Store32(sp - 8, uint32_t(ctx.lr));
+    memory.Store32(frame, sp);
+    uint32_t tls = memory.Load32(ctx.r13.u32);
+    uint32_t data = memory.Load32(memory.Load32(memory.Load32(tls + objects::kTlsObjects) + 68) + ((object << 4) & 0x000FFFF0) + 12);
+    if ((memory.Load32(data + 352) & 4) == 0)
+        return 0u;
+    std::optional<uint32_t> reference = ClusterIteratorNew(memory, ctx, frame + 88, object);
+    if (!reference)
+        return std::nullopt;
+    for (uint32_t steps = 0;; steps++)
+    {
+        if (steps > kMaxChain)
+            return std::nullopt;
+        memory.Store16(frame + 80, uint16_t(*reference));
+        uint8_t high = memory.Load8(frame + 80);
+        memory.Store16(frame + 80, uint16_t(*reference));
+        if (high == 255)
+            return 0u;
+        if (ClusterBitSet(memory, mask, frame))
+        {
+            memory.Store8(ctx.r5.u32, 1);
+            return 1u;
+        }
+        // datum_list_iterator_next(frame + 88).
+        uint32_t handle = memory.Load32(frame + 92);
+        if (handle == kNone)
+            reference = kNone;
+        else
+        {
+            uint32_t array = memory.Load32(memory.Load32(frame + 88) + 4);
+            uint32_t element = memory.Load32(array + 68) + (handle & 0xFFFF) * memory.Load32(array + 36);
+            memory.Store32(frame + 92, memory.Load32(element + 8));
+            reference = uint32_t(int32_t(int16_t(uint16_t(memory.Load32(element + 4)))));
+        }
+    }
+})
+
+// object_cluster_in_mask_any(r3 object, r4 mask words, r5 out byte) -> 1
+// with *out = 1, or 0: 823614C8 without the +352 test, the iteration
+// inlined (the iterator's next handle kept in a register, not stored
+// back; dcbt a cache hint only); sth at frame +80 twice for the first s16,
+// once per later one. LR, r31 and the 112-byte frame recorded (name
+// unconfirmed).
+H3_REPLACE_STORES(825779A8, object_cluster_in_mask_any, {
+    uint32_t mask = ctx.r4.u32, sp = ctx.r1.u32, frame = sp - 112;
+    StoreOverlay memory(stores);
+    memory.Store32(sp - 8, uint32_t(ctx.lr));
+    h3::native::cseries::StoreRegister(memory, sp - 16, ctx.r31.u64);
+    memory.Store32(frame, sp);
+    std::optional<uint32_t> reference = ClusterIteratorNew(memory, ctx, frame + 88, ctx.r3.u32);
+    if (!reference)
+        return std::nullopt;
+    memory.Store16(frame + 80, uint16_t(*reference));
+    uint8_t high = memory.Load8(frame + 80);
+    memory.Store16(frame + 80, uint16_t(*reference));
+    if (high == 255)
+        return 0u;
+    uint32_t slot = memory.Load32(frame + 88), handle = memory.Load32(frame + 92);
+    for (uint32_t steps = 0;; steps++)
+    {
+        if (steps > kMaxChain)
+            return std::nullopt;
+        if (ClusterBitSet(memory, mask, frame))
+        {
+            memory.Store8(ctx.r5.u32, 1);
+            return 1u;
+        }
+        uint32_t array = memory.Load32(slot + 4);
+        uint32_t value = kNone;
+        if (handle != kNone)
+        {
+            uint32_t element = memory.Load32(array + 68) + (handle & 0xFFFF) * memory.Load32(array + 36);
+            handle = memory.Load32(element + 8);
+            value = memory.Load32(element + 4);
+        }
+        memory.Store16(frame + 80, uint16_t(value));
+        if (memory.Load8(frame + 80) == 255)
+            return 0u;
+    }
+})
+
+namespace
+{
+    // 820C1510 (frameless, leaf): whether the cluster reference at ref (s8
+    // row, byte low; row -1: none) has its bit in the game globals' (TLS
+    // 128) mask words at +64568 (word 16142).
+    bool ClusterReferenceActive(const StoreOverlay& memory, const PPCContext& ctx, uint32_t ref)
+    {
+        int32_t row = int8_t(memory.Load8(ref + 0));
+        if (row == -1)
+            return false;
+        uint32_t low = memory.Load8(ref + 1);
+        uint32_t globals = memory.Load32(memory.Load32(ctx.r13.u32) + 128);
+        uint32_t word = ((uint32_t(row) << 3) + (low >> 5) + 16142) << 2;
+        return (memory.Load32(word + globals) & (1u << (low & 31))) != 0;
+    }
+}
+
+// object_location_pick_active_cluster(r3 location) -> r3: LR, r31 and
+// the 112-byte frame recorded. The top of the +48 object's parent chain
+// (NONE when +48 is); its data +4 bit 8 clear -> +32 = NONE, r3 as it
+// came. Else +36 .. +44 = data +120 .. +128 words, u16 +32 / +34 = data
+// +28 / +30; that reference active (820C1510, inlined) -> 1. Else the
+// root's cluster references (iterator at frame +88: ClusterIteratorNew
+// (82116480) then datum_list_iterator_next (8231AD80), frameless, as their
+// natives; each s16 through sth at frame +80, lbz, sth again (later ones:
+// sth, lbz, sth); 0xFF high byte: the end, r3 = that s16) until one is
+// active -> u16 +32 = it, 1 (name unconfirmed).
+H3_REPLACE_STORES(82238ED8, object_location_pick_active_cluster, {
+    uint32_t location = ctx.r3.u32, sp = ctx.r1.u32, frame = sp - 112;
+    StoreOverlay memory(stores);
+    memory.Store32(sp - 8, uint32_t(ctx.lr));
+    h3::native::cseries::StoreRegister(memory, sp - 16, ctx.r31.u64);
+    memory.Store32(frame, sp);
+    uint32_t objectsData = memory.Load32(memory.Load32(memory.Load32(ctx.r13.u32) + objects::kTlsObjects) + 68);
+    auto data = [&](uint32_t handle) { return memory.Load32(objectsData + ((handle << 4) & 0x000FFFF0) + 12); };
+    uint32_t root = kNone;
+    for (uint32_t handle = memory.Load32(location + 48), steps = 0; handle != kNone; steps++)
+    {
+        if (steps > kMaxChain)
+            return std::nullopt;
+        root = handle;
+        handle = memory.Load32(data(handle) + 16);
+    }
+    uint32_t rootData = data(root);
+    if (((memory.Load32(rootData + 4) >> 8) & 1) == 0)
+    {
+        memory.Store32(location + 32, kNone);
+        return location;
+    }
+    for (uint32_t i = 0; i < 3; i++)
+        memory.Store32(location + 36 + 4 * i, memory.Load32(rootData + 120 + 4 * i));
+    memory.Store16(location + 32, memory.Load16(rootData + 28));
+    memory.Store16(location + 34, memory.Load16(rootData + 30));
+    if (ClusterReferenceActive(memory, ctx, location + 32))
+        return 1u;
+    std::optional<uint32_t> reference = ClusterIteratorNew(memory, ctx, frame + 88, root);
+    if (!reference)
+        return std::nullopt;
+    memory.Store16(frame + 80, uint16_t(*reference));
+    uint8_t high = memory.Load8(frame + 80);
+    memory.Store16(frame + 80, uint16_t(*reference));
+    if (high == 255)
+        return *reference;
+    for (uint32_t steps = 0;; steps++)
+    {
+        if (steps > kMaxChain)
+            return std::nullopt;
+        if (ClusterReferenceActive(memory, ctx, frame + 80))
+        {
+            memory.Store16(location + 32, uint16_t(*reference));
+            return 1u;
+        }
+        // datum_list_iterator_next(frame + 88).
+        uint32_t handle = memory.Load32(frame + 92);
+        if (handle == kNone)
+            reference = kNone;
+        else
+        {
+            uint32_t array = memory.Load32(memory.Load32(frame + 88) + 4);
+            uint32_t element = memory.Load32(array + 68) + (handle & 0xFFFF) * memory.Load32(array + 36);
+            memory.Store32(frame + 92, memory.Load32(element + 8));
+            reference = uint32_t(int32_t(int16_t(uint16_t(memory.Load32(element + 4)))));
+        }
+        memory.Store16(frame + 80, uint16_t(*reference));
+        high = memory.Load8(frame + 80);
+        memory.Store16(frame + 80, uint16_t(*reference));
+        if (high == 255)
+            return *reference;
+    }
 })
