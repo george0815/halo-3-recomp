@@ -56,7 +56,7 @@ namespace
     // lis -32254 + 12088 + 2: a 24-byte dialogue kind table's s16 +2.
     constexpr uint32_t kScenario = 0x827CFF08;
     constexpr uint32_t kGlobalsPointer = 0x827CF604;
-    constexpr uint32_t kDialoguePriorities = 0x82024F3A;
+    constexpr uint32_t kDialoguePriorities = 0x82022F3A;  // lis -32254 + 12088 + 2
 
     uint32_t Actor(const PPCContext& ctx, uint32_t actor)
     {
