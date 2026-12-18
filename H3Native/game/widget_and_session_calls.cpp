@@ -99,16 +99,6 @@ namespace
     constexpr uint32_t kSessions = 0x82F11308;  // lis -32015 + 4872
 }
 
-// session_list_contains(r3 list, r4, r5) -> bool: sub_82405210 finds it,
-// inside the lock 50.
-H3_REPLACE_INT(82404EB0, session_list_contains, {
-    uint32_t list = ctx.r3.u32, key = ctx.r4.u32, other = ctx.r5.u32;
-    Call(ctx, base, sub_820846A8, 50u);
-    bool found = Load8(list) != 0 && Call(ctx, base, sub_82405210, list, key, other) != kNone;
-    Call(ctx, base, sub_820847D0, 50u);
-    return found ? 1u : 0u;
-})
-
 // session_flag_get() -> flag 1 of the session's (u8 +260) sub_823B5178
 // finds; not in a squad, nor in the class 4.
 H3_REPLACE_INT(82479EE0, session_flag_get, {
@@ -135,19 +125,6 @@ H3_REPLACE_INT(8248B738, widget_find_screen, {
 // widget_find_list(r3 widget) -> its parent of type 5, itself, or 0.
 H3_REPLACE_INT(8248B7A0, widget_find_list, {
     return FindParent(ctx, base, sub_82482A48, ctx.r3.u32, 5);
-})
-
-// wide_text_print(r3 text 1024, r4 format, ...) -> r3: by sub_82187780, always
-// ended.
-H3_REPLACE_INT(82484D20, wide_text_print, {
-    uint32_t text = ctx.r3.u32, format = ctx.r4.u32, list = ctx.r1.u32 + 32;
-    const uint64_t arguments[] = {ctx.r5.u64, ctx.r6.u64, ctx.r7.u64, ctx.r8.u64, ctx.r9.u64, ctx.r10.u64};
-    for (uint32_t i = 0; i < 6; ++i)
-        h3::GuestRef<uint64_t>(list + i * 8) = arguments[i];
-    GuestFrame frame(ctx, base, 16);
-    Call(ctx, base, sub_82187780, text, 1023u, kNone, format, list);
-    Store16(text + 2046, 0);
-    return text;
 })
 
 // widget_set_shown(r3 widget, r4 u8) -> 0: on it (+15) and all below it
@@ -368,22 +345,6 @@ H3_REPLACE_INT(82291AB0, debug_text_place, {
     return Call(ctx, base, sub_8244D4B0, 1u, matrix + 40, matrix + 4, matrix + 28);
 })
 
-// session_map_get_name(r3, r4 out wide text, r5 size) -> bool: the session's
-// (sub_823B5238: +532), by sub_82484760; at most 1024.
-H3_REPLACE_INT(824C7440, session_map_get_name, {
-    uint32_t out = ctx.r4.u32, size = ctx.r5.u32;
-    uint32_t session = Call(ctx, base, sub_823B5238);
-    if (session == 0 || Load32(session) == 0 || Load32(session) == 6)
-        return 0;
-    GuestFrame frame(ctx, base, 2064);
-    uint32_t text = frame.Address(0);
-    Store16(text, 0);
-    if (!True(Call(ctx, base, sub_82484760, Load32(session + 532), 0u, 0u, text)))
-        return 0;
-    Call(ctx, base, sub_8208A3C0, out, text, size > 1024 ? 1024u : size);
-    return 1;
-})
-
 // surface_matrix_get(r3, r4, r5, r6 position, r7 forward, r8 out) -> bool:
 // what sub_82361D58 finds, by the matrix of these.
 H3_REPLACE_INT(8252A068, surface_matrix_get, {
@@ -430,17 +391,4 @@ H3_REPLACE_FLOAT(8225C140, collision_depth_get, {
         StoreFloat(farthest, none);
     }
     return float(ctx.f1.f64);
-})
-
-// script_timer_get(r3 function, r4 thread, r5 first call) -> r3:
-// the script function of an index (u16): the real at +4 of the 12 bytes in
-// the table of TLS 296.
-H3_REPLACE_INT(822C3EA0, script_timer_get, {
-    uint32_t definition = Load32(0x8273E758 + uint32_t(int32_t(int16_t(ctx.r3.u16)) * 4));  // lis -32140 - 6312
-    uint32_t thread = ctx.r4.u32;
-    uint32_t arguments = Call(ctx, base, sub_8224DAC0, thread, uint32_t(Load16(definition + 12)), definition + 14, ctx.r5.u32);
-    if (arguments == 0)
-        return 0;
-    uint32_t value = Load32(Element(objects::TlsSlot(ctx, 296), Load32(arguments), 12) + 4);
-    return Call(ctx, base, sub_820AB8A0, thread, value);
 })

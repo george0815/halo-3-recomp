@@ -155,10 +155,10 @@ void h3::hooks::ResetLocalRandomSeed()
 // Mid-asm hook after "lis rX,0x827E" in the second thread's uses of the
 // local seed: off the main thread, points rX at a seed of that thread's own
 // (allocated on first use) so that 13896(rX) reads and writes it.
-void LocalRandomSeedBase(PPCRegister& reg)
+uint32_t h3::hooks::LocalRandomSeedAddress()
 {
     if (!Fixed() || h3::kernel::CurrentThread()->kthread == g_mainThread)
-        return;
+        return kLocalRandomSeed;
     thread_local uint32_t seed = [] {
         uint32_t address = h3::SystemAlloc(4);
         h3::GuestRef<uint32_t>(address) = uint32_t(ThreadSeedStart());
@@ -172,7 +172,14 @@ void LocalRandomSeedBase(PPCRegister& reg)
     if (log)
         fprintf(stderr, "[threadseed] thread %08X tick %u seed %08X\n", h3::kernel::CurrentThread()->kthread,
                 h3::hooks::CurrentGameTick(), uint32_t(h3::GuestRef<uint32_t>(seed)));
-    reg.u64 = seed - kLocalRandomSeedLow;
+    return seed;
+}
+
+void LocalRandomSeedBase(PPCRegister& reg)
+{
+    uint32_t seed = h3::hooks::LocalRandomSeedAddress();
+    if (seed != kLocalRandomSeed)
+        reg.u64 = seed - kLocalRandomSeedLow;
 }
 
 // Mid-asm hook after "lis rX,0x827E" in the networking code's uses of the

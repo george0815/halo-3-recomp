@@ -258,18 +258,6 @@ H3_REPLACE_FLOAT(821F5390, sound_file_progress_get, {
     return objects::LoadFloat(progress);
 })
 
-// script_object_is_with(r3 function, r4 thread, r5 first call) -> r3: the
-// script function sub_82329148 of two objects, a bool.
-H3_REPLACE_INT(822C30D8, script_object_is_with, {
-    uint32_t thread = ctx.r4.u32, arguments = ScriptArguments(ctx, base, sub_8224DAC0);
-    if (arguments == 0)
-        return 0;
-    uint32_t a = Load32(arguments), b = Load32(arguments + 4), result = 0;
-    if (a != kNone && b != kNone)
-        result = Call(ctx, base, sub_82329148, a, b);
-    return Call(ctx, base, sub_820AB8A0, thread, result << 24);
-})
-
 // session_player_is_on_peer(r3 session, r4 {8 byte id} or 0, r5 peer, r6
 // slot) -> bool: the peer is in (bits +36), its slot (70 of 4 bytes, +300)
 // has a player, of this id (312 bytes, +4532).
@@ -307,6 +295,7 @@ H3_REPLACE_INT(822AE5B0, sleep_group_remove, {
 H3_REPLACE_INT(822B5090, particle_emitters_update, {
     uint32_t system = ctx.r3.u32, view = ctx.r5.u32, state = ctx.r6.u32, result = system;
     double delta = ctx.f1.f64;
+    GuestFrame frame(ctx, base, 64);  // the callees leave stack addresses in r3
     if (system != Load32(state + 4))
     {
         uint32_t known = Load32(state + 80);
@@ -426,18 +415,6 @@ H3_REPLACE_INT(82290EE0, player_shake_apply, {
     for (uint32_t i = 0; i < 12; i += 4)
         Store32(rotation + 40 + i, Load32(shake + 8 + i));
     return Call(ctx, base, sub_8209D1A0, rotation, matrix, matrix);
-})
-
-// file_signature_make(r3 data, r4 size, r6 out {id, .., +24, +44}) -> bool:
-// the hashes (sub_8219F058) of its first and last 1024 bytes.
-H3_REPLACE_INT(822FFB18, file_signature_make, {
-    uint32_t data = ctx.r3.u32, size = ctx.r4.u32, out = ctx.r6.u32;
-    Store32(out, kNone);
-    Call(ctx, base, sub_8258E5C0, out + 4, 0u, 20u);
-    uint32_t part = size > 1024 ? 1024u : size;
-    bool first = True(Call(ctx, base, sub_8219F058, data, part, 1u, out + 24));
-    bool last = True(Call(ctx, base, sub_8219F058, data - part + size, part, 1u, out + 44));
-    return first && last ? 1u : 0u;
 })
 
 // unit_flinch_next(r3 unit) -> sub_8236D598's, from the second time on while

@@ -474,8 +474,8 @@ H3_REPLACE_INT(8250C2B8, actor_stimulus_set_active, {
     return kNone;
 })
 
-// physics_shape_make(r3 memory or 0, r4 index, r5 shapes, r6 {.., +60 count}) -> the shape
-// (+80) made in it of the index'th's (64 bytes), after its list, or 0.
+// physics_shape_make(r3 memory or 0, r4 index, r5 shapes, r6 {.., +60 count}) -> bool: the
+// shape (+80) made in it of the index'th's (64 bytes), after its list.
 H3_REPLACE_INT(82262D90, physics_shape_make, {
     uint32_t memory = ctx.r3.u32, index = ctx.r4.u32, shapes = ctx.r5.u32, model = ctx.r6.u32;
     if (int32_t(Load32(model + 60)) <= 0)
@@ -502,7 +502,7 @@ H3_REPLACE_INT(82262D90, physics_shape_make, {
     Store16(shape + 6, 128);
     Store32(shape + 8, 0);
     Store16(shape + 4, 0);
-    return shape;
+    return 1;
 })
 
 // projectile_spread_rotate(r3 direction, r4 axis, r5 s16 count, r7 s16 index, r8 odd, f1 angle) ->

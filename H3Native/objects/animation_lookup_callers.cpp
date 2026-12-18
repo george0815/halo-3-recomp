@@ -18,6 +18,7 @@
 #include "cseries/ppc_float.h"
 #include "cseries/store_overlay.h"
 #include "objects/object_reads.h"
+#include "hooks/random_seed.h"
 #include "replace.h"
 
 #include <cstdint>
@@ -278,7 +279,6 @@ namespace
         // (1/65535); lis -32130 + 13896 = 0x827E3648 (a global seed).
         constexpr uint32_t kRealOne = 0x820221FC;
         constexpr uint32_t kRealInverse65535 = 0x82000B34;
-        constexpr uint32_t kGlobalSeed = 0x827E3648;
         constexpr uint32_t kTlsSeed = 700;
         uint32_t frame = sp - 144;
         for (int n = 27; n <= 31; n++)
@@ -339,7 +339,7 @@ namespace
             return std::nullopt;
         if (!(double(memory.LoadFloat(animation + 4)) < double(objects::LoadFloat(kRealOne))))
             return finish(current);
-        uint32_t seedAt = (flag & 0xFF) != 0 ? objects::TlsSlot(ctx, kTlsSeed) : kGlobalSeed;
+        uint32_t seedAt = (flag & 0xFF) != 0 ? objects::TlsSlot(ctx, kTlsSeed) : h3::hooks::LocalRandomSeedAddress();  // the shared one, a thread's own off the main thread in film mode
         uint32_t seed = memory.Load32(seedAt) * 0x19660D + 0x3C6EF35F;
         memory.Store32(seedAt, seed);
         uint32_t random = seed >> 16;

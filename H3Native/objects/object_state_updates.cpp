@@ -236,7 +236,8 @@ H3_REPLACE_FLOAT(82234F10, effect_random_range, {
 })
 
 // heap_allocate_after_gap(r3 heap, r4 size) -> a block put in the first gap
-// between two (+52 the first, +8 the next, as offsets) that holds it, or 0.
+// between two (+52 the first, +8 the next, as offsets; +0 a block's size)
+// that holds it, at the first one's end, or 0.
 H3_REPLACE_INT(82286358, heap_allocate_after_gap, {
     uint32_t heap = ctx.r3.u32, size = ctx.r4.u32, next = Load32(heap + 52), guard = Load8(heap + 63) != 0 ? 16 : 0;
     uint32_t steps = 0;
@@ -245,8 +246,9 @@ H3_REPLACE_INT(82286358, heap_allocate_after_gap, {
         if (++steps > 0x10000)
             return std::nullopt;
         next = Load32(block + 8);
-        if (next != 0 && Load32(block) + block - guard + size <= heap + next - guard)
-            return Call(ctx, base, sub_822861E8, heap, next, size, 0u, 0u);
+        uint32_t end = Load32(block) + block - guard;  // where the free space starts
+        if (next != 0 && end + size <= heap + next - guard)
+            return Call(ctx, base, sub_822861E8, heap, end, size, 0u, 0u, heap + next, block);  // r8, r9: the blocks around the gap
     }
     return 0;
 })

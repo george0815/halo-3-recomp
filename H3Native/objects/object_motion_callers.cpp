@@ -16,6 +16,7 @@
 #include "game/game_state_layout.h"
 #include "guest_call.h"
 #include "objects/object_reads.h"
+#include "hooks/random_seed.h"
 #include "replace.h"
 
 #include <cmath>
@@ -77,7 +78,6 @@ namespace
     constexpr uint32_t kRandomScale = 0x82000B34;
     constexpr uint32_t kHeatWrap = 0x82000C88;
     constexpr uint32_t kZeroVector = 0x8203AA90;
-    constexpr uint32_t kLocalSeed = 0x827E3648;     // lis -32130 (0x827E0000) + 13896
     constexpr uint32_t kMovieState = 0x83142940;    // lis -31980 (0x83140000) + 10560
     constexpr uint32_t kSoundMuted = 0x83142B34;    // + 10856 + 204
 
@@ -250,8 +250,8 @@ H3_REPLACE_STORES(821F9AA0, cone_random_velocity, {
     Store64(memory, ctx.r1.u32 - 24, ctx.f31.u64);
     uint32_t frame = PushFrame(memory, ctx, 31, 128);
     auto roll = [&](uint32_t range, uint32_t spill) {
-        uint32_t seed = memory.Load32(kLocalSeed) * 0x0019660Du + 0x3C6EF35Fu;
-        memory.Store32(kLocalSeed, seed);
+        uint32_t seed = memory.Load32(h3::hooks::LocalRandomSeedAddress()) * 0x0019660Du + 0x3C6EF35Fu;
+        memory.Store32(h3::hooks::LocalRandomSeedAddress(), seed);
         Store64(memory, spill, seed >> 16);
         double part = Single(Single(double(seed >> 16)) * real(kRandomScale)), low = real(range);
         return Single(part * Single(real(range + 4) - low) + low);
@@ -375,8 +375,8 @@ H3_REPLACE_STORES(822308C8, particle_sprite_randomize, {
     if (int32_t(count) <= 0)
         return particle;
     auto pick = [&](uint32_t of) {
-        uint32_t seed = memory.Load32(kLocalSeed) * 0x0019660Du + 0x3C6EF35Fu;
-        memory.Store32(kLocalSeed, seed);
+        uint32_t seed = memory.Load32(h3::hooks::LocalRandomSeedAddress()) * 0x0019660Du + 0x3C6EF35Fu;
+        memory.Store32(h3::hooks::LocalRandomSeedAddress(), seed);
         return uint32_t(int32_t(int16_t(uint16_t(((seed >> 16) * uint32_t(int32_t(int16_t(uint16_t(of))))) >> 16))));
     };
     uint32_t sequence = pick(count) * 64 + memory.Load32(bitmap + list + 4);

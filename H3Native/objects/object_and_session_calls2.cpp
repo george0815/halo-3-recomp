@@ -138,34 +138,8 @@ namespace
             Store32(to + i, Load32(from + i));
     }
 
-    // A script function's evaluated arguments, or 0 while it waits for them.
-    uint32_t ScriptArguments(PPCContext& ctx, uint8_t* base, h3::native::GuestFunction evaluate)
-    {
-        uint32_t definition = Load32(0x8273E758 + uint32_t(int32_t(int16_t(ctx.r3.u16)) * 4));  // lis -32140 - 6312
-        uint32_t thread = ctx.r4.u32, first = ctx.r5.u32;
-        return Call(ctx, base, evaluate, thread, uint32_t(Load16(definition + 12)), definition + 14, first);
-    }
-
     constexpr uint32_t kIdentity = 0x8203AAC8;  // a matrix, lis -32252 - 21816
 }
-
-// script_list_get_greatest(r3 function, r4 thread, r5 first call) -> r3: the script function of a
-// list: the greatest s16 +770 of what is in it (sub_820D5040), or 0.
-H3_REPLACE_INT(822C7CA0, script_list_get_greatest, {
-    uint32_t thread = ctx.r4.u32, arguments = ScriptArguments(ctx, base, sub_8224DAC0);
-    if (arguments == 0)
-        return 0;
-    GuestFrame frame(ctx, base, 112);
-    uint32_t iterator = frame.Address(16), greatest = 0;
-    Call(ctx, base, sub_820D4F60, Load32(arguments), iterator);
-    for (uint32_t item = Call(ctx, base, sub_820D5040, iterator); item != 0; item = Call(ctx, base, sub_820D5040, iterator))
-    {
-        uint32_t value = Load16(item + 770);
-        if (int16_t(value) > int16_t(greatest))
-            greatest = value;
-    }
-    return Call(ctx, base, sub_820AB8A0, thread, greatest << 16);
-})
 
 // game_mode_object_notify(r3 ..) -> r3: in the game mode 5 (TLS 128: s8 +20), not at its end
 // (sub_820807A0), sub_823D1FB0 for the object of the current one (TLS 384).
