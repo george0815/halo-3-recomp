@@ -3,12 +3,23 @@ title: Native port
 nav_order: 9
 ---
 
-# Native port: where things stand (2026-10-15, film library updated 2026-11-24)
+# Native port: where things stand (2026-11-26)
 
 Working notes on the decompilation and native port ([roadmap](ROADMAP.html)
 phase 6): read this first, then the roadmap. The files under `private/`
 mentioned here are local data (game files, films, generated layouts) that
 aren't in the repository.
+
+## Progress
+
+As of 2026-12-09: **1,163 of the game's 22,400 functions rewritten** (5.19%),
+**1,121 of them verified** by replaying recorded calls through both versions
+(the rest have no recorded calls yet). Charts, history and the numbers per
+subsystem: [Port progress](progress.html). To update the site:
+`tools/re/publish_progress.sh` (replays the recordings, regenerates
+`docs/_data/progress.json` with `tools/re/progress.py`, commits only that
+file to main and pushes; `--no-replay`, `--no-push`, `--page`). Run it
+between porting batches: work in progress counts as rewritten.
 
 ## Next steps
 
@@ -20,27 +31,55 @@ aren't in the repository.
    after any change that could touch the simulation ([Testing](testing.html)).
    Last full run (2026-11-24): every film matches its reference on every
    tick, except The Covenant's known start-of-level race on ticks 0-61.
-2. **Tag readers (6.3).** 13 of ~1,590 ported. Continue with the leaf,
-   result-only ones (167): `tools/re/tag_readers.py <defs> --list
-   --leaf-pure`, most-called first. Workflow below.
-3. Then the roadmap's next items (6.2 foundations / 6.4 simulation), with
-   readers ported as part of each subsystem.
+2. **Checking ports (6.1).** While porting, check against recorded calls:
+   `tools/films/replay_calls.sh private/calls` (all replacements, a few
+   seconds per film; recordings from `tools/films/record_calls.sh`, see
+   [tools/films/README.md](https://github.com/george0815/halo-3-recomp/blob/main/tools/films/README.md)).
+   The full film library with `--native` is the final check once a
+   subsystem is done, and before merging into main.
+3. **Tag readers (6.3).** 368 of ~1,590 ported (`H3_REPLACE` readers plus
+   the decompiled tag system); 330 checked by call replay (10 films +
+   2 wide-window recordings), 0 differed. Continue with the leaf,
+   result-only ones: `tools/re/tag_readers.py <defs> --list
+   --leaf-pure`, most-called first. Workflow below. The pool of readers
+   with recorded calls ran out after batch 12 (the rest write game
+   state: 6.4); the leftover no-call readers need new recordings.
+4. **Foundations (6.2): done 2026-12-01** (batches 13-18, 284
+   functions, all checked by call replay). `H3Native/cseries/` (data
+   arrays, strings/CRT, real math, vectors, conversions, function
+   evaluators, the CRT math library bit for bit: sin, cos, exp, log,
+   fmod, pow, atan2, ...; random, bit vectors, CRC, bitstreams, hash
+   tables, linked lists, heap queries) and `H3Native/game/` (game time,
+   engine core, records, game-state connect thunks). sin / cos are called
+   from their hooks (`cseries/trig.h`). Left on purpose: memcpy/memset,
+   atomics and locks, vsnprintf; left for new recordings: bitstream
+   encoders and ~50 thunks with no recorded calls.
+5. **Simulation (6.4)** started 2026-12-01, subsystem by subsystem, with
+   the remaining tag readers ported as part of each. Objects first:
+   batch 19 ported 36 (state writers in `objects/object_state_writers.cpp`,
+   iterators in `objects/object_iterators.cpp`); batches 20-42 (2026-12-02
+   to 12-09) added 471 more across objects, AI, animation, sound state,
+   resources, effects and UI records, all verified by call replay, with Halo and Cortana matching
+   their film references with every replacement on. Rule for game-state
+   writers: a native body has no effect beyond its recorded stores (no
+   recompiled callee with side effects), since `H3_CHECK_NATIVE` runs the
+   original as well.
 
 ## What exists
 
 | Piece | Where | Notes |
 |---|---|---|
 | Film determinism | `hooks/random_seed.cpp`, `hooks/tick_rate.cpp` (`H3_LOCKSTEP`), `debug/state_hash.cpp` | `H3_RANDOM_SEED` + `H3_LOCKSTEP` + a learned mask: Sierra 117 replays match on all 3,274 ticks |
-| Film tools | `tools/films/` | `run_film.sh`, `compare_hashes.py`, `learn_mask.py`, `check_native.sh`, README |
+| Film tools | `tools/films/` | `run_film.sh`, `compare_hashes.py`, `learn_mask.py`, `check_native.sh`, `record_calls.sh` / `replay_calls.sh` (call replay, `H3Recomp/debug/call_record.cpp`), README |
 | Cache file reader | `H3Native/cache/cache_file.h`, `tools/h3tags` | header, sections, string ids (all sets), tag names, index |
 | Tag layouts | `tools/tagdefs/` -> `H3Native/tags/generated/` (git-ignored, regenerate) | H3EK (via Wine + gdb) merged with Assembly 360 plugins; README has the 5-command pipeline |
 | Host tags | `tag_host.h`, `tag_convert.cpp` (generated), `H3Native/tags/tag_host_types.h` | Block<T> keeps host pointer, guest address, storedCount; per-group `<name>_tag` structs and part offsets (`TagPart`) |
 | Tag cache | `H3Native/tags/tag_cache.{h,cpp}` | whole map converted at load, lock-free published snapshot, `TagBySlotOf<T>`, `TagPartBySlot<Part>`, `GlobalScenario()`, `GlobalGameGlobals()`; `H3_CHECK_TAGS` reports |
 | Decompiled tag system | `H3Native/tags/tags.cpp` (`tag_get` 82087AF0), `H3Native/cache/cache_file_tags.cpp` (load 821A11D0 / unload 821A17E8) | `H3_ORIGINAL=tag_get`, `=cache_file_tags` |
 | Calling recompiled code | `H3Native/guest_call.h` | `Call`, `CallIndirect`, `GuestFrame` |
-| Replacements | `H3Native/replace.h`, `H3Native/native.h` | `H3_REPLACE_INT/FLOAT(address, name, { body })`: body returns optional (nullopt = run the original) |
-| Readers | `H3Native/ai/character_definitions.cpp`, `structures/structure_bsp_queries.cpp`, `sound/sound_classes.cpp`, `game/multiplayer_globals.cpp`, `game/players.cpp`, `units/unit_definitions.cpp`, `objects/object_access.h` | 13 functions |
-| RE tools | `tools/re/tag_readers.py` (annotates a function's tag reads), `tools/re/layout_query.py` (which groups have a field at an offset); names in `private/re/curated.csv` | |
+| Replacements | `H3Native/replace.h`, `H3Native/native.h` | `H3_REPLACE_INT/FLOAT(address, name, { body })`, `H3_REPLACE_DOUBLE` / `H3_REPLACE_INT64` for full-width results, `H3_REPLACE_STORES` / `H3_REPLACE_STORES_FLOAT` / `H3_REPLACE_STORES_DOUBLE` for functions that store: body returns optional (nullopt = run the original) |
+| Readers | `H3Native/{ai,cinematics,effects,game,interface,items,objects,render,scenario,sound,structures,units,vehicles,weapons}/` (`objects/object_access.h`, `objects/object_reads.h`: shared guest reads) | 368 functions |
+| RE tools | `tools/re/tag_readers.py` (annotates a function's tag reads), `tools/re/layout_query.py` (which groups have a field at an offset); `tools/re/progress.py` (progress per subsystem, the [progress page](progress.html)'s data) | |
 
 All of `H3Native/*.cpp` is globbed into the game (H3Recomp/CMakeLists.txt),
 except `cache/cache_file.cpp` (H3NativeCache library) and
@@ -60,8 +99,13 @@ except `cache/cache_file.cpp` (H3NativeCache library) and
 3. **Never write guest memory from a reader**, and convert `GuestRef` to a
    plain integer before `&`/`|` (XenonUtils `be<T>` operators used to store
    their result; they're deleted now, so it no longer compiles).
-4. Build, `tools/films/check_native.sh <dir> --mask <mask>` (0 differed),
-   and a normal `run_film.sh` compared against the reference hashes.
+4. Build, then `tools/films/replay_calls.sh private/calls <name>`: every
+   recorded call checked, 0 differed. "original hangs on N snapshot(s)"
+   isn't a failure: a wide recording window replays later ticks' calls on
+   its first tick's memory, and the original itself can loop on that stale
+   state (call_record.cpp reruns a hung replacement with only originals). "no recorded calls" means no
+   recorded film reaches it: record one that does (or check it with
+   `tools/films/check_native.sh` on a film that calls it).
 
 ## Known issues
 
@@ -70,9 +114,11 @@ except `cache/cache_file.cpp` (H3NativeCache library) and
   reproduced since. Recompiled indirect calls now abort with
   `[recomp] indirect call to ... lookup entry is null; entries ... are zero`
   if the function table was overwritten: that message tells which.
-- Unverified readers (the Sierra film doesn't call them):
-  pathfinding_sector_reference_valid, multiplayer_weapon_selection_get_name,
-  multiplayer_globals_get_constants (multiplayer films will cover them).
+- Unverified readers: 39 have no calls in the 10 recorded films (all
+  `multiplayer_*` globals readers among them: oddball_lr's snapshots are
+  mid-game; the readers probably run at map load). Record a point at map load, or
+  check them with `tools/films/check_native.sh`. List:
+  `tools/films/replay_calls.sh private/calls | grep 'no recorded'`.
 - Runtime-change check (game writing tag memory) only ran on mainmenu and
   Sierra 117; run `H3_CHECK_TAGS=1` on the new films.
 - XenonRecomp submodule has local patches (incl. the `be<T>` change):
