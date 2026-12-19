@@ -9,7 +9,7 @@ Rough phases. Each one is a large amount of work; that's fine.
 
 `[x]` done, `[~]` partly done, `[ ]` open, `[-]` deferred or dropped (the
 reason is given). Phases 0-5 are the recompiled release (0.75); phase 6 is
-the native port that follows it.
+the native port that follows it; phase 7, a remaster mode, builds on it.
 
 ## 0. Ground truth
 - [x] Own dump of `default.xex` in `private/`; SHA-1 recorded
@@ -464,3 +464,36 @@ Statically linked into the executable; each needs its own answer.
       and GPU), ARM64 (no x86 intrinsics left in game code)
 - [ ] Afterwards (the point of a native port): mod support (tags from
       H3EK), new features, fixes the console version couldn't have
+
+## 7. Remaster mode ("Halo 3 Anniversary" that never was)
+Halo CE and Halo 2 got Anniversary editions with remade visuals; Halo 3
+never did. The goal: a remastered look switchable at any moment with the
+original one (as the Anniversary editions do), without remaking the art by
+hand: the game's own models and textures, improved by the renderer and by
+tools that run on the player's own copy. Nothing from the game is shipped.
+Builds on the native renderer (6.5) and the image checks (6.1): every
+change is compared frame by frame with the original path, which stays the
+reference.
+- [ ] Classic / remastered toggle: both render paths in one build,
+      switched in-game; films and frame checks keep using the classic one
+- [ ] Detail without new art: highest level of detail always, longer
+      LOD and fade distances, higher-resolution shadows, ambient
+      occlusion, anisotropic filtering (internal resolution already
+      scales, phase 5)
+- [ ] Smoother silhouettes: GPU tessellation (PN triangles or Phong
+      tessellation from the existing normals) on chosen draws
+      (characters, weapons, vehicles), keeping hard edges and UV seams
+      sharp (crease detection); after skinning, so animation works;
+      visual only (collision and hitboxes unchanged)
+- [ ] Asset pipeline on the player's copy: a tool that reads the textures
+      and models from their files, upscales textures (AI upscalers),
+      derives height maps from the normal maps (for displacement on the
+      tessellated surfaces) and optionally subdivides meshes once,
+      writing a local cache the game loads; no game data in the
+      repository or the releases
+- [ ] Materials and lighting: physically based materials built from the
+      existing maps, then ray-traced shadows, reflections and global
+      illumination where the GPU supports it
+- [ ] Replacement models: loading community-made models in place of the
+      originals (same skeletons and animations) for those who want to go
+      further than tessellation
