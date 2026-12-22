@@ -237,7 +237,7 @@ subsystems with the best references first.
       PC executable scans), Ghidra scripts (`ghidra/`) and the porting kit
       (`port.py`: listings, constants, return addresses, callers,
       candidates, replay summaries; `markers.py`: branch coverage markers);
-      data stays in `private/` ([tools/re/README.md](https://github.com/george0815/halo-3-recomp/blob/main/tools/re/README.md))
+      data stays in `private/` ([tools/re/README.md](https://github.com/george0815/halo-3-recomp/blob/native-port/tools/re/README.md))
 - [x] Type database: structures as C++ headers (`H3Native/types/`), one
       source of truth, exported to Ghidra. Every game state slot
       (`game_state_slots.h`, 144 slots, `tools/re/type_db.py slots`), data
