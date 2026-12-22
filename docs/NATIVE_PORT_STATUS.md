@@ -3,18 +3,22 @@ title: Native port
 nav_order: 9
 ---
 
-# Native port: where things stand (2026-11-26)
+# Native port: where things stand (2026-12-22)
 
 Working notes on the decompilation and native port ([roadmap](ROADMAP.html)
-phase 6): read this first, then the roadmap. The files under `private/`
+phase 6): read this first, then the roadmap. New to the code? Start with
+[H3Native/README.md](https://github.com/george0815/halo-3-recomp/blob/main/H3Native/README.md):
+what a native is, how to read one, and how to add one. The files under `private/`
 mentioned here are local data (game files, films, generated layouts) that
 aren't in the repository.
 
 ## Progress
 
-As of 2026-12-09: **1,163 of the game's 22,400 functions rewritten** (5.19%),
-**1,121 of them verified** by replaying recorded calls through both versions
-(the rest have no recorded calls yet). Charts, history and the numbers per
+As of 2026-12-22: **2,772 of the game's 22,400 functions rewritten** (12.4%;
+8.0% of the code bytes). 2,722 of them are verified by
+replaying recorded calls through both versions (all replacements on 22
+recordings, 4.17 million calls; most of the rest have no recorded calls
+yet). Charts, history and the numbers per
 subsystem: [Port progress](progress.html). To update the site:
 `tools/re/publish_progress.sh` (replays the recordings, regenerates
 `docs/_data/progress.json` with `tools/re/progress.py`, commits only that
@@ -29,8 +33,14 @@ between porting batches: work in progress counts as rewritten.
    `private/films/`; `tools/films/run_library.sh` replays them all
    (`--native` adds `check_native.sh`), and does before every release and
    after any change that could touch the simulation ([Testing](testing.html)).
-   Last full run (2026-11-24): every film matches its reference on every
-   tick, except The Covenant's known start-of-level race on ticks 0-61.
+   Since 2026-12-18 the films replay deterministically: compared unmasked
+   against raw-hash references (`<film>.rawhash.txt`). Left in 6.1: the
+   tick a sound starts at could depend on the host's speed. Film tests now
+   wait for sounds that are still being read (`H3_RESOURCE_WAIT=1`) and
+   hold the sound groups' fades until the level has started. On Oddball,
+   two replays with the replacements on match on every tick; on and off
+   match up to tick 2626, where one sound still starts a tick apart. The
+   other films haven't been replayed with this yet.
 2. **Checking ports (6.1).** While porting, check against recorded calls:
    `tools/films/replay_calls.sh private/calls` (all replacements, a few
    seconds per film; recordings from `tools/films/record_calls.sh`, see

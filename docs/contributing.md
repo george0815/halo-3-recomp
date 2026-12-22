@@ -212,4 +212,4 @@ visible. Smaller pull requests are reviewed faster.
 | tag | One piece of game data in a map (a weapon, a shader...), found by its *datum* index. |
 | EDRAM, resolve | The 360 GPU's on-chip render memory, and copying from it to main memory. |
 | film | A Theater recording: the inputs of a game, which replay exactly. |
-| native port | Replacing recompiled functions with hand-written C++ ([roadmap](ROADMAP.html)). |
+| native port | Replacing recompiled functions with hand-written C++ ([roadmap](ROADMAP.html)); start with [H3Native/README.md](https://github.com/george0815/halo-3-recomp/blob/main/H3Native/README.md). |

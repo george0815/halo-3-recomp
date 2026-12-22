@@ -1,145 +1,201 @@
 {
- "updated": "2026-12-19",
+ "updated": "2026-12-22",
  "total": {
   "functions": 22400,
   "bytes": 6942364,
-  "replaced": 2524,
-  "replaced_bytes": 496396,
-  "verified": 2258
+  "replaced": 2772,
+  "replaced_bytes": 555732,
+  "verified": 2722
  },
  "subsystems": [
   {
-   "name": "other",
-   "functions": 5367,
-   "bytes": 1989368,
-   "replaced": 760,
-   "replaced_bytes": 157836,
-   "verified": 683
+   "name": "cinematics, objects, units, vehicles, devices, scenery, weapons",
+   "functions": 1487,
+   "bytes": 643056,
+   "replaced": 325,
+   "replaced_bytes": 67132,
+   "verified": 318
   },
   {
    "name": "objects, units, players",
    "functions": 598,
    "bytes": 262136,
-   "replaced": 293,
-   "replaced_bytes": 63988,
-   "verified": 249
+   "replaced": 295,
+   "replaced_bytes": 64556,
+   "verified": 292
   },
   {
    "name": "interface, game, objects (early), HaloScript core",
    "functions": 530,
    "bytes": 196776,
    "replaced": 238,
-   "replaced_bytes": 47072,
-   "verified": 186
+   "replaced_bytes": 46912,
+   "verified": 235
   },
   {
    "name": "HaloScript handlers (hs_*)",
    "functions": 2229,
    "bytes": 585600,
-   "replaced": 212,
-   "replaced_bytes": 41164,
-   "verified": 199
+   "replaced": 234,
+   "replaced_bytes": 47012,
+   "verified": 227
   },
   {
-   "name": "cinematics, objects, units, vehicles, devices, scenery, weapons",
-   "functions": 940,
-   "bytes": 416520,
-   "replaced": 207,
-   "replaced_bytes": 39068,
-   "verified": 199
+   "name": "AI (squads, actors), UI mission list",
+   "functions": 1082,
+   "bytes": 390272,
+   "replaced": 232,
+   "replaced_bytes": 48008,
+   "verified": 231
+  },
+  {
+   "name": "AI (actors, paths, props, squads)",
+   "functions": 353,
+   "bytes": 163760,
+   "replaced": 213,
+   "replaced_bytes": 46424,
+   "verified": 213
+  },
+  {
+   "name": "players, sound, camera, game_engine, campaign",
+   "functions": 717,
+   "bytes": 196256,
+   "replaced": 141,
+   "replaced_bytes": 23940,
+   "verified": 139
+  },
+  {
+   "name": "AI (part), physics, cinematics, effects",
+   "functions": 585,
+   "bytes": 172032,
+   "replaced": 140,
+   "replaced_bytes": 26632,
+   "verified": 135
   },
   {
    "name": "AI (rest), CRT",
    "functions": 1231,
    "bytes": 330584,
-   "replaced": 128,
-   "replaced_bytes": 26008,
-   "verified": 125
-  },
-  {
-   "name": "AI (part), physics, cinematics, effects",
-   "functions": 491,
-   "bytes": 139120,
-   "replaced": 116,
-   "replaced_bytes": 20576,
-   "verified": 106
-  },
-  {
-   "name": "players, sound, camera, game_engine, campaign",
-   "functions": 612,
-   "bytes": 167736,
-   "replaced": 106,
-   "replaced_bytes": 18068,
-   "verified": 104
+   "replaced": 136,
+   "replaced_bytes": 28552,
+   "verified": 135
   },
   {
    "name": "campaign progress, HUD, GUI screens, profiles",
-   "functions": 1017,
-   "bytes": 307392,
-   "replaced": 87,
-   "replaced_bytes": 13368,
-   "verified": 83
+   "functions": 1747,
+   "bytes": 524392,
+   "replaced": 130,
+   "replaced_bytes": 22272,
+   "verified": 129
   },
   {
-   "name": "networking (online, sessions, statistics), saved films",
-   "functions": 2435,
-   "bytes": 687856,
-   "replaced": 73,
-   "replaced_bytes": 13084,
-   "verified": 70
+   "name": "rasterizer device state, render, shaders",
+   "functions": 644,
+   "bytes": 302792,
+   "replaced": 123,
+   "replaced_bytes": 21896,
+   "verified": 123
   },
   {
    "name": "rasterizer (Xenon), textures",
    "functions": 467,
    "bytes": 155232,
-   "replaced": 72,
-   "replaced_bytes": 10776,
-   "verified": 61
+   "replaced": 87,
+   "replaced_bytes": 14736,
+   "verified": 82
+  },
+  {
+   "name": "objects, animation, sound, units (mixed)",
+   "functions": 173,
+   "bytes": 98496,
+   "replaced": 86,
+   "replaced_bytes": 20432,
+   "verified": 84
+  },
+  {
+   "name": "networking (online, sessions, statistics), saved films",
+   "functions": 2435,
+   "bytes": 687856,
+   "replaced": 80,
+   "replaced_bytes": 14908,
+   "verified": 80
   },
   {
    "name": "game, game time, saved films",
    "functions": 555,
    "bytes": 208424,
-   "replaced": 69,
-   "replaced_bytes": 10760,
-   "verified": 55
-  },
-  {
-   "name": "AI (squads, actors), UI mission list",
-   "functions": 428,
-   "bytes": 151512,
-   "replaced": 64,
-   "replaced_bytes": 12292,
-   "verified": 60
+   "replaced": 70,
+   "replaced_bytes": 11096,
+   "verified": 67
   },
   {
    "name": "sound (XMA voices), rasterizer sync, particles",
    "functions": 184,
    "bytes": 65656,
-   "replaced": 47,
-   "replaced_bytes": 10432,
-   "verified": 39
+   "replaced": 50,
+   "replaced_bytes": 11056,
+   "verified": 47
+  },
+  {
+   "name": "model animation",
+   "functions": 125,
+   "bytes": 33040,
+   "replaced": 48,
+   "replaced_bytes": 11608,
+   "verified": 48
   },
   {
    "name": "rasterizer present, main loop",
    "functions": 311,
    "bytes": 102376,
-   "replaced": 42,
-   "replaced_bytes": 9856,
-   "verified": 33
+   "replaced": 47,
+   "replaced_bytes": 10408,
+   "verified": 45
+  },
+  {
+   "name": "object animation",
+   "functions": 73,
+   "bytes": 32720,
+   "replaced": 40,
+   "replaced_bytes": 7192,
+   "verified": 40
+  },
+  {
+   "name": "other",
+   "functions": 1106,
+   "bytes": 424736,
+   "replaced": 35,
+   "replaced_bytes": 6712,
+   "verified": 34
   },
   {
    "name": "saved games, content catalogue, storage",
    "functions": 442,
    "bytes": 114736,
-   "replaced": 9,
-   "replaced_bytes": 2000,
-   "verified": 5
+   "replaced": 10,
+   "replaced_bytes": 2080,
+   "verified": 6
+  },
+  {
+   "name": "bit streams (networking)",
+   "functions": 62,
+   "bytes": 12400,
+   "replaced": 8,
+   "replaced_bytes": 1816,
+   "verified": 8
+  },
+  {
+   "name": "Havok physics (streams, sockets, memory)",
+   "functions": 477,
+   "bytes": 88384,
+   "replaced": 3,
+   "replaced_bytes": 304,
+   "verified": 3
   },
   {
    "name": "XMA / XAudio",
-   "functions": 2116,
-   "bytes": 388708,
+   "functions": 1248,
+   "bytes": 323196,
    "replaced": 1,
    "replaced_bytes": 48,
    "verified": 1
@@ -153,9 +209,25 @@
    "verified": 0
   },
   {
+   "name": "Havok physics (MOPP, ray casts)",
+   "functions": 868,
+   "bytes": 65512,
+   "replaced": 0,
+   "replaced_bytes": 0,
+   "verified": 0
+  },
+  {
    "name": "XAPI fibers, XMemCpy, Direct3D 9 (static lib)",
    "functions": 489,
    "bytes": 98544,
+   "replaced": 0,
+   "replaced_bytes": 0,
+   "verified": 0
+  },
+  {
+   "name": "Havok physics (debug display, TOI)",
+   "functions": 224,
+   "bytes": 89312,
    "replaced": 0,
    "replaced_bytes": 0,
    "verified": 0
@@ -446,6 +518,41 @@
     "XAPI fibers, XMemCpy, Direct3D 9 (static lib)": 0,
     "Havok physics": 0,
     "XMA / XAudio": 1
+   }
+  },
+  {
+   "date": "2026-12-22",
+   "replaced": 2772,
+   "verified": 2722,
+   "subsystems": {
+    "interface, game, objects (early), HaloScript core": 238,
+    "AI (actors, paths, props, squads)": 213,
+    "object animation": 40,
+    "objects, units, players": 295,
+    "objects, animation, sound, units (mixed)": 86,
+    "sound (XMA voices), rasterizer sync, particles": 50,
+    "rasterizer device state, render, shaders": 123,
+    "rasterizer present, main loop": 47,
+    "other": 35,
+    "game, game time, saved films": 70,
+    "players, sound, camera, game_engine, campaign": 141,
+    "bit streams (networking)": 8,
+    "AI (part), physics, cinematics, effects": 140,
+    "HaloScript handlers (hs_*)": 234,
+    "saved games, content catalogue, storage": 10,
+    "model animation": 48,
+    "cinematics, objects, units, vehicles, devices, scenery, weapons": 325,
+    "networking (online, sessions, statistics), saved films": 80,
+    "rasterizer (Xenon), textures": 87,
+    "campaign progress, HUD, GUI screens, profiles": 130,
+    "AI (squads, actors), UI mission list": 232,
+    "AI (rest), CRT": 136,
+    "XAPI fibers, XMemCpy, Direct3D 9 (static lib)": 0,
+    "Havok physics (streams, sockets, memory)": 3,
+    "Havok physics": 0,
+    "Havok physics (debug display, TOI)": 0,
+    "XMA / XAudio": 1,
+    "Havok physics (MOPP, ray casts)": 0
    }
   }
  ]
