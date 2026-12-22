@@ -9,7 +9,7 @@ Rough phases. Each one is a large amount of work; that's fine.
 
 `[x]` done, `[~]` partly done, `[ ]` open, `[-]` deferred or dropped (the
 reason is given). Phases 0-5 are the recompiled release (0.75); phase 6 is
-the native port that follows it.
+the native port that follows it; phase 7, a remaster mode, builds on it.
 
 ## 0. Ground truth
 - [x] Own dump of `default.xex` in `private/`; SHA-1 recorded
@@ -219,28 +219,34 @@ Order: leaves before callers, data owners before data users, and the
 subsystems with the best references first.
 
 ### 6.0 Infrastructure (before replacing anything)
-- [~] Symbol database: `private/re/symbols.csv` built by
-      `tools/re/naming/build_symbols.py` (HaloScript table alignment against
-      H3EK's `halo3_tag_test.exe`, handler callees, hand-identified
-      functions; 1,338 names, 2026-12-09), applied to the Ghidra project
-- [~] Subsystem map: which address ranges are which source files
+- [x] Symbol database: `private/re/symbols.csv` built by
+      `tools/re/naming/build_symbols.py`, applied to the Ghidra project
+      (`tools/re/ghidra/ApplySymbols.java`). 1,338 names on 2026-12-09
+      (HaloScript table alignment against H3EK's `halo3_tag_test.exe`,
+      handler callees, hand-identified functions); 4,991 after naming
+      round 2 (2026-12-22, below). Each name keeps its source and
+      confidence; names the native port chose describe verified behaviour
+      but are not the original symbols (confidence `descriptive`)
+- [x] Subsystem map: which address ranges are which source files
       (`tools/re/subsystems.md`, used by the progress page; from `__FILE__`
-      strings and named functions)
+      strings and named functions). Refreshed 2026-12-22 from the round-2
+      names: code outside every range fell from 5,367 functions to 1,106
 - [x] Bring the tools into the repo (`tools/re/`, 2026-12-09): the
       naming pipeline (`naming/`: HaloScript table alignment against
       `halo3_tag_test.exe`, call graph, derived names, string references,
       PC executable scans), Ghidra scripts (`ghidra/`) and the porting kit
       (`port.py`: listings, constants, return addresses, callers,
       candidates, replay summaries; `markers.py`: branch coverage markers);
-      data stays in `private/` ([tools/re/README.md](https://github.com/george0815/halo-3-recomp/blob/native-port/tools/re/README.md))
-- [~] Type database: structures as C++ headers (`H3Native/types/`), from
-      `halo3_tag_test.exe` (tag field definitions, asserts naming fields)
-      and the retail code; one source of truth, exported to Ghidra.
-      Started 2026-12-09: every game state slot generated from a snapshot
-      and the allocation registry (`game_state_slots.h`, 144 slots, by
-      `tools/re/type_db.py`), data array / object headers and datum handles
-      (`data_array.h`). Left: per-structure fields (objects, units, actors,
-      globals) gathered from the ports, and the Ghidra export
+      data stays in `private/` ([tools/re/README.md](https://github.com/george0815/halo-3-recomp/blob/main/tools/re/README.md))
+- [x] Type database: structures as C++ headers (`H3Native/types/`), one
+      source of truth, exported to Ghidra. Every game state slot
+      (`game_state_slots.h`, 144 slots, `tools/re/type_db.py slots`), data
+      array / object headers and datum handles (`data_array.h`), and every
+      data array field the native replacements read or write
+      (`game_state_fields.h`, `type_db.py fields`: 229 fields in 23 arrays,
+      regenerated as ports add more), exported to Ghidra as structures by
+      `tools/re/ghidra/ApplyTypes.java`. Fields get names as the
+      readability pass (6.3) confirms them
 - [x] Replacement registry: each decompiled function declares the guest
       address it replaces (`H3_REPLACE_*(8209CB80, name, ...)`,
       `H3Native/replace.h`), which overrides the recompiled symbol; each
@@ -250,11 +256,12 @@ subsystems with the best references first.
 - [x] Progress report: functions and bytes replaced and verified, per
       subsystem (`tools/re/progress.py`, the [Port progress](progress.html)
       page)
-- [ ] Naming, round 2: callers and callees of named functions, RTTI
-      vtables (217 classes), tag group constants (4-character group tags
-      in code), string references; matching against `halo3_tag_test.exe`
-      by strings, constants and call shape (it keeps asserts and
-      `__FILE__` paths)
+- [x] Naming, round 2 (2026-12-22): the native replacements' names (2,703),
+      RTTI vtables (`naming/rtti.py`: 217 classes, 183 vtables, 836
+      functions named `Class__vfN` or noted as shared), helpers only one
+      named function calls (115), and notes for the tag groups a function's
+      code names (`naming/tag_groups.py`) and the source files its strings
+      name. Later rounds come with the ports themselves
 
 ### 6.1 Verification harness (the oracle)
 - [x] First check that the recompiled build replays a film identically
@@ -286,7 +293,12 @@ subsystems with the best references first.
       speed in CI-style batch runs (`tools/films/run_film.sh`; masks and
       reference checksums per film). So far one film per campaign mission
       and one multiplayer film (Oddball, recorded with the 60 Hz fixes;
-      `tools/films/README.md`)
+      `tools/films/README.md`). In progress (2026-12-22): sounds that
+      start at a different tick depending on how fast the level loads.
+      Film tests now wait for sounds being read from disk and hold the
+      sound groups' fades until the level starts; Oddball with the
+      replacements on replays identically, on against off up to tick
+      2626. Then: the other films, and new references where needed
 - [x] Function-level traces (2026-11-26): a recording build
       (`-DH3_RECORD_CALLS=ON`) saves guest memory at a few ticks per film
       and every function's distinct calls in those ticks
@@ -300,8 +312,13 @@ subsystems with the best references first.
       the state and compare (for pure and nearly pure functions). Started:
       `H3_CHECK_NATIVE` runs both on every call and compares results and
       stores, `H3_NATIVE_SHADOW` runs the replacement on a copy
-- [ ] Rendering checks: frame captures (`H3_GPU_CAPTURE`, snapshots)
-      compared image by image against the oracle for render-side work
+- [~] Rendering checks: frame captures (`H3_GPU_CAPTURE`, snapshots)
+      compared image by image against the oracle for render-side work.
+      `tools/films/compare_frames.py` compares two runs' pictures at the
+      same level times; film tests that take pictures compile shaders
+      when they are needed, because draws left out while shaders compile
+      in the background changed the pictures (not yet confirmed to make
+      them identical). To do: a set of reference pictures
 
 ### 6.2 Foundations (cseries and engine core)
 The library layer everything else uses; small, well-specified functions,
@@ -464,3 +481,36 @@ Statically linked into the executable; each needs its own answer.
       and GPU), ARM64 (no x86 intrinsics left in game code)
 - [ ] Afterwards (the point of a native port): mod support (tags from
       H3EK), new features, fixes the console version couldn't have
+
+## 7. Remaster mode ("Halo 3 Anniversary" that never was)
+Halo CE and Halo 2 got Anniversary editions with remade visuals; Halo 3
+never did. The goal: a remastered look switchable at any moment with the
+original one (as the Anniversary editions do), without remaking the art by
+hand: the game's own models and textures, improved by the renderer and by
+tools that run on the player's own copy. Nothing from the game is shipped.
+Builds on the native renderer (6.5) and the image checks (6.1): every
+change is compared frame by frame with the original path, which stays the
+reference.
+- [ ] Classic / remastered toggle: both render paths in one build,
+      switched in-game; films and frame checks keep using the classic one
+- [ ] Detail without new art: highest level of detail always, longer
+      LOD and fade distances, higher-resolution shadows, ambient
+      occlusion, anisotropic filtering (internal resolution already
+      scales, phase 5)
+- [ ] Smoother silhouettes: GPU tessellation (PN triangles or Phong
+      tessellation from the existing normals) on chosen draws
+      (characters, weapons, vehicles), keeping hard edges and UV seams
+      sharp (crease detection); after skinning, so animation works;
+      visual only (collision and hitboxes unchanged)
+- [ ] Asset pipeline on the player's copy: a tool that reads the textures
+      and models from their files, upscales textures (AI upscalers),
+      derives height maps from the normal maps (for displacement on the
+      tessellated surfaces) and optionally subdivides meshes once,
+      writing a local cache the game loads; no game data in the
+      repository or the releases
+- [ ] Materials and lighting: physically based materials built from the
+      existing maps, then ray-traced shadows, reflections and global
+      illumination where the GPU supports it
+- [ ] Replacement models: loading community-made models in place of the
+      originals (same skeletons and animations) for those who want to go
+      further than tessellation
