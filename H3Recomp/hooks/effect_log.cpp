@@ -1,3 +1,6 @@
+// In short: For finding faults: writes down whenever an effect (an explosion, sparks, smoke)
+// begins.
+//
 // H3_LOG_EFFECT_STARTS=1 (debugging, determinism): each call of
 // sub_82234688 (an effect's (re)start: draws its random +0x84 from the
 // cosmetic seed, then starts its events) with the thread, game tick, the
@@ -27,6 +30,7 @@ PPC_FUNC(sub_82234688)
     static const bool log = h3::EnvFlag("H3_LOG_EFFECT_STARTS");
     if (log)
     {
+        // Where the effect's data is: 156 bytes for each, in the array that the thread's list names
         uint32_t tls = h3::GuestRef<uint32_t>(ctx.r13.u32);
         uint32_t array = h3::GuestRef<uint32_t>(tls + kEffectSlot);
         uint32_t index = ctx.r3.u32 & 0xFFFF;

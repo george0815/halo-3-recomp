@@ -1,3 +1,6 @@
+// In short: The game only knows the console's controllers. This turns the keyboard, the mouse and
+// any PC controller into those.
+//
 // XInput emulation (input.h). Keyboard and mouse bindings come from the
 // [controls] section of settings.ini (config/settings.h, edited with the
 // launcher; the defaults are listed in the README, "Controls"). Controller
@@ -70,6 +73,7 @@ namespace h3::input
         // Unknown names are reported and skipped.
         void ParseBindings(const config::ControlSettings& controls)
         {
+            // The buttons of a mouse. Everything else is a key, and SDL knows the names of those
             static const struct
             {
                 std::string_view name;
@@ -185,11 +189,14 @@ namespace h3::input
         {
             std::string script = text;
             size_t position = 0;
+            // The script is a list with commas: from-to:button. With an f in front, the numbers are
+            // pictures instead of seconds
             while (position < script.size())
             {
                 size_t comma = script.find(',', position);
                 std::string item = script.substr(position, comma == std::string::npos ? std::string::npos : comma - position);
                 position = comma == std::string::npos ? script.size() : comma + 1;
+                // Where the time ends, and where the button begins
                 size_t dash = item.find('-'), colon = item.find(':');
                 if (dash == std::string::npos || colon == std::string::npos || colon < dash)
                     continue;
@@ -199,6 +206,7 @@ namespace h3::input
                 if (!end.empty() && end[0] == 'f')
                     end = end.substr(1);
                 std::string name = item.substr(colon + 1);
+                // p2.a means button A of the second player
                 uint32_t player = 0;
                 if (name.size() > 3 && name[0] == 'p' && name[1] >= '1' && name[1] <= '4' && name[2] == '.')
                 {
@@ -318,14 +326,17 @@ namespace h3::input
         // unplugged, so players don't swap when someone else's drops out.
         void AssignGamepads()
         {
+            // Which controllers are connected now?
             int count = 0;
             SDL_JoystickID* ids = SDL_GetGamepads(&count);
             for (int i = 0; ids && i < count; i++)
             {
+                // One that somebody has already stays with them
                 bool assigned = std::any_of(g_pads.begin(), g_pads.end(),
                     [&](SDL_Gamepad* pad) { return pad && SDL_GetGamepadID(pad) == ids[i]; });
                 if (assigned)
                     continue;
+                // A new one goes to the first player who has none
                 for (uint32_t player = g_keyboardOwnPlayer ? 1 : 0; player < kMaxPlayers; player++)
                 {
                     if (g_pads[player] || (g_virtualPads & (1u << player)))
@@ -341,6 +352,7 @@ namespace h3::input
         // Adds a gamepad's buttons, triggers and sticks to a state.
         void AddGamepad(GamepadState& state, SDL_Gamepad* pad)
         {
+            // Which button of a PC controller is which one of the Xbox
             struct PadButton
             {
                 SDL_GamepadButton button;
@@ -384,6 +396,7 @@ namespace h3::input
     {
         g_log = EnvFlag("H3_LOG_INPUT");
         g_startTicks = SDL_GetTicks();
+        // From the settings; most can be changed for a test with a switch
         const config::ControlSettings& controls = config::Active().controls;
         ParseBindings(controls);
         g_mouseSensitivity = controls.mouseSensitivity;
@@ -397,6 +410,7 @@ namespace h3::input
         g_toggleCrouch = controls.toggleCrouch;
         g_holdToZoom = controls.holdToZoom;
         g_menuCursor = controls.menuCursor && !EnvFlag("H3_NO_MENU_CURSOR");
+        // For tests: players who are there without a controller
         if (const char* pads = EnvString("H3_VIRTUAL_PADS"))
             for (uint32_t player = 1; player <= std::min<uint32_t>(uint32_t(atoi(pads)), kMaxPlayers - 1); player++)
                 g_virtualPads |= 1u << player;
@@ -452,6 +466,7 @@ namespace h3::input
             // tell a doubled press from the keyboard apart from the game's.
             if (g_log)
                 fprintf(stderr, "[input] key down %s%s\n", SDL_GetScancodeName(event.key.scancode), event.key.repeat ? " (repeat)" : "");
+            // F1 gives the mouse back to the desktop
             if (event.key.scancode == SDL_SCANCODE_F1)
                 if (SDL_Window* window = EventWindow(event))
                     SDL_SetWindowRelativeMouseMode(window, false);
@@ -461,6 +476,7 @@ namespace h3::input
                 fprintf(stderr, "[input] key up %s\n", SDL_GetScancodeName(event.key.scancode));
             break;
         case SDL_EVENT_MOUSE_MOTION:
+            // Only when the mouse belongs to the game: note how far it has moved
             if (SDL_Window* window = EventWindow(event); window && SDL_GetWindowRelativeMouseMode(window))
             {
                 if (g_nativeMouse)
@@ -478,6 +494,7 @@ namespace h3::input
             // scrolling) sends several fractional events per notch, and
             // counting each as a notch switched weapons twice or more.
             // SDL accumulates the fractions into integer_y.
+            // In a menu the wheel moves a slider; in the game it changes the weapon
             if (g_menuMode)
                 g_menuWheelSteps = std::clamp(g_menuWheelSteps + int(event.wheel.integer_y), -8, 8);
             else if (SDL_Window* window = EventWindow(event); window && SDL_GetWindowRelativeMouseMode(window))
@@ -487,6 +504,7 @@ namespace h3::input
             break;
         }
 
+        // Somebody has connected or removed a controller
         if (event.type == SDL_EVENT_GAMEPAD_ADDED)
             AssignGamepads();
         else if (event.type == SDL_EVENT_GAMEPAD_REMOVED)
@@ -511,6 +529,7 @@ namespace h3::input
         {
             SDL_Window* window = SDL_GetKeyboardFocus();
             bool menu = g_menuCursor && hooks::MenuOpen();
+            // A menu has just opened or closed
             if (menu != g_menuMode)
             {
                 if (g_log || EnvFlag("H3_LOG_MENU"))
@@ -518,6 +537,7 @@ namespace h3::input
                 g_menuMode = menu;
                 g_menuWheelSteps = 0;
                 g_menuCursorPlaced = false;
+                // It has opened: let the mouse go, and put it into the middle of the window
                 if (menu && window && SDL_GetWindowRelativeMouseMode(window))
                 {
                     SDL_SetWindowRelativeMouseMode(window, false);
@@ -702,6 +722,7 @@ namespace h3::input
             }
             else if (down && zoomKeys > g_zoomKeys && now >= g_zoomClickUntilNs)
                 g_zoomClickUntilNs = now + kClickNs;  // the next zoom level
+            // The key was let go: zoom out again, when the game had time to zoom in
             else if (!down && g_zoomHeld)
             {
                 g_unzoomPending = true;
@@ -709,6 +730,7 @@ namespace h3::input
                 g_unzoomCheckNs = std::max(now, g_zoomClickUntilNs) + kSettleNs;
             }
             g_zoomKeys = zoomKeys;
+            // Is it still zoomed in? Then ask for one step back, and look again a moment later
             if (g_unzoomPending && now >= g_unzoomCheckNs)
             {
                 if (hooks::Player1Zoomed() && g_unzoomClicks < kMaxUnzoomClicks)
@@ -721,8 +743,10 @@ namespace h3::input
                     g_unzoomPending = false;
             }
             g_zoomHeld = down;
+            // The game sees the button pressed only for a moment for each step
             state.buttons = uint16_t(now < g_zoomClickUntilNs ? state.buttons | kRightThumb : state.buttons & ~kRightThumb);
         }
+        // Keys only know pressed or not, so triggers and sticks are at 0 or at their end
         state.leftTrigger = held(Action::Grenade) ? kTriggerMax : 0;
         state.rightTrigger = held(Action::Fire) ? kTriggerMax : 0;
         state.thumbLX = Axis(held(Action::MoveLeft), held(Action::MoveRight));
@@ -744,6 +768,7 @@ namespace h3::input
         uint32_t unplugged = 0;
         for (const ScriptedPress& press : g_script)
         {
+            // Is this press happening now?
             double at = press.frames ? double(frame) : seconds;
             if (at < press.start || at >= press.end)
                 continue;
@@ -767,6 +792,7 @@ namespace h3::input
             case ScriptedAnalog::MouseDown:
             case ScriptedAnalog::MouseLeft:
             case ScriptedAnalog::MouseRight:
+                // Pretend that somebody moves the mouse
                 if (g_nativeMouse)
                 {
                     std::lock_guard lock(g_lookMutex);
@@ -782,6 +808,7 @@ namespace h3::input
             }
         }
 
+        // Player 1 is always there: with the keyboard
         uint32_t present = 1 | g_virtualPads;
         for (uint32_t player = 0; player < kMaxPlayers; player++)
             if (g_pads[player])
@@ -789,6 +816,7 @@ namespace h3::input
                 AddGamepad(states[player], g_pads[player]);
                 present |= 1u << player;
             }
+        // For tests: pretend that somebody's controller is gone
         present &= ~unplugged | 1u;
         for (uint32_t player = 1; player < kMaxPlayers; player++)
         {
@@ -800,6 +828,7 @@ namespace h3::input
             }
             // What the controller holds, before any of it is kept from the game.
             const GamepadState held = states[player];
+            // BACK and START held together for a while: this player leaves
             constexpr uint16_t kLeaveButtons = kBack | kStart;
             if ((g_joined & bit) && (held.buttons & kLeaveButtons) == kLeaveButtons)
             {
@@ -816,12 +845,15 @@ namespace h3::input
             }
             else
                 g_leaveHeldSinceNs[player] = 0;
+            // START: a new player joins
             if (!(g_joined & bit) && !(g_swallow & bit) && (held.buttons & kStart))
             {
                 g_joined |= bit;
                 g_swallow |= bit;
                 fprintf(stderr, "[input] controller %u joined\n", player + 1);
             }
+            // Somebody who has just joined or left still holds the button. The game shouldn't see
+            // that, so wait until everything is let go
             if (g_swallow & bit)
             {
                 bool idle = held.buttons == 0 && !held.leftTrigger && !held.rightTrigger;
@@ -837,11 +869,14 @@ namespace h3::input
         g_connected.store(g_joined & present);
         g_signedIn.store(g_joined);
 
+        // The game asks from another thread
         std::lock_guard lock(g_mutex);
         for (uint32_t player = 0; player < kMaxPlayers; player++)
         {
             GamepadState& next = states[player];
             GamepadState& last = g_states[player];
+            // The number only goes up when something has changed: by that the game sees whether there
+            // is anything new
             bool changed = next.buttons != last.buttons || next.leftTrigger != last.leftTrigger ||
                 next.rightTrigger != last.rightTrigger || next.thumbLX != last.thumbLX || next.thumbLY != last.thumbLY ||
                 next.thumbRX != last.thumbRX || next.thumbRY != last.thumbRY;
@@ -888,6 +923,7 @@ namespace h3::input
     std::string KeyNameFor(uint16_t button)
     {
         Action action;
+        // First: which action belongs to the button?
         if (button == kLeftTriggerKey)
             action = Action::Grenade;
         else if (button == kRightTriggerKey)
@@ -902,6 +938,7 @@ namespace h3::input
                 return {};
             action = Action(found);
         }
+        // Then: the first key for that action
         const std::vector<std::string>& names = config::Active().controls.bindings[size_t(action)];
         return names.empty() ? std::string() : names.front();
     }

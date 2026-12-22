@@ -1,3 +1,5 @@
+// In short: Turns a key that was pressed into the name by which the settings file knows it.
+//
 // Qt key and mouse events to settings.ini binding names (key_names.h).
 
 #include "key_names.h"
@@ -81,6 +83,7 @@ namespace h3::launcher
     QString BindingNameForKey(const QKeyEvent& event)
     {
         const int key = event.key();
+        // These are on both sides of the keyboard: which one is it?
         switch (key)
         {
         case Qt::Key_Control: return Side(event, kEvdevRightCtrl, "Ctrl");
@@ -90,6 +93,7 @@ namespace h3::launcher
         case Qt::Key_Meta: return Side(event, kEvdevRightMeta, "GUI");
         default: break;
         }
+        // The block of digits on the right
         if (event.modifiers() & Qt::KeypadModifier)
         {
             if (key >= Qt::Key_0 && key <= Qt::Key_9)
@@ -98,6 +102,7 @@ namespace h3::launcher
                 if (entry.key == key)
                     return QString::fromLatin1(entry.name);
         }
+        // Letters and digits have themselves as names
         if ((key >= Qt::Key_A && key <= Qt::Key_Z) || (key >= Qt::Key_0 && key <= Qt::Key_9))
             return QString(QChar(key));
         if (key >= Qt::Key_F1 && key <= Qt::Key_F12)

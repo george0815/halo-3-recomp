@@ -1,3 +1,7 @@
+// In short: The game's function for filling memory with one value. In film tests it also clears a
+// few bytes at the end of an object that the game forgets. It can also write down who fills a
+// certain address, for finding faults.
+//
 // The game's memset (sub_8258E5C0).
 //
 // Film determinism (H3_LOCKSTEP + H3_AUDIO_LOCKSTEP): object memory is
@@ -25,6 +29,7 @@
 
 namespace
 {
+    // The addresses to watch, from H3_LOG_MEMSET_AT: hexadecimal, with commas between them
     const std::vector<uint32_t>& Watched()
     {
         static const std::vector<uint32_t> addresses = [] {

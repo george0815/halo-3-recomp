@@ -1,3 +1,6 @@
+// In short: The game tells the console's graphics chip what to do by writing orders into its
+// memory. This reads the orders one after the other and has them carried out.
+//
 // The command processor (see command_processor.h): reads PM4 packets from
 // the ring buffer on its own thread and executes them. Packet types:
 //   0  write consecutive registers      1  write two registers
@@ -290,6 +293,7 @@ namespace h3::gpu
         {
             auto now = std::chrono::steady_clock::now();
             auto ms = [&](std::chrono::steady_clock::time_point t) { return std::chrono::duration<double, std::milli>(now - t).count(); };
+            // When did the graphics chip last call the game, and has the game come back from that?
             {
                 std::lock_guard lock(g_interruptHistoryMutex);
                 fprintf(stderr, "[gpu]   recent interrupts (source 0 vblank, 1 command processor):");
@@ -303,6 +307,7 @@ namespace h3::gpu
                 }
                 fprintf(stderr, "\n");
             }
+            // And the last commands that we have read
             fprintf(stderr, "[gpu]   last packet headers:");
             for (size_t i = 0; i < kPacketHistory; i++)
                 fprintf(stderr, " %08X", g_packetHistory[(g_packetHistoryNext + i) % kPacketHistory]);
@@ -440,13 +445,17 @@ namespace h3::gpu
         // guest polls them).
         void CpWriteRegister(uint32_t index, uint32_t value)
         {
+            // A number for a shader: note that this group has changed, so that only changed ones are
+            // sent to the graphics card
             if (index - kRegShaderConstantAlu < 2 * kAluConstantsPerStage)
             {
                 g_aluConstantGeneration[(index - kRegShaderConstantAlu) / kAluConstantsPerStage]++;
                 g_aluConstantsHost[index - kRegShaderConstantAlu] = value;
             }
+            // The table that corrects the brightness of the finished picture
             if (index >= kRegDcLutRwIndex && index <= kRegDcLutPwlData)
                 WriteGammaRegister(index, value);
+            // For looking for errors: write down changes in a range that one can choose
             const auto& logRange = LogWriteRange();
             constexpr uint32_t kMaxLoggedWrites = 4096;
             static uint32_t logged = 0;
@@ -457,6 +466,8 @@ namespace h3::gpu
             }
             capture::OnRegisterWrite(index, value);
             WriteRegister(index, value);
+            // The game can ask to have some of these in its memory as well, so that it can see how far
+            // we have come
             if (index >= kRegScratch0 && index <= kRegScratch7)
             {
                 uint32_t scratch = index - kRegScratch0;
@@ -502,11 +513,14 @@ namespace h3::gpu
         // read is skipped at the end.
         void ExecuteType3(Reader& reader, uint32_t header)
         {
+            // What to do, and how many numbers belong to it
             uint32_t opcode = (header >> 8) & 0x7F;
             uint32_t count = ((header >> 16) & 0x3FFF) + 1;
             uint32_t start = reader.Remaining();
             auto consumed = [&] { return start - reader.Remaining(); };
 
+            // The console draws a picture in strips. A command can say "only for these strips": skip
+            // it if it isn't meant for the current one
             if ((header & 1) && (g_binSelect & g_binMask) == 0)
             {
                 capture::OnPredicatedSkip(opcode);
@@ -517,6 +531,7 @@ namespace h3::gpu
             auto setLow = [](uint64_t& value, uint32_t low) { value = (value & 0xFFFFFFFF00000000ull) | low; };
             auto setHigh = [](uint64_t& value, uint32_t high) { value = (value & 0xFFFFFFFFull) | (uint64_t(high) << 32); };
 
+            // Now one case for each kind of command
             switch (opcode)
             {
             case kOpSetBinMask:
@@ -622,6 +637,7 @@ namespace h3::gpu
                     WriteRegister(kRegVgtDmaBase, indexBase);
                     WriteRegister(kRegVgtDmaSize, dmaSize);
                 }
+                // Drawing, or copying the finished picture out of the graphics memory
                 capture::OnDraw(initiator, indexBase, dmaSize & 0xFFFFFF);
                 if ((ReadRegister(kRegRbModeControl) & 7) == kEdramModeCopy)
                     renderer::OnResolve();
@@ -632,6 +648,7 @@ namespace h3::gpu
             case kOpIndirectBuffer:
             case kOpIndirectBufferPfd:
             {
+                // The commands go on at another place: do those first, then come back
                 LogOpcode(opcode, "indirect buffer");
                 uint32_t address = reader.Read();
                 uint32_t length = reader.Read() & 0xFFFFF;
@@ -696,6 +713,7 @@ namespace h3::gpu
             case kOpRegRmw:
             {
                 LogOpcode(opcode, "register read-modify-write");
+                // Change only some bits of a value
                 uint32_t info = reader.Read();
                 uint32_t andMask = reader.Read();
                 uint32_t orMask = reader.Read();
@@ -708,6 +726,7 @@ namespace h3::gpu
             }
             case kOpCondWrite:
             {
+                // Write something, but only if a value is as expected
                 LogOpcode(opcode, "conditional write");
                 uint32_t waitInfo = reader.Read();
                 uint32_t address = reader.Read();
@@ -726,6 +745,7 @@ namespace h3::gpu
             }
             case kOpMemWrite:
             {
+                // Several numbers, one after the other
                 LogOpcode(opcode, "memory write");
                 uint32_t address = reader.Read();
                 for (uint32_t i = 1; i < count; i++, address += 4)
@@ -920,11 +940,13 @@ namespace h3::gpu
             constexpr uint32_t kBusyLogSwaps = 150;
             static double busyWall = 0, busyCpu = 0, idle = 0, lastEnd = 0;
             static uint32_t loggedSwap = 0;
+            // Between the end of the last work and the beginning of this one there was nothing to do
             if (lastEnd)
                 idle += start.wall - lastEnd;
             lastEnd = end.wall;
             busyWall += end.wall - start.wall;
             busyCpu += end.cpu - start.cpu;
+            // Every so many pictures: write down the averages, and begin anew
             uint32_t swaps = g_swapCounter.load();
             if (swaps - loggedSwap >= kBusyLogSwaps)
             {

@@ -1,7 +1,8 @@
-// Field types of tag data in the Xbox 360 cache file layout (big-endian,
-// 32-bit guest addresses), as decompiled-in-place code and the generated
-// layouts (tag_layouts.h, from tools/tagdefs) use them. Sizes are the cache
-// file's; every generated struct static_asserts its size.
+// What a definition ("tag") is made of in the game's memory: lists, names of other definitions, plain bytes. The
+// highest byte of a number comes first, and addresses have 32 bits.
+//
+// The structures of all kinds are in generated/tag_layouts.h; tools have made them (tools/tagdefs). The compiler
+// checks that each has the right size.
 
 #pragma once
 
@@ -12,11 +13,10 @@
 namespace h3::native::tags::layout
 {
 #pragma pack(push, 1)
-    // A string id: namespace set in bits 16+, index in bits 0-15
-    // (cache/cache_file.h resolves them).
+    // A name, stored as a number. The file has a list of all names (cache/cache_file.h can look them up)
     using string_id = be<uint32_t>;
 
-    // A tag block: count elements of T at a guest address.
+    // A list in a definition: how many elements, and where they are
     template <typename T>
     struct tag_block
     {
@@ -26,7 +26,7 @@ namespace h3::native::tags::layout
     };
     static_assert(sizeof(tag_block<int>) == 12);
 
-    // A reference to another tag: its group and datum index (-1: none).
+    // A definition that names another one: its kind and its handle (-1: none)
     struct tag_reference
     {
         be<uint32_t> group;
@@ -36,7 +36,7 @@ namespace h3::native::tags::layout
     };
     static_assert(sizeof(tag_reference) == 16);
 
-    // Raw bytes owned by the tag.
+    // Bytes that belong to a definition
     struct tag_data
     {
         be<int32_t> size;
@@ -47,8 +47,8 @@ namespace h3::native::tags::layout
     };
     static_assert(sizeof(tag_data) == 20);
 
-    // A resource (sound, bitmap, geometry, animation) streamed from the
-    // cache file's resource section: an index into the resource gestalt.
+    // Something large (a sound, a picture, an animation) that is loaded only when it is needed: its number in the
+    // file
     struct pageable_resource
     {
         be<uint32_t> handle;

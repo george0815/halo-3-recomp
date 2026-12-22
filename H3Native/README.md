@@ -1,0 +1,244 @@
+# H3Native: the game, rewritten by hand
+
+This folder holds hand-written C++ versions of Halo 3's functions: the
+native port (phase 6 of the [roadmap](../docs/ROADMAP.md)). Read this page
+first; it explains what a "native" is, how to read one, why some of the code
+looks unusual, and how to add your own.
+
+## The big picture in four sentences
+
+1. Halo 3 shipped as an Xbox 360 program: PowerPC machine code, no source.
+2. XenonRecomp translated every one of its ~22,400 functions into C++ that
+   imitates the processor instruction by instruction (`H3RecompLib/ppc/`,
+   generated, unreadable: `ctx.r11.u64 = ctx.r3.u64 + 12;` line after line).
+3. Each file here replaces some of those generated functions with readable
+   C++ that does the same thing. Such a replacement is called a **native**.
+4. Every native is checked against the generated original (the *oracle*)
+   by replaying thousands of recorded calls through both and comparing every
+   result and every byte written ([Checking a native](#checking-a-native)).
+
+The game still runs on the console's memory layout while this happens:
+natives read and write the same guest memory the original would, in the
+same big-endian format, through small helpers (`Load32`, `Store16`, ...).
+Moving the data itself to normal C++ structures comes later, subsystem by
+subsystem ([roadmap](../docs/ROADMAP.md) 6, "Native").
+
+## Where things are
+
+| Folder | What is in it |
+|---|---|
+| `ai/` | Actors (AI characters), squads, clumps, props (what an actor knows about), paths, behaviours |
+| `cache/` | Reading the game's map files (cache files) |
+| `cinematics/` | Cutscene support |
+| `cseries/` | Basics shared by everything: math, strings, bit vectors, random numbers, the processor's float rules (`ppc_float.h`) |
+| `effects/` | Particle effects, decals, lights spawned by effects |
+| `game/` | Game rules, game time, players, saved films, sessions, and the simulation's small helpers (`simulation_*.cpp`) |
+| `interface/` | HUD and menus |
+| `items/`, `units/`, `vehicles/`, `weapons/` | Those object types |
+| `objects/` | Objects in general (anything placed in the world): positions, parts, animation, attachments; the largest folder |
+| `render/` | The rasterizer's device state (what the GPU is told to do) |
+| `scenario/`, `structures/` | The level: its scenario tag and its BSP (geometry, clusters, portals) |
+| `sound/` | Sound playback state |
+| `tags/` | Tags: the game's data files (`tags.h`, generated layouts in `tags/generated/`) |
+| `types/` | The type database: game state slots and fields (see its README) |
+
+Core headers in this folder:
+
+| File | What it gives you |
+|---|---|
+| `replace.h` | `H3_REPLACE_INT` and friends: declaring a native |
+| `native_helpers.h` | The everyday helpers (`Real`, `Store32`, `True`, `ObjectOf`, `NextRandom`...), each explained; new files include this |
+| `guest_call.h` | `Call(...)`: calling a function that is still generated; `GuestFrame`: stack space for buffers |
+| `native.h` | The switches every native honours (`H3_ORIGINAL`, `H3_CHECK_NATIVE`) |
+| `missed_stores.h` | The checker that catches writes a native forgot |
+| `objects/object_reads.h` | `Load8/16/32`, `LoadFloat`, `Single`, `TlsSlot`, `RawTagAddress` |
+| `cseries/ppc_float.h` | The PowerPC's float rules: `Fctiwz`, `FlushModeOff`, `LoadDouble`, `Srd` |
+
+## Anatomy of a native
+
+A real one (`cseries/geometry_math_calls.cpp`), with every line explained:
+
+```cpp
+// Grows a rectangle until it contains every point.
+//   In:  r3 rectangle {least x, most x, least y, most y}; r4 how many points; r5 points {x, y}
+//   Out: the rectangle, changed in place; r3 unchanged
+// (name unconfirmed)
+H3_REPLACE_INT(82156290, bounds2d_add_points, {
+    uint32_t bounds = ctx.r3.u32, points = ctx.r5.u32;
+    int32_t count = int32_t(ctx.r4.u32);
+    for (int32_t i = 0; i < count; ++i)
+    {
+        uint32_t point = points + uint32_t(i) * 8;
+        if (Real(bounds) > Real(point))
+            Store32(bounds, Load32(point));
+        ...
+    }
+    return bounds;
+})
+```
+
+- **`H3_REPLACE_INT(82156290, bounds2d_add_points, { ... })`** replaces the
+  generated function at address `0x82156290` (its name there is
+  `sub_82156290`). The name is ours: the game kept no names, so most are
+  descriptions of what the code does, marked *(name unconfirmed)*.
+  `INT` means the result goes back in register r3; `H3_REPLACE_FLOAT` /
+  `H3_REPLACE_DOUBLE` return in f1.
+- **`ctx.r3.u32`, `ctx.r4.u32`, `ctx.r5.u32`** are the arguments. The
+  PowerPC passes the first eight integer arguments in registers r3 to r10
+  and floating-point ones in f1 to f13; `ctx` holds them all.
+- **`bounds`, `points`, `point`** are *guest addresses*: 32-bit numbers that
+  point into the console's memory, not C++ pointers. You read and write
+  through helpers: `Load32(address)`, `Store32(address, value)`,
+  `Real(address)` (a float), `Load16`, `Load8`, and so on. They handle the
+  big-endian byte order for you.
+- **`return bounds;`** puts the result in r3. A native may also
+  `return std::nullopt;` to say "I can't handle this case": the original
+  then runs instead. That is how a native leaves odd inputs to the oracle.
+
+Natives that need a function nobody has rewritten yet call it with
+`Call(ctx, base, sub_XXXXXXXX, arg1, arg2, ...)`, which returns its r3 (and
+leaves a float result in `ctx.f1.f64`). Each file declares the ones it calls
+at the top with `PPC_EXTERN_FUNC(sub_XXXXXXXX);`.
+
+### The older form: `H3_REPLACE_STORES`
+
+Many files use `H3_REPLACE_STORES` (or `_STORES_FLOAT`). It does the same job, but writes through an object
+instead of directly, so that a check can compare the list of writes:
+
+| You see | It means |
+|---|---|
+| `stores.Store32(address, value)` | Write to guest memory, and remember the write |
+| `if (run == Run::Check) stores.Watch(address, 12);` | Only when checking: also compare these 12 bytes, even if nothing is written there. It doesn't change what the function does |
+| `address >= 0x10000` | A guard for checks: recordings can contain bad pointers, which must not be watched |
+
+New natives use the plain `H3_REPLACE_INT` and `Store32`: the replay check now sees every write by itself.
+
+## Reading the comments
+
+The comment above a native starts with one plain sentence saying what it does, then lists what goes in and
+what comes out:
+
+```text
+// Picks how long the actor waits before it reacts.
+//   In:  r3 actor handle; r5 range {+40 shortest, +44 longest, in seconds}
+//   Out: actor +2316 = the delay in ticks
+// (name unconfirmed)
+```
+
+When nobody knows yet what something is for, the comment says so. Write new comments this way: first what
+it does for the game, in words a newcomer understands, then the registers and offsets.
+
+Inside the function, comment every step, and say why as well as what: what a mask keeps, why a number is
+multiplied by 16, what a strange constant stands for, why something is rounded twice. For example:
+
+```cpp
+// Bits are kept 32 to a word. i >> 5 (divided by 32) is which word the bit is in, and << 2 (times 4) turns
+// that into bytes
+uint32_t word = objects::Load32(owner + ((uint32_t(i >> 5) + baseWord) << 2));
+```
+
+`H3Native/game/game_time.cpp` is a good file to copy the style from.
+
+Older files use a denser form on one line, `name(r3 actor, r4 out) -> bool: what it does`. They are being
+rewritten file by file. In both forms:
+
+| You see | It means |
+|---|---|
+| `(r3 actor, r4 out)` | The arguments: register and what it holds |
+| `-> bool`, `-> r3`, `-> f1` | What it returns (`-> r3`: whatever r3 holds at the end, often an argument passed back) |
+| `+1196` | Offset 1196 bytes into the thing being described: `actor + 1196` |
+| `s16`, `u8`, `f32` | Signed 16-bit, unsigned 8-bit, 32-bit float field |
+| `{+4 time, +8 count}` | A structure's fields by offset |
+| `TLS 92` | Game state slot 92: a pointer the game keeps per thread to one of its big tables. Slot names and sizes: `types/game_state_slots.h` (92 = actors, 2700 bytes each; 96 = players; 168 = objects) |
+| handle, datum | A reference into such a table: index in the low 16 bits, a "salt" in the high 16 that catches stale references |
+| `NONE` | `0xFFFFFFFF` (-1): no handle / not found |
+| `0x8202251C  // lis -32254 + 9500` | An address in the game's image; the comment shows how the original code builds it (two 16-bit halves), so you can find it in the listing |
+| `sub_820C9B58` | A function that is still generated (not yet rewritten) |
+| `(name unconfirmed)` | The name describes the behaviour; it may not be what Bungie called it |
+| `(name from the game's own list ...)` | The real name: the game has a table of all functions that level scripts can call, and this is one of them (or the one it calls to do the work) |
+
+Fields named by offset (`actor + 1196`) are the code's honest state: the
+structures are still being worked out. `types/game_state_fields.h` lists
+every field the natives use; names come as they are confirmed.
+
+## Why some code looks strange: exactness
+
+A native must produce **bit-for-bit** the same results and writes as the
+original, or saved films (recorded games replayed from inputs) drift. That
+forces a few habits that look odd at first:
+
+- **`Single(x)`** rounds a double to float precision. The PowerPC computes
+  in double and rounds to float after each single-precision instruction;
+  so does the native, at the same points.
+- **`Single(a * b + c)`, never `std::fma`.** The generated code does
+  multiply-add as a plain `a * b + c` in double (not fused), so natives do
+  too.
+- **`if (!(x <= y))` instead of `if (x > y)`.** They differ when a value is
+  NaN (not a number): the comparison is written so NaN takes the same branch
+  the PowerPC's does.
+- **`ppc::FlushModeOff flushModeOff(ctx);`** makes the host's float unit
+  treat tiny (denormal) numbers like the console does, for the block it is
+  in.
+- **`ppc::Fctiwz(x)`**: float to int conversion with the PowerPC's rules for
+  overflow and NaN.
+- **`int16_t(Load16(...))`, `int8_t(Load8(...))`**: sign extension exactly
+  where the original sign-extends.
+- **Writes in the original's order**, even reads that look redundant: the
+  checker compares every byte, and another thread could see the order.
+- **`GuestFrame frame(ctx, base, N)`** reserves stack space where the
+  original had its local buffers, at the same addresses, for callees that
+  write through pointers into them.
+- **`ctx.r4.u32` passed on unchanged, or `ctx.r8.u64` left alone** where the
+  original relied on a register keeping whatever an earlier call left in
+  it. The comment says so when it happens.
+
+## Adding a native
+
+1. **Pick a function.** `python3 tools/re/port.py scan --nodep` lists
+   candidates: functions the recordings call, whose callees are all
+   rewritten or simple. Start small.
+2. **Read the original.** `port.py asm ADDR` shows its PowerPC listing,
+   `port.py fn ADDR` the generated C++, `port.py const lis,offset` a constant,
+   `port.py info ADDR` its callees and how often the recordings call it.
+3. **Write it** in the file of its subsystem (or a new one; the build picks
+   up every `.cpp` here), with the comment above it. Include `native_helpers.h`
+   for the usual helpers; `ai/ai_targets.cpp` is a good file to copy the
+   layout from.
+4. **Build**: `cmake --build build/dev`.
+5. **Check it** (next section). A function no recording calls is
+   unverified: say so in the log.
+6. **Log it** in the batch log (`private/re/port_log.md`; maintainers do
+   this) and rebuild the tool cache: `python3 tools/re/port.py index`.
+
+`tools/re/README.md` describes every tool; `docs/NATIVE_PORT_STATUS.md`
+says where the port stands.
+
+## Checking a native
+
+- **Replay check (every native):** recordings of real play
+  (`tools/films/record_calls.sh`) capture thousands of calls with the
+  memory around them. `tools/films/replay_calls.sh <recording> <names>`
+  runs each recorded call through the native and the original and reports
+  any different result or write (`MISSED STORE`: the original wrote a byte
+  the native did not; `CALLEE STORE`: a function both call wrote something
+  different). Zero differences on every recording is the bar.
+- **Switches:** `H3_ORIGINAL=name1,name2` (or `*`) runs the originals
+  instead of those natives, to bisect a problem; `H3_CHECK_NATIVE=1` runs
+  both on every call in a live game.
+- **Films (after a whole subsystem):** the saved-film library replays
+  complete games and compares every tick's state hash
+  ([testing](../docs/testing.md)).
+
+## Words you will meet
+
+| Word | Meaning |
+|---|---|
+| object | Anything placed in the world (a crate, a weapon, a vehicle, a character's body) |
+| unit | An object that can be controlled: biped (on foot) or vehicle |
+| actor | The AI controlling a unit |
+| squad / clump / prop | AI groups; a clump is actors fighting together; a prop is what an actor knows about another object |
+| tag | One of the game's data files (a weapon's stats, a model, a sound); `'bipd'`, `'weap'` are tag group codes |
+| data array | One of the game's fixed-size tables (actors, objects, effects), reached through a TLS slot |
+| game state | Everything the simulation keeps between ticks; saved films replay it |
+| tick | One simulation step (30 per second in campaign) |
+| BSP | The level's geometry |

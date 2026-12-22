@@ -1,3 +1,5 @@
+// In short: Looks into the game's program file and prints what we need to translate it.
+//
 // h3xexinfo: inspect an Xbox 360 XEX and produce the bits of the XenonRecomp
 // config that can be found mechanically.
 //
@@ -91,6 +93,7 @@ namespace
         if (header == nullptr)
             return libraries;
 
+        // First the names of the modules, one after the other (each filled up to 4 bytes)...
         std::vector<std::string_view> names;
         auto* strings = reinterpret_cast<const char*>(header + 1);
         for (size_t offset = 0; names.size() < header->numImports;)
@@ -99,6 +102,7 @@ namespace
             offset += (names.back().size() + 1 + 3) & ~size_t(3);
         }
 
+        // ...then for each of them the functions that the game takes from it
         auto* library = reinterpret_cast<const Xex2ImportLibrary*>(strings + header->sizeOfStringTable);
         for (std::string_view name : names)
         {
@@ -164,6 +168,7 @@ int main(int argc, char* argv[])
     const char* stubsPath = nullptr;
     const char* dumpPath = nullptr;
 
+    // What has been asked for?
     for (int i = 2; i < argc; i++)
     {
         if (strcmp(argv[i], "--imports") == 0)
@@ -179,6 +184,7 @@ int main(int argc, char* argv[])
         }
     }
 
+    // Read the file, and take it apart
     std::vector<uint8_t> file = LoadFile(xexPath);
     if (file.empty())
     {
@@ -217,6 +223,7 @@ int main(int argc, char* argv[])
             printf("  0x%08zX  %s\n", symbol->address, symbol->name.c_str() + kImportPrefix.size());
     }
 
+    // Some small functions of the console's compiler have to be known. Look for them by their bytes
     printf("\n# Paste into H3RecompLib/config/halo3.toml [main]:\n");
     for (const auto& helper : kHelperPatterns)
     {
@@ -251,6 +258,7 @@ int main(int argc, char* argv[])
 
         // Layout for tools/h3analysis.py, which can't recover it from the
         // flat image (XenonRecomp's loader doesn't keep the PE headers).
+        // Also write down where the pieces are
         std::ofstream layout(std::string(dumpPath) + ".json");
         layout << "{\n  \"base\": " << image.base << ",\n  \"size\": " << image.size << ",\n  \"sections\": [";
         const char* separator = "\n";
@@ -272,6 +280,7 @@ int main(int argc, char* argv[])
         printf("\nWrote image (0x%08X bytes) to %s\n", image.size, dumpPath);
     }
 
+    // Write an empty function for each one that the game takes from the console
     if (stubsPath != nullptr)
     {
         if (!WriteStubs(imports, ModuleImportLibraries(file.data()), stubsPath))

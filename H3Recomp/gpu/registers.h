@@ -1,3 +1,5 @@
+// In short: the numbers of the graphics chip's settings ("registers"), so that the code can call them by name.
+
 #pragma once
 
 #include <cstdint>

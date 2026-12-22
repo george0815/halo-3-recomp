@@ -1,8 +1,6 @@
-// Render reals: a sphere's projected size, an object's LOD fraction and a
-// global lighting scale, decompiled in place (docs/ROADMAP.md 6.3 milestone A;
-// replace.h for the mechanism). The view and the render object stay in
-// guest memory; float ops follow the recompiled code (Single for each
-// single-precision op). Names are guesses.
+// How large something is on the screen, and how exactly it has to be drawn for that. "LOD" is short for "level of detail".
+// And how bright the light of the whole level is.
+// H3Native/README.md explains how to read these functions; names are guesses.
 
 #ifdef H3_HAVE_TAG_LAYOUTS
 
@@ -19,55 +17,45 @@ namespace
     namespace objects = h3::native::objects;
     using objects::Single;
 
-    // Constants in the image (lis + offset, recomputed with python):
-    // 0x82020000 + 9500 = 0x8202251C (0), - 800 = 0x820221FC (1),
-    // 0x82020000 + 17112 = 0x820242D8 (2), 0x820242D8 - 5404 =
-    // 0x82022DBC, 0x82060000 - 31280 = 0x820585D0 (two reals picked by
-    // the sign), 0x82060000 - 30868 = 0x8205876C, 0x82040000 - 21896 =
-    // 0x8203AA78, 0x82830000 + 26832 + 16 = 0x828368E0.
-    constexpr uint32_t kRealZero = 0x8202251C;
-    constexpr uint32_t kRealOne = 0x820221FC;
-    constexpr uint32_t kRealTwo = 0x820242D8;
-    constexpr uint32_t kMinimumDepth = 0x82022DBC;
-    constexpr uint32_t kSignTable = 0x820585D0;
-    constexpr uint32_t kSplitScreenScale = 0x8205876C;
-    constexpr uint32_t kMinimumLodScale = 0x8203AA78;
-    constexpr uint32_t kLodScale = 0x828368E0;
+    constexpr uint32_t kRealZero = 0x8202251C;  // 0.0
+    constexpr uint32_t kRealOne = 0x820221FC;  // 1.0
+    constexpr uint32_t kRealTwo = 0x820242D8;  // 2.0
+    constexpr uint32_t kMinimumDepth = 0x82022DBC;  // 0.1
+    constexpr uint32_t kSignTable = 0x820585D0;  // {-1, 1}: the sign, by whether a number is below 0
+    constexpr uint32_t kSplitScreenScale = 0x8205876C;  // 1.333
+    constexpr uint32_t kMinimumLodScale = 0x8203AA78;  // 0.001
+    constexpr uint32_t kLodScale = 0x828368E0;  // a setting: how soon details go away
 
-    // Guest globals: the current view (lis -32116 = 0x828C0000 + 18140),
-    // the default LOD pixel range (lis -32140 = 0x82740000 + 23856, + 4),
-    // and a lazily initialized structure (sub_824470D0: its flag at lis
-    // -32132 = 0x827C0000 + 24840, the structure at lis -31974 =
-    // 0x831A0000 - 23188).
-    constexpr uint32_t kCurrentView = 0x828C46DC;
-    constexpr uint32_t kDefaultLodHigh = 0x82745D30;
-    constexpr uint32_t kDefaultLodLow = 0x82745D34;
-    constexpr uint32_t kLazyInitPending = 0x827C6108;
-    constexpr uint32_t kLazyStructure = 0x8319A56C;
-    constexpr uint32_t kGlobalScenario = 0x827CFF08;
+    constexpr uint32_t kCurrentView = 0x828C46DC;  // what is drawn now: the camera (+332 where, +344 forward, +356 up), and for whom
+    constexpr uint32_t kDefaultLodHigh = 0x82745D30;  // from which size on (in pixels) it is fully there
+    constexpr uint32_t kDefaultLodLow = 0x82745D34;  // below which size (in pixels) it isn't there at all
+    constexpr uint32_t kLazyInitPending = 0x827C6108;  // whether something still has to be set up
+    constexpr uint32_t kLazyStructure = 0x8319A56C;  // made when it is needed for the first time
+    constexpr uint32_t kGlobalScenario = 0x827CFF08;  // the level's definition (the "scenario")
 
+    // Reads a float from the game's memory
     double Real(uint32_t address) { return double(objects::LoadFloat(address)); }
 
-    // sub_821570A8(r3 view, r4 point, f1 radius): the radius over the
-    // point's depth along the view's +12/+24/+36 axis (+48 offset; its
-    // absolute value through the sign table and fsel, at least
-    // 0x82022DBC) times the view's +188 scale (times 0x8205876C with the
-    // output user's +5 byte set and the lazy structure's +12 word 0) and 2.
-    // nullopt while the lazy structure isn't initialized (the original
-    // would initialize it).
+    // How large something looks from the camera: its radius divided by how far in front of the camera it is,
+    // times the camera's own factor. With a split screen it's less. No value when something still has to be set
+    // up: then the original function handles it
     std::optional<double> ProjectedSize(const PPCContext& ctx, uint32_t view, uint32_t point, double radius)
     {
+        // How far is it in front of the camera?
         double depth = Single(Real(view + 24) * Real(point + 4));
         depth = Single(Real(view + 36) * Real(point + 8) + depth);
         depth = Single(Real(view + 12) * Real(point) + depth);
         depth = Single(depth + Real(view + 48));
+        // Without the sign, and not 0: we divide by it
         bool negative = depth < Real(kRealZero);
         double select = Real(kSignTable + (negative ? 0 : 4));
         double distance = select >= 0.0 ? depth : -depth;
         double minimum = Real(kMinimumDepth);
         if (!(distance > minimum))
             distance = minimum;
+        // How large something is that is 1 away; by the lens and the screen
         double scale = Real(view + 188);
+        // With a split screen it's less
         uint32_t user = objects::TlsSlot(ctx, 184);  // output user players
         if (user != 0 && objects::Load8(user + 5) != 0)
         {
@@ -76,14 +64,17 @@ namespace
             if (objects::Load32(kLazyStructure + 12) == 0)
                 scale = Single(scale * Real(kSplitScreenScale));
         }
+        // Twice as far away is half as large
         double size = Single(scale / distance);
         size = Single(size * radius);
         return Single(size * Real(kRealTwo));
     }
 }
 
-// render_get_projected_size(r3 view, r4 point, f1 radius) -> the sphere's
-// size on screen (sub_821570A8, above; name unconfirmed).
+// Gives how large a ball is on the screen.
+//   In:  r3 view; r4 middle; f1 radius
+//   Out: f1 = how many pixels
+// (name unconfirmed)
 H3_REPLACE_FLOAT(821570A8, render_get_projected_size, {
     std::optional<double> size = ProjectedSize(ctx, ctx.r3.u32, ctx.r4.u32, ctx.f1.f64);
     if (!size)
@@ -91,29 +82,27 @@ H3_REPLACE_FLOAT(821570A8, render_get_projected_size, {
     return float(*size);
 })
 
-// render_object_get_lod_fraction(r3 render object, r4 bsp index) -> 0..1:
-// the pixel range (high, low) is the defaults, the bsp's (scenario +24,
-// 108 bytes: s16 +68 / +70, when high > 0 and above low) or the
-// object's (s16 +108 / +110, when high > 0 and not below low); 1 without
-// a range (high <= 0 or below low) or a view; else the object's
-// projected size (sub_821570A8 on the view's +468, the object's +64
-// point and +76 radius), truncated, times the LOD scale (0x828368E0
-// clamped to 0x8203AA78..1), truncated, mapped from low..high to 0..1
-// (high == low: 1 at or above it, else 0) (name unconfirmed).
+// Gives how much something is to be seen by its size on the screen: small things far away fade out.
+//   In:  r3 thing {+64 middle, +76 radius, +108 its own two sizes}; r4 part of the level (BSP)
+//   Out: f1 = 0 not to be seen, to 1 fully
+// (name unconfirmed)
 H3_REPLACE_FLOAT(82156ED0, render_object_get_lod_fraction, {
     uint32_t object = ctx.r3.u32;
     uint32_t scenario = objects::Load32(kGlobalScenario);
     uint32_t bsp = objects::Load32(scenario + 24) + ctx.r4.u32 * 108;
     float one = objects::LoadFloat(kRealOne);
     uint32_t view = objects::Load32(kCurrentView);
+    // From which size on is it fully there, and below which not at all? The usual ones...
     int32_t high = int32_t(objects::Load32(kDefaultLodHigh)), low = int32_t(objects::Load32(kDefaultLodLow));
     int32_t a = objects::LoadS16(bsp + 68);
+    // ... those of this part of the level...
     if (a > 0)
     {
         int32_t b = objects::LoadS16(bsp + 70);
         if (a > b)
             high = a, low = b;
     }
+    // ... or its own
     a = objects::LoadS16(object + 108);
     if (a > 0)
     {
@@ -121,8 +110,10 @@ H3_REPLACE_FLOAT(82156ED0, render_object_get_lod_fraction, {
         if (!(a < b))
             high = a, low = b;
     }
+    // There is no such range
     if (high <= 0 || high < low)
         return one;
+    // A setting for all
     double scale = Real(kMinimumLodScale), lodScale = Real(kLodScale);
     if (lodScale > scale)
         scale = lodScale < double(one) ? lodScale : double(one);
@@ -132,11 +123,13 @@ H3_REPLACE_FLOAT(82156ED0, render_object_get_lod_fraction, {
     std::optional<double> size = ProjectedSize(ctx, view + 468, object + 64, Real(object + 76));
     if (!size)
         return std::nullopt;
+    // How large is it?
     int32_t pixels = objects::TruncateToInt32(*size);
     pixels = objects::TruncateToInt32(Single(double(float(double(int64_t(pixels)))) * scale));
     float zero = objects::LoadFloat(kRealZero);
     if (high == low)
         return pixels >= high ? one : zero;
+    // In between: evenly
     double fraction = Single(double(float(double(int64_t(int32_t(uint32_t(pixels) - uint32_t(low)))))) / range);
     if (fraction > double(zero) && !(fraction < double(one)))
         return one;
@@ -145,24 +138,22 @@ H3_REPLACE_FLOAT(82156ED0, render_object_get_lod_fraction, {
     return float(fraction);
 })
 
-PPC_EXTERN_FUNC(sub_8216BCE0);  // (r3 exposure settings) -> f1 (recompiled; pure but for pow's errno)
+PPC_EXTERN_FUNC(sub_8216BCE0);  // (r3 exposure settings) -> f1
 
-// global_lighting_get_scale(r3 index, r7 out real) -> r3: out = 0x82032938
-// (lis -32253 = 0x82030000 + 10552), then for the scenario's Global
-// Lighting tag (datum at +1772; +0 count, +4 reals) entry above 0 and a
-// current view (10720 bytes from 0x830EB500 (lis -31985 = 0x830F0000 -
-// 19200) by the index at 0x829E7EA0 + 0x30E70 -> +0x2FC48): out =
-// sqrt(entry / the view's exposure: sub_8216BCE0 on its +664 pointer +
-// 228 with the output user's +5 byte set, else its +668 real); r3 = what
-// sub_8216BCE0 left on that path (name unconfirmed).
+// Gives by how much the light of the whole level is made brighter or darker, so that it fits how bright the picture
+// is.
+//   In:  r3 which entry; r7 where to put it (-1 when there is none)
+//   Out: r3 is what the original leaves there
+// (name unconfirmed)
 H3_REPLACE_STORES(82149A20, global_lighting_get_scale, {
-    constexpr uint32_t kRealDefault = 0x82032938;
-    constexpr uint32_t kViewIndexGlobals = 0x829E7EA0;  // lis -32098 = 0x829E0000 + 32416
-    constexpr uint32_t kViews = 0x830EB500;
+    constexpr uint32_t kRealDefault = 0x82032938;  // -1.0
+    constexpr uint32_t kViewIndexGlobals = 0x829E7EA0;  // which picture is drawn now
+    constexpr uint32_t kViews = 0x830EB500;  // the pictures that are drawn, 10720 bytes each
     uint32_t index = ctx.r3.u32, out = ctx.r7.u32;
     if (run == h3::native::Run::Check && out >= 0x10000)
         stores.Watch(out, 4);
     stores.Store32(out, objects::FloatRegisterBits(objects::Load32(kRealDefault)));
+    // The level's file can have a list for this
     uint32_t datum = objects::Load32(objects::Load32(kGlobalScenario) + 1772);
     if (datum == 0xFFFFFFFF)
         return index;
@@ -172,6 +163,7 @@ H3_REPLACE_STORES(82149A20, global_lighting_get_scale, {
     double value = Real(objects::Load32(tag + 4) + index * 4);
     if (!(value > Real(kRealZero)))
         return index;
+    // How bright is the picture that is drawn now?
     uint32_t viewIndex = objects::Load32(objects::Load32(kViewIndexGlobals + 0x30E70) + 0x2FC48);
     uint32_t view = viewIndex * 10720 + kViews;
     if (view == 0)
@@ -181,6 +173,7 @@ H3_REPLACE_STORES(82149A20, global_lighting_get_scale, {
     double exposure;
     if (user != 0 && objects::Load8(user + 5) != 0)
     {
+        // With a split screen ask another function
         h3::native::GuestFrame frame(ctx, base, 32);  // the original's r1 (entry - 112)
         r3 = h3::native::Call(ctx, base, sub_8216BCE0, objects::Load32(view + 664) + 228);
         exposure = ctx.f1.f64;

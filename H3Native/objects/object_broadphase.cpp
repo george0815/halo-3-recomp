@@ -1,11 +1,11 @@
-// Object broadphase pointer fixups (docs/ROADMAP.md 6.4 simulation,
-// objects): the object_broadphase game state block (TLS 192, set by
-// sub_82332D70 / sub_82333248 before they call this) holds pointers into
-// itself, rebuilt whenever the block is mapped in; 82332D70 sets the slot
-// and tail-calls the fixup (FixupPointers, inlined). Decompiled as
-// H3_REPLACE_STORES (replace.h): every store is recorded, through an
-// overlay since the original reads back what it stored. Names are
-// guesses ("name unconfirmed").
+// Pointers of the physics engine's list of who could touch whom.
+//
+// That list (the "broadphase") sorts all objects by place, so that only those near each other have to be compared. It lies
+// in one block of memory that is saved and loaded as a whole. The block can be at another address then, so all addresses
+// in it have to be put right.
+//
+// These versions keep what they want to change in "stores", and it is written at the end.
+// H3Native/README.md explains how to read these functions; names are guesses.
 
 #include "cseries/store_overlay.h"
 #include "objects/object_reads.h"
@@ -20,19 +20,19 @@ namespace
     using h3::native::Run;
     using h3::native::cseries::StoreOverlay;
 
-    // Offsets in the block (lis / addis + addi as the listing builds them).
-    constexpr uint32_t kConnected = 0x321CC;     // byte: lis 3 | 8652; 0 = nothing to fix
-    constexpr uint32_t kBlockCount = 160;        // s32
-    constexpr uint32_t kBlockTable = 168;        // = block + 0x220B4 (addis 2 + 8372), 16-byte entries
+    // Where things are in the block. It holds tables, and addresses of those tables
+    constexpr uint32_t kConnected = 0x321CC;  // a byte; 0: nothing has to be put right
+    constexpr uint32_t kBlockCount = 160;        // how many entries the block table has
+    constexpr uint32_t kBlockTable = 168;        // the address of the block table (16 bytes per entry)
     constexpr uint32_t kBlockTableAt = 0x220B4;
-    constexpr uint32_t kBlocksAt = 0x221B4;      // addis 2 + 8628: 4096-byte blocks, entry +4 points at each
-    constexpr uint32_t kCellTable = 112;         // = block + 176, 16-byte cells, +12 a pointer to fix
-    constexpr uint32_t kCellCount = 116;         // s32
-    constexpr uint32_t kPointer124 = 124;        // = block + 0x80B0 (addis 1 - 32592)
-    constexpr uint32_t kPointer136 = 136;        // = block + 0xC0B0 (addis 1 - 16208)
-    constexpr uint32_t kPointer148 = 148;        // = block + 0x100B0 (addis 1 + 176)
-    constexpr uint32_t kNodeBase = 0x220B0;      // lis 2 | 8368: the 28-byte nodes' old base, = block + 0x140B0 after
-    constexpr uint32_t kNodesAt = 0x140B0;       // addis 1 + 16560 = 2932 * 28
+    constexpr uint32_t kBlocksAt = 0x221B4;      // the blocks, 4096 bytes each; every entry's +4 points at its own
+    constexpr uint32_t kCellTable = 112;         // the address of the cells (16 bytes each, +12 is an address to put right)
+    constexpr uint32_t kCellCount = 116;         // how many cells
+    constexpr uint32_t kPointer124 = 124;        // the address of what is at block + 0x80B0
+    constexpr uint32_t kPointer136 = 136;        // the address of what is at block + 0xC0B0
+    constexpr uint32_t kPointer148 = 148;        // the address of what is at block + 0x100B0
+    constexpr uint32_t kNodeBase = 0x220B0;  // where the nodes (28 bytes each) began the last time
+    constexpr uint32_t kNodesAt = 0x140B0;       // where the nodes begin now
     constexpr uint32_t kNodeBytes = 28;
     constexpr uint32_t kNodeFirst = 2932;
 
@@ -44,26 +44,30 @@ namespace
 
 namespace
 {
-    // 82332D90 object_broadphase_fixup_pointers(block) through memory:
-    // false (decline) for a count past kMaxCount. Frameless; r3 kept.
+    // Puts all addresses in the block right. False: let the original function handle it
     bool FixupPointers(GuestStores& stores, Run run, StoreOverlay& memory, uint32_t block)
     {
+        // Nothing in it yet
         if (memory.Load8(block + kConnected) == 0)
             return true;
         if (run == Run::Check && block >= 0x10000)
             stores.Watch(block + kCellTable, 40);
+        // The tables are always at the same places in the block
         memory.Store32(block + kBlockTable, block + kBlockTableAt);
         for (int32_t i = 0; i < int32_t(memory.Load32(block + kBlockCount)); i++)
         {
             if (i >= kMaxCount)
                 return false;
+            // Each entry points to its own 4096 bytes
             uint32_t entry = memory.Load32(block + kBlockTable) + uint32_t(i) * 16;
             memory.Store32(entry + 4, block + kBlocksAt + uint32_t(i) * 4096);
         }
+        // More tables
         memory.Store32(block + kCellTable, block + 176);
         memory.Store32(block + kPointer124, block + 0x80B0);
         memory.Store32(block + kPointer148, block + 0x100B0);
         memory.Store32(block + kPointer136, block + 0xC0B0);
+        // Each cell has an entry of 16 bytes
         for (int32_t i = 0; i < int32_t(memory.Load32(block + kCellCount)); i++)
         {
             if (i >= kMaxCount)
@@ -71,28 +75,27 @@ namespace
             uint32_t cell = memory.Load32(block + kCellTable) + uint32_t(i) * 16;
             if (i == 0)
                 continue;
+            // Is it an address at all? The lowest bit marks other things
             uint32_t pointer = memory.Load32(cell + 12);
             if (pointer == 0 || (pointer & 1) != 0)
                 continue;
+            // Which node was it? The old address minus the old beginning, divided by 28 (by a trick with a
+            // multiplication); and from that the new address
             uint32_t offset = pointer - memory.Load32(block + kNodeBase);
             uint32_t high = uint32_t((uint64_t(offset) * 0x24924925u) >> 32);
             uint32_t node = ((((offset - high) >> 1) + high) >> 4) + kNodeFirst;
             memory.Store32(cell + 12, node * kNodeBytes + block);
         }
+        // Note the new beginning for the next time
         memory.Store32(block + kNodeBase, block + kNodesAt);
         return true;
     }
 }
 
-// object_broadphase_fixup_pointers(r3 block): when byte +0x321CC is set,
-// +168 = block + 0x220B4 and each of the +160 count table entries' +4 =
-// block + 0x221B4 + 4096 * i; +112 / +124 / +136 / +148 = block + 176 /
-// 0x80B0 / 0xC0B0 / 0x100B0; every cell (+116 count, 16 bytes at +112)
-// but the first whose +12 is nonzero and even is rebased from the old
-// node base (+0x220B0) to block + 28 * (2932 + (old - base) / 28) (the
-// divide by 7 via mulhwu 0x24924925, then >> 2 more); then +0x220B0 =
-// block + 0x140B0. Counts are re-read each step, as the original does. r3
-// as it came (name unconfirmed).
+// Puts all addresses in the block right, after it was loaded.
+//   In:  r3 block
+//   Out: r3 as it came
+// (name unconfirmed)
 H3_REPLACE_STORES(82332D90, object_broadphase_fixup_pointers, {
     StoreOverlay memory(stores);
     if (!FixupPointers(stores, run, memory, ctx.r3.u32))
@@ -100,14 +103,18 @@ H3_REPLACE_STORES(82332D90, object_broadphase_fixup_pointers, {
     return ctx.r3.u32;
 })
 
-// object_broadphase_set(r3 block) -> r3: TLS 192 = r3; a block -> 82332D90
-// on it (a tail call) (name unconfirmed).
+// Tells the game where the block is, and puts its addresses right.
+//   In:  r3 block, or 0 for none
+//   Out: r3 as it came
+// (name unconfirmed)
 H3_REPLACE_STORES(82332D70, object_broadphase_set, {
     uint32_t block = ctx.r3.u32;
     StoreOverlay memory(stores);
+    // Its address goes into the thread's list of addresses, where the game looks for it
     memory.Store32(memory.Load32(ctx.r13.u32) + kBroadphaseSlot, block);
     if (block == 0)
         return block;
+    // The block has addresses of its own parts in it. It may have moved, so work them out again
     if (!FixupPointers(stores, run, memory, block))
         return std::nullopt;
     return block;

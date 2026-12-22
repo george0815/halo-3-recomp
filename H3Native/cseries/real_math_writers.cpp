@@ -1,17 +1,10 @@
-// Real math writers (docs/ROADMAP.md 6.4 simulation; cseries-shaped math
-// called from object / AI code): a quaternion product, axis-angle
-// rotation matrices (3x3 and scaled 4x3), a closest point on a segment, a
-// quantized bounds dequantize, a byte-average pair, a plane record built
-// through matrix4x3_transform_plane and a word bit iterator, decompiled as
-// H3_REPLACE_STORES (replace.h). Float steps follow the listings one
-// single-precision rounding at a time (fmadds / fmsubs / fnmsubs as the
-// recompiler writes them: the double expression, then rounded); NaN per
-// `fcmpu` + branch sense; operand order kept (it decides which NaN
-// propagates). 820BA9B8 inlines the verified native 820BAAE8 as that
-// computes it (NaN declines as there), so no body calls anything. Float
-// natives decline when the host is in flush mode (ppc::FlushModeOn). Reads
-// that follow a store go through a StoreOverlay; known stack writes are
-// recorded. Names are guesses ("name unconfirmed").
+// Mathematics with vectors, matrices and quaternions (a way to write a rotation with four numbers).
+//
+// These versions follow the original step by step, in the same order: each step is rounded, and another order would give
+// a slightly different last digit. That is why the variables have the names of the processor's registers (f0, f1...).
+//
+// These versions keep what they want to change in "stores", and it is written at the end.
+// H3Native/README.md explains how to read these functions; names are guesses.
 
 #include "cseries/ppc_float.h"
 #include "cseries/store_overlay.h"
@@ -31,26 +24,24 @@ namespace
     using objects::Single;
     using objects::SingleBits;
 
-    // lis -32254 (0x82020000) + 8700: 1.0; + 9500: 0.0.
-    constexpr uint32_t kRealOne = 0x820221FC;
-    constexpr uint32_t kRealZero = 0x8202251C;
-    // lis -32256 (0x82000000) + 2868: 1 / 65535.
-    constexpr uint32_t kHalfwordScale = 0x82000B34;
-    // lis -32250 (0x82060000) - 31104: 1 / 1020 (four bytes' sum -> 0..1).
-    constexpr uint32_t kFourBytesScale = 0x82058680;
+    constexpr uint32_t kRealOne = 0x820221FC;  // 1.0
+    constexpr uint32_t kRealZero = 0x8202251C;  // 0.0
+    constexpr uint32_t kHalfwordScale = 0x82000B34;  // 1 / 65535
+    constexpr uint32_t kFourBytesScale = 0x82058680;  // 1 / 1020
 
     double Real(const StoreOverlay& memory, uint32_t address) { return double(memory.LoadFloat(address)); }
+    // Reads a float from the game's memory
     double Real(uint32_t address) { return double(objects::LoadFloat(address)); }
     void StoreReal(StoreOverlay& memory, uint32_t address, double value) { memory.Store32(address, SingleBits(value)); }
 
-    // A leaf with a frame (mflr; stw r12,-8(r1); stwu r1,-bytes(r1)).
+    // What a function leaves on the stack when it starts: where to return to, and where the stack was before
     void StoreFrame(GuestStores& stores, const PPCContext& ctx, uint32_t bytes)
     {
         stores.Store32(ctx.r1.u32 - 8, uint32_t(ctx.lr));
         stores.Store32(ctx.r1.u32 - bytes, ctx.r1.u32);
     }
 
-    // lwz x 4 then stw x 4 (raw words).
+    // Copies four numbers. All are read before the first is written, as in the original: the two places may overlap
     void Copy16(StoreOverlay& memory, uint32_t to, uint32_t from)
     {
         uint32_t w0 = memory.Load32(from + 0), w1 = memory.Load32(from + 4);
@@ -62,24 +53,23 @@ namespace
     }
 }
 
-// quaternion_multiply(r3 a, r4 b, r5 out) -> r3: out = a x b (i, j, k,
-// w at +0..+12). An input that IS out is first copied to -16(r1) (raw
-// words, recorded) and read from there; when both are, the second copy
-// lands on the first (as the original). r3 = a's address as used (the
-// stack copy when it was moved) (name unconfirmed).
+// Puts two rotations together: first b, then a.
+//   In:  r3 a; r4 b; r5 where to put the result
+//   Out: r3 is what the original leaves there
+// (name unconfirmed)
 H3_REPLACE_STORES(820FE1F0, quaternion_multiply, {
     if (ppc::FlushModeOn())
         return std::nullopt;
     uint32_t a = ctx.r3.u32, b = ctx.r4.u32, out = ctx.r5.u32;
     uint32_t copy = ctx.r1.u32 - 16;
-    // A NaN or infinite input: which NaN comes out (its sign: x86 makes
-    // 0xFFC00000 where the PowerPC makes 0x7FC00000, and passes on the
-    // operand the host compiler happened to put first) isn't the original's,
-    // so the original runs.
+    // "Not a number" (NaN) or infinity: they can come out with different bits here than on the console. Let the
+    // original function handle it
     for (uint32_t o = 0; o < 16; o += 4)
+        // With "not a number" ours could be another kind of it: let the original function handle it
         if (!std::isfinite(objects::LoadFloat(a + o)) || !std::isfinite(objects::LoadFloat(b + o)))
             return std::nullopt;
     StoreOverlay memory(stores);
+    // The result goes over one of the two: work with a copy
     if (a == out)
     {
         Copy16(memory, copy, a);
@@ -92,20 +82,24 @@ H3_REPLACE_STORES(820FE1F0, quaternion_multiply, {
     }
     auto A = [&](uint32_t o) { return Real(memory, a + o); };
     auto B = [&](uint32_t o) { return Real(memory, b + o); };
+    // x
     double f0 = Single(B(8) * A(4));
     f0 = Single(B(12) * A(0) + f0);
     f0 = Single(A(12) * B(0) + f0);
     f0 = Single(ppc::Fnmsub(B(4), A(8), f0));
+    // y
     StoreReal(memory, out + 0, f0);
     f0 = Single(B(12) * A(4));
     f0 = Single(A(8) * B(0) + f0);
     f0 = Single(A(12) * B(4) + f0);
     f0 = Single(ppc::Fnmsub(A(0), B(8), f0));
+    // z
     StoreReal(memory, out + 4, f0);
     f0 = Single(B(4) * A(0));
     f0 = Single(B(12) * A(8) + f0);
     f0 = Single(A(12) * B(8) + f0);
     f0 = Single(ppc::Fnmsub(B(0), A(4), f0));
+    // w: how far it turns
     StoreReal(memory, out + 8, f0);
     f0 = Single(A(0) * B(0));
     f0 = Single(B(12) * A(12) - f0);
@@ -115,17 +109,17 @@ H3_REPLACE_STORES(820FE1F0, quaternion_multiply, {
     return a;
 })
 
-// matrix3x3_from_axis_angle(r3 out, r4 axis, f1 sine, f2 cosine) -> r3
-// as it came: the rotation about the unit axis (Rodrigues: diagonal
-// a^2 + (1 - a^2) cos, off-diagonal a b (1 - cos) -+ c sin), the
-// off-diagonal pairs stored first as the shared product and then
-// overwritten, as listed (name unconfirmed).
+// Makes a matrix that turns around an axis.
+//   In:  r3 matrix (9 numbers); r4 axis, 1 long; f1 sine of the angle; f2 its cosine
+//   Out: r3 as it came
+// (name unconfirmed)
 H3_REPLACE_STORES(8212BEC8, matrix3x3_from_axis_angle, {
     if (ppc::FlushModeOn())
         return std::nullopt;
     uint32_t out = ctx.r3.u32, axis = ctx.r4.u32;
     double f1 = ctx.f1.f64, f2 = ctx.f2.f64;
     StoreOverlay memory(stores);
+    // Rodrigues' formula. On the diagonal: x * x + (1 - x * x) * cosine, the same for y and z
     double f13 = Real(memory, axis + 0);
     double f9 = Single(f13 * f13);
     double f11 = Real(memory, axis + 4);
@@ -135,16 +129,20 @@ H3_REPLACE_STORES(8212BEC8, matrix3x3_from_axis_angle, {
     f10 = Single(f10 * f10);
     double f0 = Real(kRealOne);
     f11 = Single(f11 * f1);
+    // What is needed several times: 1 - cosine, and each axis times the sine
     double f12 = Single(f0 - f2);
     f13 = Single(f13 * f1);
+    // And 1 minus each square
     double f6 = Single(f0 - f9);
     double f5 = Single(f0 - f8);
     f0 = Single(f0 - f10);
     f9 = Single(f6 * f2 + f9);
     StoreReal(memory, out + 0, f9);
+    // Beside it: x * y * (1 - cosine), once minus and once plus z * sine
     f9 = Real(memory, axis + 4);
     f8 = Single(f5 * f2 + f8);
     f6 = Real(memory, axis + 0);
+    // x * y * (1 - cosine), and z * sine is in f7
     f9 = Single(f9 * f6);
     StoreReal(memory, out + 16, f8);
     f10 = Single(f0 * f2 + f10);
@@ -155,6 +153,7 @@ H3_REPLACE_STORES(8212BEC8, matrix3x3_from_axis_angle, {
     StoreReal(memory, out + 12, f0);
     f9 = Single(f9 + f7);
     StoreReal(memory, out + 4, f9);
+    // The same for x and z...
     f0 = Real(memory, axis + 8);
     f9 = Real(memory, axis + 0);
     f0 = Single(f0 * f9);
@@ -166,8 +165,10 @@ H3_REPLACE_STORES(8212BEC8, matrix3x3_from_axis_angle, {
     StoreReal(memory, out + 24, f0);
     f11 = Single(f10 - f11);
     StoreReal(memory, out + 8, f11);
+    // ... and for y and z
     f0 = Real(memory, axis + 8);
     f11 = Real(memory, axis + 4);
+    // y * z * (1 - cosine), and x * sine is in f13
     f0 = Single(f0 * f11);
     f0 = Single(f0 * f12);
     StoreReal(memory, out + 20, f0);
@@ -179,16 +180,17 @@ H3_REPLACE_STORES(8212BEC8, matrix3x3_from_axis_angle, {
     return ctx.r3.u32;
 })
 
-// matrix4x3_from_axis_angle(r3 out, r4 axis, f1 sine, f2 cosine) -> r3
-// as it came: scale +0 = 1.0, the 3x3 rotation at +4..+36 (as 8212BEC8,
-// one slot later; the last sum is f13 + f12 here), position +40..+48 =
-// 0.0 (stored 48, 44, 40) (name unconfirmed).
+// Makes a whole matrix (size, rotation, position) that turns around an axis: size 1, position 0.
+//   In:  r3 matrix (13 numbers); r4 axis, 1 long; f1 sine of the angle; f2 its cosine
+//   Out: r3 as it came
+// (name unconfirmed)
 H3_REPLACE_STORES(8212C528, matrix4x3_from_axis_angle, {
     if (ppc::FlushModeOn())
         return std::nullopt;
     uint32_t out = ctx.r3.u32, axis = ctx.r4.u32;
     double f1 = ctx.f1.f64, f2 = ctx.f2.f64;
     StoreOverlay memory(stores);
+    // As above
     double f13 = Real(memory, axis + 0);
     double f8 = Single(f13 * f13);
     double f11 = Real(memory, axis + 4);
@@ -199,6 +201,7 @@ H3_REPLACE_STORES(8212C528, matrix4x3_from_axis_angle, {
     f11 = Single(f11 * f1);
     double f0 = Real(kRealOne);
     f13 = Single(f13 * f1);
+    // The size
     StoreReal(memory, out + 0, f0);
     double f12 = Single(f0 - f2);
     double f9 = Real(kRealZero);
@@ -207,9 +210,11 @@ H3_REPLACE_STORES(8212C528, matrix4x3_from_axis_angle, {
     f0 = Single(f0 - f10);
     f8 = Single(f5 * f2 + f8);
     StoreReal(memory, out + 4, f8);
+    // Beside the diagonal: x and y...
     f8 = Real(memory, axis + 4);
     f5 = Real(memory, axis + 0);
     f7 = Single(f4 * f2 + f7);
+    // x * y * (1 - cosine), and z * sine is in f6
     f8 = Single(f8 * f5);
     StoreReal(memory, out + 20, f7);
     f10 = Single(f0 * f2 + f10);
@@ -220,6 +225,7 @@ H3_REPLACE_STORES(8212C528, matrix4x3_from_axis_angle, {
     StoreReal(memory, out + 16, f0);
     f8 = Single(f8 + f6);
     StoreReal(memory, out + 8, f8);
+    // ... x and z...
     f0 = Real(memory, axis + 8);
     f8 = Real(memory, axis + 0);
     f0 = Single(f0 * f8);
@@ -231,12 +237,15 @@ H3_REPLACE_STORES(8212C528, matrix4x3_from_axis_angle, {
     StoreReal(memory, out + 28, f0);
     f11 = Single(f10 - f11);
     StoreReal(memory, out + 12, f11);
+    // ... y and z
     f0 = Real(memory, axis + 8);
     f11 = Real(memory, axis + 4);
     f0 = Single(f0 * f11);
+    // The position
     StoreReal(memory, out + 48, f9);
     StoreReal(memory, out + 44, f9);
     StoreReal(memory, out + 40, f9);
+    // y * z * (1 - cosine), and x * sine is in f13
     f0 = Single(f0 * f12);
     StoreReal(memory, out + 24, f0);
     f12 = f0;
@@ -247,10 +256,11 @@ H3_REPLACE_STORES(8212C528, matrix4x3_from_axis_angle, {
     return ctx.r3.u32;
 })
 
-// segment_closest_point(r3 a, r4 b, r5 point, r6 out) -> r3 as it came:
-// d = b - a; |d|^2 not above 0.0 -> out = a (raw words); else t = ((a -
-// point) . d) / |d|^2 (that sign, as listed): t < 0 or t > 1 -> out = b
-// (raw words), else out = a + d t (NaN interpolates) (name unconfirmed).
+// Gives the point on a line that is nearest to another point. (The original has a mistake: the sign is the wrong way
+// round, so that it often gives the end. We do the same.)
+//   In:  r3 where the line begins; r4 where it ends; r5 point; r6 where to put it
+//   Out: r3 as it came
+// (name unconfirmed)
 H3_REPLACE_STORES(82552C50, segment_closest_point, {
     if (ppc::FlushModeOn())
         return std::nullopt;
@@ -263,6 +273,7 @@ H3_REPLACE_STORES(82552C50, segment_closest_point, {
     double f9 = Real(memory, a + 4);
     double f11 = Single(Real(memory, b + 4) - f9);
     double f7 = Real(kRealZero);
+    // How long is it? By Pythagoras, but without the root
     double f8 = Single(f12 * f12);
     f8 = Single(f13 * f13 + f8);
     f8 = Single(f11 * f11 + f8);
@@ -270,11 +281,13 @@ H3_REPLACE_STORES(82552C50, segment_closest_point, {
         for (uint32_t o = 0; o < 12; o += 4)
             memory.Store32(out + o, memory.Load32(from + o));
     };
+    // Beginning and end are the same
     if (!(f8 > f7))
     {
         copy(a);
         return ctx.r3.u32;
     }
+    // At what part of the line is it? 0 at the beginning, 1 at the end
     f0 = Single(f0 - Real(memory, p + 8));
     double f6 = Single(f10 - Real(memory, p + 0));
     f9 = Single(f9 - Real(memory, p + 4));
@@ -282,6 +295,7 @@ H3_REPLACE_STORES(82552C50, segment_closest_point, {
     f0 = Single(f6 * f13 + f0);
     f0 = Single(f9 * f11 + f0);
     f0 = Single(f0 / f8);
+    // Not on the line: the end
     if (f0 < f7 || f0 > Real(kRealOne))
     {
         copy(b);
@@ -293,11 +307,11 @@ H3_REPLACE_STORES(82552C50, segment_closest_point, {
     return ctx.r3.u32;
 })
 
-// bounds_dequantize_point(r3 u16 x 3, r4 bounds (x0, x1, y0, y1, z0,
-// z1), r5 out) -> r3 as it came: out = (x0, y0, z0) stored first; then
-// per axis whose extent (x1 - x0 ...) is above 0.0 (NaN excluded), out
-// = single(u16) / 65535 x extent + the low bound (reread). Each u16 goes
-// through -16(r1) (std, fcfid): recorded (name unconfirmed).
+// Makes a point from three numbers of 0 to 65535 that say how far it is in a box. The opposite of
+// point_quantize_in_box.
+//   In:  r3 three times 16 bits; r4 box {smallest and largest x, y, z}; r5 where to put the point
+//   Out: r3 as it came
+// (name unconfirmed)
 H3_REPLACE_STORES(82335E48, bounds_dequantize_point, {
     if (ppc::FlushModeOn())
         return std::nullopt;
@@ -309,6 +323,7 @@ H3_REPLACE_STORES(82335E48, bounds_dequantize_point, {
     double f13 = Real(memory, bounds + 16);
     double f10 = Real(memory, bounds + 12);
     double f9 = Real(memory, bounds + 20);
+    // Unless the box has a size in this direction: its smallest value
     StoreReal(memory, out + 0, f12);
     f12 = Single(f10 - f0);
     StoreReal(memory, out + 4, f0);
@@ -319,10 +334,12 @@ H3_REPLACE_STORES(82335E48, bounds_dequantize_point, {
     auto axis = [&](uint32_t qAt, uint32_t lowAt, uint32_t outAt, double extent) {
         uint32_t value = memory.Load16(q + qAt);
         double low = Real(memory, bounds + lowAt);
+        // The original leaves the number on the stack; so do we
         stores.Store64(ctx.r1.u32 - 16, uint64_t(value));
         double scaled = Single(Single(double(int64_t(value))) * f13);
         StoreReal(memory, out + outAt, Single(scaled * extent + low));
     };
+    // Only where the box has a size
     if (f11 > f0)
         axis(0, 0, 0, f11);
     if (f12 > f0)
@@ -332,16 +349,16 @@ H3_REPLACE_STORES(82335E48, bounds_dequantize_point, {
     return ctx.r3.u32;
 })
 
-// byte_quads_average(r3 record, r4 out, r5 out) -> r3 as it came: *r4 =
-// (bytes +12 + +13 + +14 + +15) / 1020, *r5 = (bytes +16 .. +19) / 1020,
-// summed in the listing's order. Every byte goes through the red zone
-// (std at -80 .. -24, the order the listing stores them) and r31 is saved
-// at -8: recorded (name unconfirmed).
+// Gives two averages of four bytes each, 0 to 1.
+//   In:  r3 record; r4 where to put that of +12 to +15; r5 that of +16 to +19
+//   Out: r3 as it came
+// (name unconfirmed)
 H3_REPLACE_STORES(82377030, byte_quads_average, {
     if (ppc::FlushModeOn())
         return std::nullopt;
     uint32_t record = ctx.r3.u32, sp = ctx.r1.u32;
     auto byte = [&](uint32_t o) { return uint64_t(objects::Load8(record + o)); };
+    // The original leaves its numbers on the stack; so do we
     stores.Store64(sp - 8, ctx.r31.u64);
     uint64_t b12 = byte(12), b13 = byte(13), b16 = byte(16), b17 = byte(17), b18 = byte(18);
     stores.Store64(sp - 80, b12);
@@ -353,12 +370,14 @@ H3_REPLACE_STORES(82377030, byte_quads_average, {
     stores.Store64(sp - 48, b14);
     stores.Store64(sp - 32, b15);
     stores.Store64(sp - 24, b19);
+    // From a byte to a float
     auto single = [](uint64_t value) { return Single(double(int64_t(value))); };
     double f0 = Single(single(b12) + single(b13));
     double f13 = Single(single(b16) + single(b17));
     f0 = Single(f0 + single(b14));
     double f11 = Single(f13 + single(b18));
     f13 = Single(f0 + single(b15));
+    // Divided by 4 and by 255
     double scale = Real(kFourBytesScale);
     double f12 = Single(f11 + single(b19));
     stores.Store32(ctx.r4.u32, SingleBits(Single(f13 * scale)));
@@ -366,14 +385,12 @@ H3_REPLACE_STORES(82377030, byte_quads_average, {
     return ctx.r3.u32;
 })
 
-// collision_plane_result_build(r3 out, r4 source, r5 matrix or null) ->
-// r3: out +4 = source real +0; out +36 plane = the source's +4 plane
-// transformed by the matrix (matrix4x3_transform_plane 820BAAE8, inlined
-// as its native; r3 = out + 36 then) and negated when source +16 has bit
-// 0x8000; without a matrix the plane negated (same bit) or copied raw;
-// then +76 / +80 / +84 = source words +8 / +12 / +16, bytes +88 = +20,
-// +92 = +1052, +89 = +21, u16 +90 = +22. Its frame (LR, back chain at
-// -96) is recorded, not 820BAAE8's (a native) (name unconfirmed).
+// Fills in a hit on a surface: how far, plane, material. When the surface belongs to an object, its plane has to be
+// moved and turned with it.
+//   In:  r3 where to put it {+4 how far, +36 plane, +76 which surface, +88 flags, +92 material}; r4 what was found;
+//        r5 the object's matrix, or 0
+//   Out: r3 is what the original leaves there
+// (name unconfirmed)
 H3_REPLACE_STORES(820BA9B8, collision_plane_result_build, {
     if (ppc::FlushModeOn())
         return std::nullopt;
@@ -387,6 +404,7 @@ H3_REPLACE_STORES(820BA9B8, collision_plane_result_build, {
     {
         uint32_t plane = memory.Load32(source + 4);
         double ny = Real(memory, plane + 4), nz = Real(memory, plane + 8), nx = Real(memory, plane + 0);
+        // Turn the plane's vector as the object is turned
         double rotated[3];
         for (uint32_t axis = 0; axis < 3; axis++)
         {
@@ -400,6 +418,7 @@ H3_REPLACE_STORES(820BA9B8, collision_plane_result_build, {
             rotated[axis] = value;
         }
         double x = Real(memory, to + 0), y = Real(memory, to + 4);
+        // The plane's distance changes with size and place
         double d = Single(Real(memory, m + 44) * y);
         d = Single(Real(memory, plane + 12) * Real(memory, m + 0) + d);
         d = Single(Real(memory, m + 48) * rotated[2] + d);
@@ -408,12 +427,16 @@ H3_REPLACE_STORES(820BA9B8, collision_plane_result_build, {
             return std::nullopt;
         StoreReal(memory, to + 12, d);
         result = to;
+        // Two surfaces can share a plane, one for each side; the highest bit says that it is the other side: turn it
+        // round
         if ((memory.Load32(source + 16) & 0x8000) != 0)
             for (uint32_t o = 0; o < 16; o += 4)
                 StoreReal(memory, to + o, ppc::Neg(Real(memory, to + o)));
     }
     else
     {
+        // Without a matrix it only has to be turned round Is this side of the shape turned round? Then the plane
+        // looks the other way: change the sign of all four numbers
         bool flip = (memory.Load32(source + 16) & 0x8000) != 0;
         uint32_t plane = memory.Load32(source + 4);
         if (flip)
@@ -427,6 +450,7 @@ H3_REPLACE_STORES(820BA9B8, collision_plane_result_build, {
                 memory.Store32(to + o, memory.Load32(plane + o));
         }
     }
+    // The rest is copied as it is
     memory.Store32(out + 76, memory.Load32(source + 8));
     memory.Store32(out + 80, memory.Load32(source + 12));
     memory.Store32(out + 84, memory.Load32(source + 16));
@@ -437,17 +461,18 @@ H3_REPLACE_STORES(820BA9B8, collision_plane_result_build, {
     return result;
 })
 
-// bit_word_iterator_next(r3 iterator, r4 out) -> bool: iterator s16 +0
-// count, s16 +2 index, +4 the current word, +8 the words. An empty
-// current word moves on (index stored after each step; words read into
-// +4) until a nonzero one or the count. At the count -> 0; else *r4 =
-// index x 32 + the lowest set bit, that bit cleared in +4, 1 (name
-// unconfirmed).
+// Goes on to the next bit that is set in a list of words.
+//   In:  r3 cursor {+0 how many words, +2 which word, +4 what is left of it, +8 address}; r4 where to put the bit's
+//        number
+//   Out: r3 = 1, or 0 at the end
+// (name unconfirmed)
 H3_REPLACE_STORES(820D5A40, bit_word_iterator_next, {
     uint32_t iterator = ctx.r3.u32;
     StoreOverlay memory(stores);
+    // Nothing left in this word: on to the next that isn't 0
     if (memory.Load32(iterator + 4) == 0)
     {
+        // This list has so many words of 32 bits each
         int32_t count = int16_t(memory.Load16(iterator + 0));
         int32_t index = int16_t(memory.Load16(iterator + 2));
         for (;;)
@@ -462,11 +487,13 @@ H3_REPLACE_STORES(820D5A40, bit_word_iterator_next, {
                 break;
         }
     }
+    // Past the last word: there is nothing left
     int32_t index = int16_t(memory.Load16(iterator + 2));
     int32_t count = int16_t(memory.Load16(iterator + 0));
     if (index >= count)
         return 0u;
     uint32_t word = memory.Load32(iterator + 4);
+    // Find the lowest one
     uint32_t bit = 0xFFFFFFFFu;
     if (word != 0)
     {
@@ -476,6 +503,7 @@ H3_REPLACE_STORES(820D5A40, bit_word_iterator_next, {
                 bit++;
             while ((objects::ShiftBit(bit) & word) == 0);
     }
+    // 32 bits in each word. And take it out
     memory.Store32(ctx.r4.u32, (uint32_t(index) << 5) + bit);
     memory.Store32(iterator + 4, word & ~objects::ShiftBit(bit));
     return 1u;

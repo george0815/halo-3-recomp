@@ -1,14 +1,8 @@
-// Actor decision writers (docs/ROADMAP.md 6.4 simulation, AI; addresses
-// 8252-8256): a weighted random pick, a spoken event's overlap test,
-// behavior state setups with rolled delays, a firing mode choice from the
-// prop target or the nearby actors, firing position scores by distance
-// band, an object chain unlink and a two-level scenario table lookup,
-// decompiled as H3_REPLACE_STORES (replace.h). Actors are TLS 92 (2700
-// bytes), prop references TLS 104 (60 bytes), TLS 308 elements 76 bytes.
-// All are leaves without a frame; what they leave in the red zone (saved
-// r30 / r31, int conversions) is recorded. Float natives decline when the
-// host is in flush mode and on NaN inputs. Reads that follow a store go
-// through a StoreOverlay. Names are guesses ("name unconfirmed").
+// Decisions of the AI, some with a bit of luck: what to say, whom or what to shoot at, where to stand. Also flocks (birds
+// and the like, 76 bytes each).
+//
+// These versions keep what they want to change in "stores", and it is written at the end.
+// H3Native/README.md explains how to read these functions; names are guesses.
 
 #include "cseries/ppc_float.h"
 #include "cseries/store_overlay.h"
@@ -40,32 +34,28 @@ namespace
     constexpr uint32_t kRandomSeedSlot = 700;  // TLS: pointer to the game's random seed
     constexpr uint32_t kMaximumSteps = 1u << 16;
 
-    // lis -32254 (0x82020000) + 9500: 0.0, - 8 before it 0.6; + 11712: 0.5,
-    // + 5284 more 5.0, - 1392 10.0. lis -32253 (0x82030000) + 10496: 20.0.
-    // lis -32256 (0x82000000) + 2868: 1 / 65535. lis -32252 (0x82040000) -
-    // 21872: the zero vector.
-    constexpr uint32_t kRealZero = 0x8202251C;
-    constexpr uint32_t kRealThreeFifths = 0x82022514;
-    constexpr uint32_t kRealHalf = 0x82022DC0;
-    constexpr uint32_t kRealFive = 0x82024264;
-    constexpr uint32_t kRealTen = 0x82022850;
-    constexpr uint32_t kRealTwenty = 0x82032900;
-    constexpr uint32_t kRandomScale = 0x82000B34;
-    constexpr uint32_t kZeroVector = 0x8203AA90;
-    // lis -32131 (0x827D0000) - 248: the scenario; - 2556: a globals tag;
-    // lis -32254 + 12088 + 2: a 24-byte dialogue kind table's s16 +2.
-    constexpr uint32_t kScenario = 0x827CFF08;
-    constexpr uint32_t kGlobalsPointer = 0x827CF604;
-    constexpr uint32_t kDialoguePriorities = 0x82022F3A;  // lis -32254 + 12088 + 2
+    constexpr uint32_t kRealZero = 0x8202251C;  // 0.0
+    constexpr uint32_t kRealThreeFifths = 0x82022514;  // 0.6
+    constexpr uint32_t kRealHalf = 0x82022DC0;  // 0.5
+    constexpr uint32_t kRealFive = 0x82024264;  // 5.0
+    constexpr uint32_t kRealTen = 0x82022850;  // 10.0
+    constexpr uint32_t kRealTwenty = 0x82032900;  // 20.0
+    constexpr uint32_t kRandomScale = 0x82000B34;  // 1 / 65535
+    constexpr uint32_t kZeroVector = 0x8203AA90;  // (0, 0, 0)
+    constexpr uint32_t kScenario = 0x827CFF08;  // the level's definition (the "scenario")
+    constexpr uint32_t kGlobalsPointer = 0x827CF604;  // the game's globals: values that count for the whole game
+    constexpr uint32_t kDialoguePriorities = 0x82022F3A;  // how important each kind of saying is, 24 bytes for each
 
     uint32_t Actor(const PPCContext& ctx, uint32_t actor)
     {
+        // The lower half of a handle is the number
         return Load32(objects::TlsSlot(ctx, tls::kActors) + kDataOffset) + (actor & 0xFFFF) * kActorBytes;
     }
 
     // The game's random step (random_math.cpp): the new seed, stored.
     uint32_t RandomStep(const PPCContext& ctx, StoreOverlay& memory)
     {
+        // One multiplication and one addition give the next number
         uint32_t address = objects::TlsSlot(ctx, kRandomSeedSlot);
         uint32_t seed = memory.Load32(address) * 0x0019660Du + 0x3C6EF35Fu;
         memory.Store32(address, seed);
@@ -81,11 +71,10 @@ namespace
     int32_t S16(uint32_t value) { return int16_t(uint16_t(value)); }
 }
 
-// weighted_entry_pick(r3 entries (100 bytes, weight +16), s16 r4 count) ->
-// index or -1; one entry -> 0 without a roll. Weights below 0.6 of the
-// largest become 0.0; the roll (high half of the seed / 65535) x the
-// sum of the rest picks the first entry whose running sum is at or past it
-// (name unconfirmed).
+// Picks one of several things (what to say, for example) at random; better ones are picked more often.
+//   In:  r3 list (100 bytes each, +16 how good); r4 how many
+//   Out: r3 = number, or NONE
+// (name unconfirmed)
 H3_REPLACE_STORES(825230C8, weighted_entry_pick, {
     uint32_t entries = ctx.r3.u32;
     int32_t count = S16(ctx.r4.u32);
@@ -95,6 +84,7 @@ H3_REPLACE_STORES(825230C8, weighted_entry_pick, {
         return std::nullopt;
     StoreOverlay memory(stores);
     auto weight = [&](int32_t i) { return double(memory.LoadFloat(entries + uint32_t(i) * 100 + 16)); };
+    // How good is the best?
     double zero = double(memory.LoadFloat(kRealZero)), largest = zero, sum = zero;
     for (int32_t i = 0; i < count; i++)
     {
@@ -105,6 +95,7 @@ H3_REPLACE_STORES(825230C8, weighted_entry_pick, {
     }
     if (count > 0)
     {
+        // Those that aren't even 0.6 times as good don't count
         double least = Single(largest * double(memory.LoadFloat(kRealThreeFifths)));
         for (int32_t i = 0; i < count; i++)
             if (weight(i) < least)
@@ -112,9 +103,12 @@ H3_REPLACE_STORES(825230C8, weighted_entry_pick, {
             else
                 sum = Single(weight(i) + sum);
     }
+    // The game's random step. The upper half is the number, 0 to 65535; make it 0 to the sum of all
     uint32_t seed = RandomStep(ctx, memory);
+    // The original leaves the number on the stack; so do we
     Store64(memory, ctx.r1.u32 - 16, seed >> 16);
     double roll = Single(Single(Single(double(seed >> 16)) * double(memory.LoadFloat(kRandomScale))) * sum);
+    // Go through them and add up, until the random number is reached
     double running = zero;
     for (int32_t i = 0; i < count; i++)
     {
@@ -127,13 +121,13 @@ H3_REPLACE_STORES(825230C8, weighted_entry_pick, {
     return kNone;
 })
 
-// spoken_event_delay_overlap(r3 event, r4 other) -> r3 as it came: when
-// the other starts (+20) inside this event (+20 for s16 +28 ticks) and the
-// rules let this one hold it back (kinds' priority table, s16 +34, the
-// same speaker +4 with byte +72, starts within 3 ticks), the other's start
-// becomes this event's end (name unconfirmed).
+// Lets somebody wait with what they want to say until another one has finished, so that not all talk at once.
+//   In:  r3 what is said {+4 who, +20 when, +28 how long, +34 how important}; r4 what the other wants to say
+//   Out: r3 as it came
+// (name unconfirmed)
 H3_REPLACE_STORES(825238D8, spoken_event_delay_overlap, {
     uint32_t event = ctx.r3.u32, other = ctx.r4.u32, tag = 0;
+    // The global definitions name the file with what can be said
     uint32_t globals = Load32(kGlobalsPointer);
     if (globals != 0 && int32_t(Load32(globals + 200)) > 0)
     {
@@ -141,6 +135,7 @@ H3_REPLACE_STORES(825238D8, spoken_event_delay_overlap, {
         if (index != kNone)
             tag = objects::RawTagAddress(index);
     }
+    // Would the other one begin while the first still speaks?
     int32_t start = int32_t(Load32(other + 20)), from = int32_t(Load32(event + 20));
     if (start < from)
         return event;
@@ -148,17 +143,23 @@ H3_REPLACE_STORES(825238D8, spoken_event_delay_overlap, {
     if (start >= end)
         return event;
     int32_t apart = int32_t(uint32_t(start) - uint32_t(from));
+    // Do both begin at almost the same time?
     bool near = int32_t(apart < 0 ? 0u - uint32_t(apart) : uint32_t(apart)) < 3;
     uint32_t definition = uint32_t(int32_t(LoadS16(other + 2)) * 92) + Load32(tag + 20);
     bool same = Load8(event + 72) != 0;
+    // Who comes first? Kinds of speech have a rank, and what is said can be more or less important
     bool delay;
+    // The same person says the same thing again: that can wait
     if (same && Load32(event + 4) == Load32(other + 4) && LoadS16(other + 34) < 11)
         delay = true;
     else
     {
+        // How important is each of the two?
         int32_t kind = LoadS16(definition + 6), priority = LoadS16(event + 34), theirs = LoadS16(other + 34);
+        // A kind of speech with a rank as high as this never waits
         if (LoadS16(kDialoguePriorities + uint32_t(kind * 24)) >= priority)
             delay = false;
+        // The other one is more important, and near
         else if (!same && theirs > priority && near)
             delay = false;
         else if (!same && theirs == priority && near && Load32(other + 76) != kNone)
@@ -166,23 +167,25 @@ H3_REPLACE_STORES(825238D8, spoken_event_delay_overlap, {
         else
             delay = true;
     }
+    // Wait until the end
     if (delay)
         stores.Store32(other + 20, uint32_t(end));
     return event;
 })
 
-// behavior_order_state_initialize(r3 TLS 308 element, r4 state, r5 s16,
-// f1) -> r3 as it came: the state's fields reset (+14 = r5, +24 = f1,
-// +56..+64 the zero vector); then the element's s16 +2 picks a 72-byte
-// scenario record (+1552): with a count +28 above 0, u16 +16 = a random
-// index below it, and byte +11 = 1 when u16 +10 has 0x8. std r31 -8 (name
-// unconfirmed).
+// Prepares the state of a creature in a flock.
+//   In:  r3 flock; r4 state; r5 number; f1 a number
+//   Out: r3 as it came
+// (name unconfirmed)
 H3_REPLACE_STORES(8255AFE8, behavior_order_state_initialize, {
     StoreOverlay memory(stores);
     uint32_t state = ctx.r4.u32;
+    // The original leaves its registers on the stack; so do we
     Store64(memory, ctx.r1.u32 - 8, ctx.r31.u64);
+    // What the caller gives
     memory.Store16(state + 14, uint16_t(ctx.r5.u32));
     memory.Store32(state + 24, SingleBits(ctx.f1.f64));
+    // And nothing else is known or decided yet: NONE for things, 0 for times
     memory.Store32(state + 0, kNone);
     memory.Store16(state + 16, 0xFFFF);
     memory.Store8(state + 8, 0);
@@ -190,20 +193,24 @@ H3_REPLACE_STORES(8255AFE8, behavior_order_state_initialize, {
     memory.Store16(state + 12, 0);
     memory.Store8(state + 11, 0);
     memory.Store16(state + 18, 0);
+    // 0xFFFF is NONE for a number of 16 bits
     memory.Store16(state + 36, 0xFFFF);
     memory.Store32(state + 28, kNone);
     memory.Store32(state + 32, kNone);
     memory.Store8(state + 10, 1);
     memory.Store16(state + 42, 0);
     memory.Store16(state + 40, 0xFFFF);
+    // And a direction of (0, 0, 0)
     for (uint32_t i = 0; i < 12; i += 4)
         memory.Store32(state + 56 + i, memory.Load32(kZeroVector + i));
+    // The level says for each flock where its members can go
     uint32_t scenario = memory.Load32(kScenario);
     uint32_t element = memory.Load32(objects::TlsSlot(ctx, 308) + kDataOffset) + (ctx.r3.u32 & 0xFFFF) * 76;
     uint32_t record = uint32_t(S16(memory.Load16(element + 2)) * 72) + memory.Load32(scenario + 1552);
     uint32_t count = memory.Load32(record + 28);
     if (int32_t(count) > 0)
     {
+        // Begin at one of these places at random: a number of 0 to 65535 times "how many", divided by 65536
         uint32_t seed = RandomStep(ctx, memory);
         memory.Store16(state + 16, uint16_t(((seed >> 16) * uint32_t(S16(count))) >> 16));
     }
@@ -212,14 +219,14 @@ H3_REPLACE_STORES(8255AFE8, behavior_order_state_initialize, {
     return ctx.r3.u32;
 })
 
-// tls308_object_unlink(r3 element, r4 object) -> bool: takes the object
-// out of the chain from the element's +8 (next at the object's s16 +374
-// block +4, when its +368 is 1; otherwise at address 4, as the original
-// reads it); the block's +0 = NONE, the element's u16 +12 down by one
-// (name unconfirmed).
-H3_REPLACE_STORES(8255BAE8, tls308_object_unlink, {
+// Takes a creature out of its flock.
+//   In:  r3 flock {+8 first member, +12 how many}; r4 object
+//   Out: r3 = 1, or 0 when it isn't in it
+// (name unconfirmed)
+H3_REPLACE_STORES(8255BAE8, flock_remove_object, {
     uint32_t element = Load32(objects::TlsSlot(ctx, 308) + kDataOffset) + (ctx.r3.u32 & 0xFFFF) * 76;
     uint32_t headers = Load32(objects::TlsSlot(ctx, tls::kObjects) + kDataOffset);
+    // The members form a list; go through it. "link" is where the number of the next one stands
     uint32_t link = element + 8;
     for (uint32_t steps = 0; Load32(link) != kNone; steps++)
     {
@@ -227,12 +234,14 @@ H3_REPLACE_STORES(8255BAE8, tls308_object_unlink, {
             return std::nullopt;
         uint32_t object = Load32(link);
         uint32_t data = Load32(headers + ((object << 4) & 0x000FFFF0) + 12);
+        // In a creature's data there is a part for its flock
         uint32_t block = Load32(data + 368) == 1 ? uint32_t(int32_t(LoadS16(data + 374))) + data : 0;
         if (object != ctx.r4.u32)
         {
             link = block + 4;
             continue;
         }
+        // Found: let the one before point to the next
         StoreOverlay memory(stores);
         memory.Store32(link, memory.Load32(block + 4));
         memory.Store32(block, kNone);
@@ -242,19 +251,21 @@ H3_REPLACE_STORES(8255BAE8, tls308_object_unlink, {
     return 0;
 })
 
-// behavior_wait_state_initialize(r3 actor, r4 state) -> 1: u16 +40, bytes
-// +44 and +47 = 0, +36 = the actor's prop reference, u16 +42 = a rolled
-// delay of 10 to 15 seconds in ticks; actor +1116 = 0. std r30 / r31 -16 /
-// -8, conversions at -32 / -24 (name unconfirmed).
+// Prepares an actor's behavior in which it waits for 10 to 15 seconds.
+//   In:  r3 actor; r4 state {+36 its target, +40 how long already, +42 how long at most}
+//   Out: r3 = 1
+// (name unconfirmed)
 H3_REPLACE_STORES(82539530, behavior_wait_state_initialize, {
     if (ppc::FlushModeOn())
         return std::nullopt;
     StoreOverlay memory(stores);
     auto real = [&](uint32_t address) { return double(memory.LoadFloat(address)); };
     uint32_t sp = ctx.r1.u32, state = ctx.r4.u32;
+    // The original leaves its registers and numbers on the stack; so do we
     Store64(memory, sp - 16, ctx.r30.u64);
     Store64(memory, sp - 8, ctx.r31.u64);
     uint32_t actor = Actor(ctx, ctx.r3.u32);
+    // The game's random step. The upper half is the number, 0 to 65535
     uint32_t seed = RandomStep(ctx, memory);
     memory.Store16(state + 40, 0);
     memory.Store8(state + 44, 0);
@@ -264,8 +275,10 @@ H3_REPLACE_STORES(82539530, behavior_wait_state_initialize, {
     memory.Store32(state + 36, reference);
     int32_t rate = S16(memory.Load16(objects::TlsSlot(ctx, tls::kGameTimeGlobals) + 4));
     Store64(memory, sp - 24, uint64_t(int64_t(rate)));
+    // 0 to 1, times 5 seconds, plus 10 seconds
     double roll = Single(Single(double(seed >> 16)) * real(kRandomScale));
     double seconds = Single(roll * real(kRealFive) + real(kRealTen));
+    // Seconds times ticks per second, plus a half to round to the nearest
     double ticks = Single(Single(double(rate)) * seconds + real(kRealHalf));
     uint32_t whole = uint32_t(objects::TruncateToInt32(ticks));
     memory.Store32(sp - 32, whole);
@@ -274,18 +287,17 @@ H3_REPLACE_STORES(82539530, behavior_wait_state_initialize, {
     return 1;
 })
 
-// actor_firing_mode_choose(r3 actor, r5 ten 12-byte entries) -> r3 as it
-// came: a prop target (reference +1196, its +20, TLS 360 +116) with s16
-// +102 at or below 0 and flag 0x40 clear -> u16 +1512 = 4, +1516 = 2.
-// Else the last entry naming another actor (+4) with a unit (+20) -> u16
-// +1536 = 2, +1540 = 7, +1544 = that unit. Byte +1662 = 1 every way (name
-// unconfirmed).
+// Decides at what an actor shoots: at its target if it can be seen, else it covers another one.
+//   In:  r3 actor; r5 ten others nearby (12 bytes each, +4 actor)
+//   Out: r3 as it came
+// (name unconfirmed)
 H3_REPLACE_STORES(82542F90, actor_firing_mode_choose, {
     uint32_t actors = Load32(objects::TlsSlot(ctx, tls::kActors) + kDataOffset);
     uint32_t actor = (ctx.r3.u32 & 0xFFFF) * kActorBytes + actors;
     uint32_t reference =
         Load32(objects::TlsSlot(ctx, tls::kPropReferences) + kDataOffset) + (Load32(actor + 1196) & 0xFFFF) * kPropReferenceBytes;
     uint32_t entry = Load32(reference + 20);
+    // Does it follow its target closely, and does it see it now? Then shoot at it
     if (entry != kNone)
     {
         uint32_t element = Load32(objects::TlsSlot(ctx, 360) + kDataOffset) + ((entry << 8) & 0x00FFFF00);
@@ -297,13 +309,16 @@ H3_REPLACE_STORES(82542F90, actor_firing_mode_choose, {
             return ctx.r3.u32;
         }
     }
+    // Else look at one of the others
     uint32_t unit = kNone;
+    // There can be ten of them; the last one that isn't this actor itself is taken
     for (uint32_t i = 0; i < 10; i++)
     {
         uint32_t other = Load32(ctx.r5.u32 + i * 12 + 4);
         if (other != kNone && other != ctx.r3.u32)
             unit = Load32(actors + (other & 0xFFFF) * kActorBytes + 20);
     }
+    // There is one: look at their body (2), and for which reason (7)
     if (unit != kNone)
     {
         stores.Store16(actor + 1536, 2);
@@ -314,11 +329,11 @@ H3_REPLACE_STORES(82542F90, actor_firing_mode_choose, {
     return ctx.r3.u32;
 })
 
-// firing_positions_band_score(r4 state, s16 r5 count, r6 positions (136
-// bytes)) -> r3 as it came: each position with byte +76 whose reals +40
-// and +44 are both at or past state +1924: +88 += 20.0, or past state
-// +1928 (above 0) 20.0 less the distance +40 beyond it, at least 0.0.
-// Conversions at -16 / -8 (name unconfirmed).
+// Gives points to the places where an actor could stand: 20 for one at the right distance to the target, fewer if it
+// is too far.
+//   In:  r4 state {+1924 least, +1928 greatest distance}; r5 how many; r6 places (136 bytes each)
+//   Out: r3 as it came
+// (name unconfirmed)
 H3_REPLACE_STORES(8255F1B8, firing_positions_band_score, {
     if (ppc::FlushModeOn())
         return std::nullopt;
@@ -329,19 +344,23 @@ H3_REPLACE_STORES(8255F1B8, firing_positions_band_score, {
     for (int32_t i = 0; i < S16(ctx.r5.u32); i++)
     {
         uint32_t position = ctx.r6.u32 + uint32_t(i) * 136;
+        // This one is out already
         if (memory.Load8(position + 76) == 0)
             continue;
         double distance = real(position + 40), other = real(position + 44), score = real(position + 88);
         if (std::isnan(distance) || std::isnan(other) || std::isnan(score))
             return std::nullopt;
         int32_t from = int32_t(memory.Load32(state + 1924));
+        // The original leaves its numbers on the stack; so do we
         Store64(memory, sp - 16, uint64_t(int64_t(from)));
         double least = Single(double(from));
+        // Too near
         if (distance < least || other < least)
             continue;
         int32_t to = int32_t(memory.Load32(state + 1928));
         Store64(memory, sp - 8, uint64_t(int64_t(to)));
         double limit = Single(double(to)), add = most;
+        // Too far: one point less for each unit, down to 0
         if (limit > zero && !(distance < limit))
         {
             double left = Single(Single(limit + most) - distance);
@@ -352,26 +371,28 @@ H3_REPLACE_STORES(8255F1B8, firing_positions_band_score, {
     return ctx.r3.u32;
 })
 
-// scenario_table_entry_find(r3 key, r4 subkey, r5 out word) -> record or
-// 0: the first scenario +1636 tag's 20-byte entry with the key: out = its
-// +16; then its 24-byte record (+4 / +8) with the subkey (the first for
-// 0 / NONE), whose +20 (not 0 / NONE) replaces the out word (name
-// unconfirmed).
+// Looks something up in a table of the level with two words: first the entry, then a part of it.
+//   In:  r3 first word; r4 second word, 0 or NONE for the first part; r5 where to put a number
+//   Out: r3 = address of the part, or 0
+// (name unconfirmed)
 H3_REPLACE_STORES(82567CC0, scenario_table_entry_find, {
     uint32_t key = ctx.r3.u32, subkey = ctx.r4.u32, out = ctx.r5.u32;
     uint32_t scenario = Load32(kScenario);
     if (int32_t(Load32(scenario + 1636)) <= 0)
         return 0;
+    // Only the first such file of the level counts
     uint32_t index = Load32(Load32(scenario + 1640) + 12);
     if (index == kNone)
         return 0;
     uint32_t tag = objects::RawTagAddress(index);
+    // Go through a list until the word is right
     auto find = [](uint32_t elements, int32_t count, uint32_t bytes, uint32_t wanted) -> uint32_t {
         for (int32_t i = 0; i < count && i < 0x7FFF; i++)
             if (Load32(elements + uint32_t(i) * bytes) == wanted)
                 return elements + uint32_t(i) * bytes;
         return 0;
     };
+    // Nothing at all in the list, or not this word: 0
     int32_t count = int32_t(Load32(tag));
     if (count >= 0x7FFF)
         return std::nullopt;
@@ -380,16 +401,19 @@ H3_REPLACE_STORES(82567CC0, scenario_table_entry_find, {
         return 0;
     StoreOverlay memory(stores);
     int32_t records = int32_t(memory.Load32(entry + 4));
+    // The entry's number, unless the part has its own
     memory.Store32(out, memory.Load32(entry + 16));
     if (records <= 0)
         return 0;
     if (records >= 0x7FFF)
         return std::nullopt;
+    // Has the entry its own records? Then look for the one with this number; without a number it is the first
     uint32_t record = memory.Load32(entry + 8);
     if (subkey != kNone && subkey != 0)
         record = find(record, records, 24, subkey);
     if (record == 0)
         return 0;
+    // The record may name something else instead
     uint32_t value = memory.Load32(record + 20);
     if (value != 0 && value != kNone)
         memory.Store32(out, value);

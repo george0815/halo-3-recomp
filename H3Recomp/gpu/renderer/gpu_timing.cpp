@@ -1,3 +1,5 @@
+// In short: For making it faster: measures how long the graphics card takes for each step.
+//
 // GPU timing (H3_GPU_TIMING=<first frame>; diagnostic, slow): from that
 // swap on, each draw flush runs on an otherwise idle GPU and is waited for,
 // so the wait is its GPU time. Logged per flush position in the frame every
@@ -151,6 +153,7 @@ namespace h3::gpu::renderer::internal
     void EndTimedFlush(uint32_t draws, uint32_t msaaDraws)
     {
         double seconds = SubmitAndWait();
+        // Add it to what this part of the picture has taken in the pictures before
         if (g_flushTimings.size() <= g_flushIndex)
             g_flushTimings.resize(g_flushIndex + 1);
         FlushTiming& entry = g_flushTimings[g_flushIndex++];

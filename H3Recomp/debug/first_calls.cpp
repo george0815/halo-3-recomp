@@ -1,3 +1,6 @@
+// In short: For finding faults: which of the game's functions are called for the first time, and
+// when.
+//
 // Runtime side of H3RecompLib/debug/first_calls.h: the first call of each
 // recompiled function, in order, with the frame it happened in
 // (first_calls.txt); and with H3_TRACE_WINDOW=<first>-<last> (frames),
@@ -33,10 +36,12 @@ namespace h3::debug
         static const char* setting = EnvString("H3_TRACE_WINDOW");
         if (!setting || g_windowDumped)
             return;
+        // "first-last", as numbers of pictures
         static uint32_t first = 0, last = 0;
         static bool parsed = sscanf(setting, "%u-%u", &first, &last) == 2;
         if (!parsed)
             return;
+        // Within these pictures: note every call. After them: write the list
         if (frame >= first && frame <= last)
             g_h3TraceWindowOpen.store(true);
         else if (frame > last && g_h3TraceWindowOpen.exchange(false))

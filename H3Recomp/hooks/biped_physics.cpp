@@ -1,3 +1,6 @@
+// In short: A character that stands on the ground is pushed onto it a little in each tick. With
+// twice as many ticks that was twice the push; this makes each push smaller.
+//
 // Ground push at 60 ticks per second (one of MCC's 60 Hz content fixes,
 // hooks::ContentFixes(); hooks/tick_rate.h).
 //

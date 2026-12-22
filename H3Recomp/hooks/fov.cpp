@@ -1,3 +1,5 @@
+// In short: The setting for the field of view: how wide the player sees.
+//
 // Field of view ([video] fov, degrees; H3_FOV=<degrees> overrides). The
 // first-person view takes its FOV from the player's unit: every biped and
 // vehicle tag has a camera field of view (unit +0x24, tag +0x11C; 70
@@ -40,12 +42,14 @@ namespace h3::hooks
     // keeps the game's own, as MCC does).
     void UpdateFov()
     {
+        // The setting (or H3_FOV), compared with the original's angle. Only read once
         static const float scale = [] {
             const char* text = EnvString("H3_FOV");
             float degrees = text ? float(atof(text)) : config::Active().video.fov;
             return std::clamp(degrees, 60.0f, 120.0f) / kOriginalDegrees;
         }();
         static const bool log = EnvFlag("H3_LOG_FOV");
+        // No level is loaded
         uint32_t tags = native::tags::LoadedTagsIdentity();
         if (tags == 0)
             return;
@@ -55,6 +59,8 @@ namespace h3::hooks
             g_tags = tags;
             g_originals.clear();
             g_applied = 1;
+            // Look through all definitions for those of characters and vehicles, and note how wide
+            // each sees
             for (uint32_t slot = 0, count = native::tags::TagSlotCount(); slot < count; slot++)
             {
                 uint32_t group = native::tags::SlotGroupTag(slot);

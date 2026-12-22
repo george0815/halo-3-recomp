@@ -1,19 +1,11 @@
-// Callers of the piecewise-linear function / vector leaves (docs/
-// ROADMAP.md 6.4 simulation; addresses 8213B-8213C): a definition's
-// curves evaluated into a state's outputs and weight table, and a pair
-// of projected ratios, decompiled as H3_REPLACE_STORES (replace.h). The
-// leaves are verified frameless natives inlined as their natives compute
-// them: piecewise_linear_function_evaluate 8213C238
-// (real_conversions.cpp: x = value / scale, the line through the first
-// point past x from index 1, the last y past the end), vector3d_subtract
-// 8213BE28 (real_math.cpp) and dot_product3d 8213D010 (real_vectors.cpp).
-// A curve the caller builds in its frame (two points) is read back
-// through a StoreOverlay. Float steps follow the listings one
-// single-precision rounding at a time; NaN rules as the inlined natives
-// (8213C238 declines a NaN result, only) and Batch 30's decline-any-NaN
-// for the arithmetic here; declines in flush mode (ppc::FlushModeOn).
-// Frames (saved registers, LR, back chain, frame vectors) are recorded.
-// Names are guesses ("name unconfirmed").
+// Curves: a function that is given by a list of points, with straight lines between them. Used here for how loud a sound is
+// on each loudspeaker, by how far away it is and from which direction it comes.
+//
+// These functions belong to a library for sound (XAudio's X3DAudio). It has its own constants, which is why 0 and 1 are at
+// other addresses than elsewhere.
+//
+// These versions keep what they want to change in "stores", and it is written at the end.
+// H3Native/README.md explains how to read these functions; names are guesses.
 
 #include "cseries/data_array.h"
 #include "cseries/ppc_float.h"
@@ -34,28 +26,26 @@ namespace
     using objects::Single;
     using objects::SingleBits;
 
-    // lis -32256 (0x82000000) + 3080 = 0x82000C08 (0.75), + 2812 =
-    // 0x82000AFC (1.0), + 2808 = 0x82000AF8 (0.0), + 2772 = 0x82000AD4
-    // (6.2831855, a "no value" marker), + 2744 = 0x82000AB8 (2^-23).
-    constexpr uint32_t kRealThreeQuarters = 0x82000C08;
-    constexpr uint32_t kRealOne = 0x82000AFC;
-    constexpr uint32_t kRealZero = 0x82000AF8;
-    constexpr uint32_t kRealTwoPi = 0x82000AD4;
-    constexpr uint32_t kRealEpsilon = 0x82000AB8;
+    constexpr uint32_t kRealThreeQuarters = 0x82000C08;  // 0.75
+    constexpr uint32_t kRealOne = 0x82000AFC;  // 1.0
+    constexpr uint32_t kRealZero = 0x82000AF8;  // 0.0
+    constexpr uint32_t kRealTwoPi = 0x82000AD4;  // 2 pi, a full turn
+    constexpr uint32_t kRealEpsilon = 0x82000AB8;  // 2^-23, about 0.0000001
 
-    // Longest point list / table loop followed (stale counts decline).
+    // More than this can't be right: then the original function handles it
     constexpr uint32_t kMaxSteps = 0x10000;
 
     double Real(const StoreOverlay& memory, uint32_t address) { return double(memory.LoadFloat(address)); }
 
-    // piecewise_linear_function_evaluate (8213C238) as its native computes
-    // it, reading through memory: nullopt for a NaN result or a runaway
-    // count.
+    // Reads a curve made of straight pieces, at one place. (The code of piecewise_linear_function_evaluate.) No
+    // value when it can't be right
     std::optional<double> Evaluate(const StoreOverlay& memory, uint32_t list, double scale, double value)
     {
+        // The curve goes from 0 to 1; the value has its own scale
         double x = Single(value / scale);
         uint32_t count = memory.Load32(list + 4);
         uint32_t points = memory.Load32(list + 0);
+        // Which is the first point after x?
         uint32_t i = 1;
         for (; i < count; i++)
         {
@@ -65,11 +55,13 @@ namespace
                 break;
         }
         double result;
+        // After the last one it stays as it is
         if (!(i < count))
             result = Real(memory, (count << 3) + points - 4);
         else
         {
             uint32_t at = (i << 3) + points;
+            // Between two points: a straight line
             double x0 = Real(memory, at - 8), y0 = Real(memory, at - 4);
             double offset = Single(x - x0);
             double dx = Single(Real(memory, at + 0) - x0);
@@ -83,27 +75,21 @@ namespace
     }
 }
 
-// function_curves_evaluate(r3 owner, r4 definition, r5 flags, r6 state) ->
-// what r3 last held (the owner, a curve pointer or frame +80): for flag
-// bits 0x4 / 0x8 / 0x10 the definition's curve +80 / +84 / +88 (or, when
-// 0, a two-point curve built at frame +80: points at +96 = (0, 1) / (0,
-// 0.75) / (0, 1) and (1, 0.75) / (1, 0.75) / (1, 0), count 2) at state
-// +36 / definition +92 -> state +16 / +20 / +24. Bit 0x1: w = curve +72,
-// else 1 / +36 when +36 > 1.0 (`ble`), else 1.0. A definition count (+60)
-// of 1: table [0] = w, rows 1 .. state +12 of column 0 (stride +8) =
-// 0.0, then the owner's +8 column = curve +76 (or that 1 / +36). Other
-// counts: per column, rows zeroed and [column] = w unless the reals
-// +68 [column] are 6.2831855 (`beq`), where an owner +8 not NONE stops;
-// from that column, [owner +8 x stride + column] = the +76 value, and
-// later columns are zeroed with [column] = w or (6.2831855) the +76 value
-// at the owner's row. LR, r31 and the 128-byte frame recorded (name
-// unconfirmed).
+// Works out what a sound's distance does: how loud it is on each loudspeaker, how muffled, and how much echo it
+// has.
+//   In:  r3 listener {+8 which loudspeaker is for low sounds, or NONE}; r4 source {+60 how many channels, +68 their
+//        directions, +72 to +88 curves, +92 scale}; r5 what to work out, one bit each; r6 where to put it {+0
+//        table, +8 and
+//        +12 its size, +16 to +24 numbers, +36 distance}
+//   Out: r3 is what the original leaves there
+// (name unconfirmed)
 H3_REPLACE_STORES(8213BE80, function_curves_evaluate, {
     if (ppc::FlushModeOn())
         return std::nullopt;
     uint32_t owner = ctx.r3.u32, definition = ctx.r4.u32, flags = ctx.r5.u32, state = ctx.r6.u32;
     uint32_t sp = ctx.r1.u32, frame = sp - 128;
     StoreOverlay memory(stores);
+    // What the original function leaves on the stack
     memory.Store32(sp - 8, uint32_t(ctx.lr));
     cseries::StoreRegister(memory, sp - 16, ctx.r31.u64);
     memory.Store32(frame, sp);
@@ -119,13 +105,17 @@ H3_REPLACE_STORES(8213BE80, function_curves_evaluate, {
     {
         uint32_t bit, offset, out, y0, y1, last;
     };
+    // Three numbers with a curve each. Without its own curve there is a simple one: from the first number to the
+    // last
     const Curve curves[] = { { 0x4, 80, 16, oneBits, oneBits, threeQuartersBits },
         { 0x8, 84, 20, threeQuartersBits, oneBits, threeQuartersBits }, { 0x10, 88, 24, oneBits, oneBits, zeroBits } };
     for (const Curve& curve : curves)
     {
+        // This one isn't wanted
         if ((flags & curve.bit) == 0)
             continue;
         r3 = memory.Load32(definition + curve.offset);
+        // The definition has no curve of its own: make a straight line on the stack, from y0 to y1
         if (r3 == 0)
         {
             memory.Store32(frame + 96, zeroBits);
@@ -136,15 +126,17 @@ H3_REPLACE_STORES(8213BE80, function_curves_evaluate, {
             memory.Store32(frame + 80, frame + 96);
             r3 = frame + 80;
         }
+        // Work out where the curve is now, and note it
         std::optional<double> value = evaluate(r3);
         if (!value)
             return std::nullopt;
         memory.Store32(state + curve.out, SingleBits(*value));
     }
+    // The table isn't wanted
     if ((flags & 1) == 0)
         return r3;
 
-    // 1 / +36 above 1.0, else 1.0 (NaN too).
+    // Without a curve: twice as far away is half as loud
     auto inverseValue = [&]() -> uint32_t {
         double value = Real(memory, state + 36);
         if (value > one)
@@ -152,6 +144,7 @@ H3_REPLACE_STORES(8213BE80, function_curves_evaluate, {
         return oneBits;
     };
     // The +76 curve's value, else inverseValue.
+    // Low sounds can have their own curve
     auto ownerValue = [&]() -> std::optional<uint32_t> {
         r3 = memory.Load32(definition + 76);
         if (r3 == 0)
@@ -161,6 +154,7 @@ H3_REPLACE_STORES(8213BE80, function_curves_evaluate, {
             return std::nullopt;
         return SingleBits(*value);
     };
+    // A number in the table: one row for each loudspeaker, one column for each channel of the sound
     auto table = [&](uint32_t index) { return memory.Load32(state + 0) + (index << 2); };
     auto zeroColumn = [&](uint32_t column) -> bool {
         for (uint32_t row = 0; row < memory.Load32(state + 12); row++)
@@ -172,6 +166,7 @@ H3_REPLACE_STORES(8213BE80, function_curves_evaluate, {
         return true;
     };
 
+    // How loud is it at this distance?
     uint32_t weight;
     r3 = memory.Load32(definition + 72);
     if (r3 != 0)
@@ -181,12 +176,15 @@ H3_REPLACE_STORES(8213BE80, function_curves_evaluate, {
             return std::nullopt;
         weight = SingleBits(*value);
     }
+    // It has no curve of its own: use the usual one
     else
         weight = inverseValue();
 
     uint32_t count = memory.Load32(definition + 60);
+    // One channel: it goes to the first loudspeaker (another function spreads it), and to the one for low sounds
     if (count == 1)
     {
+        // The first loudspeaker gets the sound; all the others get silence
         memory.Store32(memory.Load32(state + 0), weight);
         for (uint32_t row = 1; row < memory.Load32(state + 12); row++)
         {
@@ -194,6 +192,7 @@ H3_REPLACE_STORES(8213BE80, function_curves_evaluate, {
                 return std::nullopt;
             memory.Store32(table(memory.Load32(state + 8) * row), zeroBits);
         }
+        // Is there a loudspeaker for low sounds? Then it gets its own share
         uint32_t column = memory.Load32(owner + 8);
         if (column == 0xFFFFFFFF)
             return r3;
@@ -204,10 +203,13 @@ H3_REPLACE_STORES(8213BE80, function_curves_evaluate, {
         return r3;
     }
 
+    // Several channels. One of them can be meant for low sounds only: its direction is a full turn, which else
+    // doesn't occur
     double marker = double(objects::LoadFloat(kRealTwoPi));
     uint32_t column = 0;
     if (count != 0)
     {
+        // Go over all channels, until the one that is meant for low sounds
         for (;; column++)
         {
             if (column > kMaxSteps)
@@ -215,6 +217,7 @@ H3_REPLACE_STORES(8213BE80, function_curves_evaluate, {
             if (!zeroColumn(column))
                 return std::nullopt;
             double real = Real(memory, memory.Load32(definition + 68) + (column << 2));
+            // A usual channel gets the volume; at the marked one we stop, if there is a loudspeaker for low sounds
             if (!(real == marker))
                 memory.Store32(memory.Load32(state + 0) + (column << 2), weight);
             else if (memory.Load32(owner + 8) != 0xFFFFFFFF)
@@ -226,13 +229,16 @@ H3_REPLACE_STORES(8213BE80, function_curves_evaluate, {
             }
         }
     }
+    // There was no marked channel: done
     if (!(column < memory.Load32(definition + 60)))
         return r3;
+    // From this channel on, mind the loudspeaker for low sounds
     std::optional<uint32_t> value = ownerValue();
     if (!value)
         return std::nullopt;
     auto ownerSlot = [&](uint32_t at) { return table(memory.Load32(state + 8) * memory.Load32(owner + 8) + at); };
     memory.Store32(ownerSlot(column), *value);
+    // The same for all channels that are left
     for (uint32_t next = column + 1; next < memory.Load32(definition + 60); next++)
     {
         if (next > kMaxSteps)
@@ -240,6 +246,7 @@ H3_REPLACE_STORES(8213BE80, function_curves_evaluate, {
         if (!zeroColumn(next))
             return std::nullopt;
         double real = Real(memory, memory.Load32(definition + 68) + (next << 2));
+        // The usual ones get the volume, a marked one goes to the loudspeaker for low sounds
         if (!(real == marker))
             memory.Store32(memory.Load32(state + 0) + (next << 2), weight);
         else
@@ -248,20 +255,19 @@ H3_REPLACE_STORES(8213BE80, function_curves_evaluate, {
     return r3;
 })
 
-// function_state_project_ratios(r3 limits, r4 a, r5 b, r6 state) -> r3
-// or frame +80: state +36 above 2^-23 (`ble`: NaN skips) -> d = a +24 - b
-// +28 (vector3d_subtract 8213BE28 into frame +80), s = d . a +36 / +36, t
-// = d . b +40 / +36 (dot_product3d 8213D010); u = b +96 s, v = b +96 t,
-// each clamped to [-limits +16, limits +16] (`ble` / `bge` / `bgt` / `bge`
-// as listed); +28 = (limits +12 - u) / (limits +12 - v), +44 = s, +40 =
-// t. Else +28 = 1.0, +44 / +40 = 0.0. __savegprlr_28, f31 at -48 and
-// the 144-byte frame recorded (name unconfirmed).
+// Works out how a sound's pitch changes because it or the listener moves (the Doppler effect).
+//   In:  r3 {+12 speed of sound, +16 greatest speed}; r4 listener {+24 position, +36 velocity}; r5 source {+28
+//        position, +40 velocity, +96 how strong}; r6 where to put it {+28 factor, +36 distance, +40 and +44 the
+//        speeds}
+//   Out: r3 is what the original leaves there
+// (name unconfirmed)
 H3_REPLACE_STORES(8213CF20, function_state_project_ratios, {
     if (ppc::FlushModeOn())
         return std::nullopt;
     uint32_t limits = ctx.r3.u32, a = ctx.r4.u32, b = ctx.r5.u32, state = ctx.r6.u32;
     uint32_t sp = ctx.r1.u32, frame = sp - 144;
     StoreOverlay memory(stores);
+    // What the original function leaves on the stack
     cseries::StoreRegister(memory, sp - 40, ctx.r28.u64);
     cseries::StoreRegister(memory, sp - 32, ctx.r29.u64);
     cseries::StoreRegister(memory, sp - 24, ctx.r30.u64);
@@ -269,6 +275,7 @@ H3_REPLACE_STORES(8213CF20, function_state_project_ratios, {
     memory.Store32(sp - 8, uint32_t(ctx.lr));
     cseries::StoreRegister(memory, sp - 48, ctx.f31.u64);
     memory.Store32(frame, sp);
+    // Note when a number isn't valid
     bool nan = false;
     auto check = [&](double value) {
         if (std::isnan(value))
@@ -277,6 +284,7 @@ H3_REPLACE_STORES(8213CF20, function_state_project_ratios, {
     };
     auto L = [&](uint32_t address) { return check(Real(memory, address)); };
     auto S = [&](double value) { return check(Single(value)); };
+    // Unless they are apart: no change
     double ratio = double(objects::LoadFloat(kRealOne));
     double s = double(objects::LoadFloat(kRealZero));
     double t = s;
@@ -284,12 +292,14 @@ H3_REPLACE_STORES(8213CF20, function_state_project_ratios, {
     uint32_t result = limits;
     if (value > double(objects::LoadFloat(kRealEpsilon)))
     {
+        // The vector from the source to the listener
         uint32_t d = frame + 80;
         for (uint32_t o = 0; o < 12; o += 4)
         {
             double bv = L(b + 28 + o), av = L(a + 24 + o);
             memory.Store32(d + o, SingleBits(S(av - bv)));
         }
+        // How much of a velocity goes in that direction?
         auto dot = [&](uint32_t u, uint32_t v) {
             double f0 = S(L(u + 4) * L(v + 4));
             f0 = S(L(u + 8) * L(v + 8) + f0);
@@ -300,6 +310,7 @@ H3_REPLACE_STORES(8213CF20, function_state_project_ratios, {
         double dotB = dot(d, b + 40);
         t = S(dotB / L(state + 36));
         double scale = L(b + 96);
+        // Not faster than the greatest speed, which is a bit less than that of sound
         double u = S(scale * s);
         double limit = L(limits + 16);
         double v = S(scale * t);
@@ -311,6 +322,7 @@ H3_REPLACE_STORES(8213CF20, function_state_project_ratios, {
             v = limit;
         else if (v < ppc::Neg(limit))
             v = ppc::Neg(limit);
+        // The factor, as in the textbook: (speed of sound - listener) / (speed of sound - source)
         double top = L(limits + 12);
         ratio = S(S(top - u) / S(top - v));
         if (nan)

@@ -1,3 +1,6 @@
+// In short: Using the menus with the mouse. The console only had a controller, so the game doesn't
+// know a cursor. This finds out what is below it, and moves the game's own selection there.
+//
 // Clickable menu cursor (private/re/menu_cursor.md).
 //
 // The game's menu widgets (retail, matched to MCC's c_gui_* code):
@@ -121,6 +124,7 @@ namespace
     uint32_t Call(PPCContext& ctx, uint8_t* base, PPCFunc* function, uint32_t a0, uint32_t a1 = 0, uint32_t a2 = 0,
         uint32_t a3 = 0, uint32_t a4 = 0)
     {
+        // Work on a copy of the registers, so that the game's own stay as they are
         PPCContext call = ctx;
         call.r3.u64 = a0;
         call.r4.u64 = a1;
@@ -128,6 +132,7 @@ namespace
         call.r6.u64 = a3;
         call.r7.u64 = a4;
         function(call, base);
+        // But this one setting (what happens with very small numbers) must be kept, see above
         ctx.fpscr = call.fpscr;
         return call.r3.u32;
     }
@@ -181,12 +186,14 @@ namespace
     void TextBounds(PPCContext& ctx, uint8_t* base, uint32_t widget, Rect& rect, int depth, bool* slider = nullptr,
         const Reference* reference = nullptr, int64_t now = 0)
     {
+        // Go through everything that is in this widget: +28 is the first, +40 the next one
         int guard = 0;
         for (uint32_t child = Resolve(ctx, base, widget + 28); child && Plausible(child) && guard < 64;
             child = Resolve(ctx, base, child + 40), guard++)
         {
             if (slider && h3::GuestRef<uint32_t>(child + 8) == kTypeSlider)
                 *slider = true;
+            // A text: get its place
             if (h3::GuestRef<uint32_t>(child + 8) == kTypeText)
             {
                 float x0 = h3::GuestRef<float>(child + kTextBounds), x1 = h3::GuestRef<float>(child + kTextBounds + 4);
@@ -217,12 +224,15 @@ namespace
     void CountOffsets(PPCContext& ctx, uint8_t* base, uint32_t widget, int depth, bool inItem, int64_t now,
         std::map<std::pair<int, int>, int>& outside, std::map<std::pair<int, int>, int>& all, int& budget)
     {
+        // Go through everything in this widget
         for (uint32_t child = Resolve(ctx, base, widget + 28); child && Plausible(child) && budget > 0;
             child = Resolve(ctx, base, child + 40))
         {
             budget--;
             uint32_t type = h3::GuestRef<uint32_t>(child + 8);
             float dx, dy;
+            // How far away from its place was this text really drawn? Count how often each distance
+            // occurs
             if (type == kTypeText && DrawnOffset(child, now, dx, dy))
             {
                 std::pair<int, int> key{ int(std::lround(dx)), int(std::lround(dy)) };
@@ -230,6 +240,7 @@ namespace
                 if (!inItem)
                     outside[key]++;
             }
+            // And everything inside, down to a certain depth
             if (depth > 0)
                 CountOffsets(ctx, base, child, depth - 1, inItem || type == kTypeListItem, now, outside, all, budget);
         }
@@ -243,9 +254,11 @@ namespace
         static Reference cached;
         if (screen == cachedScreen && now - cachedNs < 100'000'000)
             return cached;
+        // Count the distances of all texts of this screen
         std::map<std::pair<int, int>, int> outside, all;
         int budget = 1024;
         CountOffsets(ctx, base, screen, 8, false, now, outside, all, budget);
+        // Take the one that occurs most often. Texts outside of lists are better for that
         const auto& counts = outside.empty() ? all : outside;
         Reference reference;
         int best = 0;
@@ -255,6 +268,7 @@ namespace
                 best = count;
                 reference = { true, float(key.first), float(key.second) };
             }
+        // Remember it for a moment
         cachedScreen = screen;
         cachedNs = now;
         cached = reference;
@@ -338,6 +352,7 @@ namespace
                 // The list widget's own words (+0x20..+0x200; plain reads):
                 // as floats where plausible, else as small integers.
                 fprintf(stderr, "[menu] fields list %08X words:", list);
+                // For the log: every word that isn't 0, as a real number if it looks like one
                 for (uint32_t offset = 0x20; offset < 0x200; offset += 4)
                 {
                     uint32_t word = h3::GuestRef<uint32_t>(list + offset);
@@ -352,6 +367,7 @@ namespace
                 }
                 fprintf(stderr, "\n");
             }
+            // For the log: the entries of the list, with their places and that of their text
             int fieldGuard = 0;
             for (uint32_t item = Resolve(ctx, base, list + 28); fields && item && Plausible(item) && fieldGuard < 64;
                 item = Resolve(ctx, base, item + 40), fieldGuard++)
@@ -376,6 +392,7 @@ namespace
                     }
                 fprintf(stderr, "\n");
             }
+            // For the log: where we believe each entry to be
             int logGuard = 0;
             for (uint32_t item = Resolve(ctx, base, list + 28); item && Plausible(item) && logGuard < 64;
                 item = Resolve(ctx, base, item + 40), logGuard++)
@@ -389,8 +406,10 @@ namespace
             }
         }
 
+        // No mouse over the window
         if (!(cursor >> 63))
             return;
+        // From the window's units to those of the menu, which go from the middle to both sides
         float x = float(uint32_t(cursor) & 0xFFFF) / 65535.0f * kUiWidth - kUiWidth / 2;
         float y = float(uint32_t(cursor >> 16) & 0xFFFF) / 65535.0f * kUiHeight - kUiHeight / 2;
 
@@ -404,18 +423,22 @@ namespace
         bool hitSlider = false;
         int guard = 0;
         static const bool noDrawn = h3::EnvFlag("H3_MENU_CURSOR_BOUNDS_ONLY");
+        // How far are the texts away from where they should be? (A menu can be moving)
         int64_t now = NowNs();
         Reference reference = noDrawn ? Reference{} : ScreenReference(ctx, base, screen, now);
+        // Look at each entry of the list
         for (uint32_t item = Resolve(ctx, base, list + 28); item && Plausible(item) && guard < 64;
             item = Resolve(ctx, base, item + 40), guard++)
         {
             if (h3::GuestRef<uint32_t>(item + 8) != kTypeListItem)
                 continue;
+            // Is the mouse on it? If it is on several, take the lowest
             Rect rect;
             bool slider = false;
             TextBounds(ctx, base, item, rect, 2, &slider, &reference, now);
             if (rect.Empty() || !rect.Contains(x, y) || (hit && rect.y0 <= hitRect.y0))
                 continue;
+            // Which thing does the entry stand for? Some stand for nothing
             uint32_t element = Virtual(ctx, base, item, 20);
             if (element == 0xFFFFFFFF)
                 continue;
@@ -426,6 +449,7 @@ namespace
         }
         if (!hit)
             return;
+        // Tell the mouse's code that it is over a slider: then the wheel moves that
         if (hitSlider)
             g_overSliderNs.store(NowNs());
         bool click = g_clickRequested.exchange(false);
@@ -436,12 +460,15 @@ namespace
             return;
         handledMoves = moves;
 
+        // Which entry does the game have selected now?
         uint32_t focused = h3::GuestRef<uint8_t>(screen + kScreenNothingFocused) ? 0 : uint32_t(h3::GuestRef<uint32_t>(screen + kScreenFocusedItem));
         if (focused == hit)
         {
             g_clickReady.store(click);
             return;
         }
+        // Another one: is that one allowed (sub_824E2D20)? Then select it, as the controller would
+        // (sub_82486700)
         uint32_t element = hitElement;
         if (log)
             fprintf(stderr, "[menu] cursor %.0f,%.0f%s: list %08X item %08X (%.0f..%.0f x %.0f..%.0f) element %08X%s\n", x, y,
@@ -527,6 +554,7 @@ PPC_FUNC(sub_824E5910)
     __imp__sub_824E5910(ctx, base);
     // The drawn quad's top left (the render data's corners: x at +8, +16,
     // +24, +32 and y at +12, +20, +28, +36) against the bounds'.
+    // The text's own place, and the upper left corner of where it is really drawn
     float bx0 = h3::GuestRef<float>(widget + kTextBounds), bx1 = h3::GuestRef<float>(widget + kTextBounds + 4);
     float by0 = h3::GuestRef<float>(widget + kTextBounds + 8), by1 = h3::GuestRef<float>(widget + kTextBounds + 12);
     float qx = h3::GuestRef<float>(data + 8), qy = h3::GuestRef<float>(data + 12);
@@ -535,6 +563,7 @@ PPC_FUNC(sub_824E5910)
         qx = std::min<float>(qx, h3::GuestRef<float>(data + 8 + corner * 8));
         qy = std::min<float>(qy, h3::GuestRef<float>(data + 12 + corner * 8));
     }
+    // If both make sense, note the difference. Don't let the list grow forever
     if (bx0 < bx1 && by0 < by1 && std::isfinite(qx) && std::isfinite(qy) && std::fabs(qx) < 1e5f && std::fabs(qy) < 1e5f)
     {
         std::lock_guard<std::mutex> lock(g_drawnLock);
@@ -542,6 +571,7 @@ PPC_FUNC(sub_824E5910)
             g_drawn.clear();
         g_drawn[widget] = { qx - bx0, qy - by0, NowNs() };
     }
+    // For the log: all of this for every 600th time
     if (!log)
         return;
     static std::map<uint32_t, uint32_t> seen;

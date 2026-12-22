@@ -1,3 +1,6 @@
+// In short: Gets the pictures that are put onto surfaces (textures) ready for the PC's graphics
+// card, and keeps them as long as they are needed.
+//
 // Textures for shaders. A texture fetch either reads memory a resolve wrote
 // (sampled from the resolve's host texture, see resolve.cpp) or ordinary
 // texture data, which is decoded from guest memory (gpu/texture.cpp) into a
@@ -202,16 +205,19 @@ namespace h3::gpu::renderer::internal
                 static const bool none = EnvFlag("H3_NO_STANDIN_MIPS");
                 if (none)
                     return {};
+                // Leave out the levels that are larger than this one
                 size_t level = 0;
                 while (level < mips.size() && (mips[level].width != base.width || mips[level].height != base.height))
                     level++;
                 mips.erase(mips.begin(), mips.begin() + std::min(level + 1, mips.size()));
             }
+            // There can't be more levels than until the size is 1
             uint32_t hostLevels = 1;
             while ((std::max(base.width, base.height) >> hostLevels) != 0)
                 hostLevels++;
             if (mips.size() + 1 > hostLevels)
                 mips.resize(hostLevels - 1);
+            // And none may lie outside of the memory
             for (size_t i = 0; i < mips.size(); i++)
                 if (mips[i].address + uint64_t(texture::GuestSize(mips[i])) > kPhysicalMemorySize)
                 {
@@ -266,6 +272,7 @@ namespace h3::gpu::renderer::internal
             g_textureUploadBytes += totalBytes;
             SDL_GPUTransferBufferCreateInfo transferInfo{ SDL_GPU_TRANSFERBUFFERUSAGE_UPLOAD, totalBytes, 0 };
             SDL_GPUTransferBuffer* transfer = SDL_CreateGPUTransferBuffer(g_device, &transferInfo);
+            // First put everything one after the other into one block...
             uint8_t* mapped = static_cast<uint8_t*>(SDL_MapGPUTransferBuffer(g_device, transfer, false));
             uint32_t offset = 0;
             for (const texture::Decoded& face : faces)
@@ -281,6 +288,7 @@ namespace h3::gpu::renderer::internal
                 }
             SDL_UnmapGPUTransferBuffer(g_device, transfer);
 
+            // ...then tell the graphics card what goes where
             SDL_GPUCopyPass* copy = SDL_BeginGPUCopyPass(Commands());
             offset = 0;
             for (uint32_t face = 0; face < faces.size(); face++)
@@ -298,6 +306,7 @@ namespace h3::gpu::renderer::internal
                 SDL_UploadToGPUTexture(copy, &source, &region, false);
                 offset += faceBytes;
             }
+            // The same for the smaller levels
             for (size_t i = 0; i < mips.size(); i++)
             {
                 uint32_t level = uint32_t(i) + 1;
@@ -358,6 +367,7 @@ namespace h3::gpu::renderer::internal
         // H3_NO_KEPT_BASES=1: the 360's behaviour.
         SDL_GPUTexture* KeptBase(const texture::FetchConstant& constant, bool layers, uint64_t frontKey)
         {
+            // Look now and then whether we have the full one
             auto [it, inserted] = g_keptFront.try_emplace(frontKey);
             if (inserted || (!it->second.entry && g_swaps - it->second.frame >= kCheckInterval))
             {
@@ -479,6 +489,7 @@ namespace h3::gpu::renderer::internal
             cached.checkedFrame = g_swaps;
             const uint8_t* guest = GuestPtr<uint8_t>(PhysicalToGuest(fetch.address));
             // Settled textures: the samples first, in full now and then.
+            // Making a checksum of everything takes long. So only look at some places at first
             uint64_t sampleHash = SampleHash(guest, size);
             bool full = !cached.texture || recentlyChanged || cached.fullCheckedFrame == kNever ||
                 g_swaps - cached.fullCheckedFrame >= kFullCheckInterval || sampleHash != cached.sampleHash;
@@ -488,6 +499,7 @@ namespace h3::gpu::renderer::internal
             uint64_t contentHash = ContentHash(guest, size);
             bool samplesChanged = sampleHash != cached.sampleHash;
             cached.sampleHash = sampleHash;
+            // It has changed. Things that change often are looked at more often
             if (cached.texture && contentHash != cached.contentHash)
             {
                 cached.changedFrame = g_swaps;
@@ -507,10 +519,12 @@ namespace h3::gpu::renderer::internal
                     constant.height, constant.mipMin, constant.mipMax, constant.mipAddress);
 
             SlowTimer timer{ "texture" };
+            // From the console's form into ours: the sides...
             std::vector<texture::Decoded> decodedFaces(faces);
             for (uint32_t face = 0; face < faces; face++)
                 if (!texture::Decode(fetch, guest + size_t(face) * stride, decodedFaces[face], true3D ? face : 0))
                     return nullptr;
+            // ...and the smaller levels
             std::vector<std::vector<texture::Decoded>> decodedMips(mips.size(), std::vector<texture::Decoded>(faces));
             for (size_t i = 0; i < mips.size(); i++)
             {
@@ -553,6 +567,8 @@ namespace h3::gpu::renderer::internal
                         {
                             // BC4 blocks (8 bytes: two endpoints, 16 3-bit
                             // indices), blocks in rows.
+                            // Each block has 4 x 4 dots: two values, others in between, and for each
+                            // dot which one to take
                             uint32_t blocksX = decoded.rowTexels / 4;
                             for (uint32_t by = 0; by < decoded.rows / 4; by++)
                                 for (uint32_t bx = 0; bx < blocksX; bx++)
@@ -587,12 +603,16 @@ namespace h3::gpu::renderer::internal
                             out[1] = uint8_t(((c >> 5) & 63) * 255 / 63);
                             out[2] = uint8_t((c & 31) * 255 / 31);
                         };
+                        // The same with colors: two of them, two in between, and for each dot which
+                        // one to take
                         for (uint32_t by = 0; by < decoded.rows / 4; by++)
                             for (uint32_t bx = 0; bx < blocksX; bx++)
                             {
                                 const uint8_t* block = &decoded.data[(size_t(by) * blocksX + bx) * blockBytes];
                                 uint8_t alpha[16];
                                 std::fill(alpha, alpha + 16, uint8_t(255));
+                                // This kind also has how solid each dot is, stored like the blocks
+                                // above
                                 if (bc3)
                                 {
                                     uint32_t a0 = block[0], a1 = block[1];
@@ -645,6 +665,7 @@ namespace h3::gpu::renderer::internal
                     }
                     else if (decoded.format != SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM)
                         return;
+                    // Write it into a file
                     SDL_Surface* surface = SDL_CreateSurfaceFrom(int(decoded.width), int(decoded.height), SDL_PIXELFORMAT_ABGR8888,
                         const_cast<uint8_t*>(rgba), int(decoded.rowTexels * 4));
                     if (!surface)
@@ -663,6 +684,7 @@ namespace h3::gpu::renderer::internal
 
             if (!cached.texture)
             {
+                // The first time: make the texture
                 const texture::Decoded& decoded = decodedFaces[0];
                 SDL_GPUTextureCreateInfo info{};
                 info.type = cube   ? SDL_GPU_TEXTURETYPE_CUBE

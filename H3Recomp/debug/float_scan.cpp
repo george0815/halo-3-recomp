@@ -1,3 +1,6 @@
+// In short: For finding out where the game keeps something: searches the whole memory for a number
+// that one knows, such as how wide the camera sees.
+//
 // H3_SCAN_FLOAT=<frame>:<value>[,<value>...]: at that presented frame, logs
 // every guest address (virtual heaps, the image's data, physical memory)
 // holding a float within 1e-5 of one of the values. For finding game state
@@ -23,6 +26,8 @@ namespace h3::debug
     // Once per presented frame: runs a scan or poke due at this frame.
     void UpdateFloatScan(uint32_t frame)
     {
+        // H3_POKE_FLOAT: from that picture on, write the numbers in every picture, so that the game
+        // can't change them back
         static const char* poke = EnvString("H3_POKE_FLOAT");
         if (poke && frame >= uint32_t(strtoul(poke, nullptr, 10)))
             for (const char* p = strchr(poke, ':'); p && *p; p = strchr(p + 1, ','))
@@ -33,6 +38,7 @@ namespace h3::debug
                     GuestRef<float>(address) = float(atof(end + 1));
             }
 
+        // H3_SCAN_FLOAT_AGAIN: what is at the places that were found?
         static std::vector<uint32_t> matches;
         static const char* again = EnvString("H3_SCAN_FLOAT_AGAIN");
         for (const char* p = again; p && *p; p = strchr(p, ',') ? strchr(p, ',') + 1 : nullptr)
@@ -40,6 +46,7 @@ namespace h3::debug
                 for (uint32_t address : matches)
                     fprintf(stderr, "[scan] frame %u again %08X = %.6f\n", frame, address, float(GuestRef<float>(address)));
 
+        // H3_SCAN_FLOAT: in that one picture, search the memory for these numbers
         static const char* spec = EnvString("H3_SCAN_FLOAT");
         if (!spec)
             return;
@@ -49,6 +56,7 @@ namespace h3::debug
         std::vector<float> values;
         for (const char* p = strchr(spec, ':'); p && *p; p = strchr(p + 1, ','))
             values.push_back(float(atof(p + 1)));
+        // The parts of the memory where the game could keep something
         const std::pair<uint32_t, uint32_t> ranges[] = { { 0x40000000u, 0x60000000u }, { 0x70000000u, 0x7FC00000u },
             { 0x82000000u, 0x84000000u }, { 0xA0000000u, 0xC0000000u } };
         uint32_t found = 0;

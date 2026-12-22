@@ -1,3 +1,5 @@
+// In short: Small helpers for all files that do what the console's own system does for a game.
+//
 // Implementation of the shared export helpers in imports.h, plus the handler
 // the recompiled code calls when a jump table is indexed out of range.
 

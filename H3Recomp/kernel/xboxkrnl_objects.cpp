@@ -1,3 +1,6 @@
+// In short: The functions with which a game makes threads, and lets them wait for each other. The
+// work is done in objects.cpp.
+//
 // xboxkrnl object exports: handles, events, semaphores, mutants, I/O
 // completion ports, threads and waits. Reference: Xenia's
 // xboxkrnl_threading.cc, xboxkrnl_ob.cc and xboxkrnl_io.cc.
@@ -39,6 +42,7 @@ namespace
     uint32_t CreateObject(uint32_t handlePtr, uint32_t attributes, Make make)
     {
         std::string name = ObjectAttributesName(attributes);
+        // Is there one with this name already? Then the game gets that, if it is of the same kind
         if (!name.empty())
         {
             if (auto existing = FindNamedObject(name))
@@ -50,6 +54,7 @@ namespace
             }
         }
 
+        // Otherwise a new one
         std::shared_ptr<T> object = make();
         if (!name.empty())
         {
@@ -290,6 +295,7 @@ PPC_FUNC(__imp__NtReleaseMutant)
         return;
     }
 
+    // Only the thread that has it may give it back
     auto lock = DispatcherLock();
     if (mutant->owner != CurrentKThread())
     {
@@ -297,6 +303,8 @@ PPC_FUNC(__imp__NtReleaseMutant)
         return;
     }
     int32_t previous = mutant->SignalState();
+    // A thread can take it several times, and has to give it back as often. After the last time
+    // somebody else can have it
     if (--mutant->recursion == 0)
     {
         mutant->owner = 0;
@@ -329,6 +337,7 @@ PPC_FUNC(__imp__NtRemoveIoCompletion)
         return;
     }
 
+    // Wait until something has arrived
     uint32_t status = WaitForObjects({ port }, false, DeadlineFromGuest(ctx.r7.u32), CurrentKThread());
     if (status == kStatusTimeout)
     {
@@ -336,6 +345,7 @@ PPC_FUNC(__imp__NtRemoveIoCompletion)
         return;
     }
 
+    // Take the oldest one, and give the game its four values
     IoCompletion::Packet packet;
     {
         auto lock = DispatcherLock();
@@ -499,6 +509,7 @@ PPC_FUNC(__imp__KeDelayExecutionThread)
             return;
         }
     }
+    // An ordinary pause
     else if (deadline)
     {
         SetThreadWait(CurrentKThread(), "delay", 0, 0, uint32_t(ctx.lr));
@@ -587,8 +598,11 @@ PPC_FUNC(__imp__NtSetTimerEx)
     uint32_t routine = ctx.r5.u32, context = ctx.r7.u32;
     int32_t period = int32_t(ctx.r9.u32);
     uint32_t previousState = ctx.r10.u32;
+    // When the time is over, this thread may have to call a function
     std::shared_ptr<Thread> setter = routine != 0 ? CurrentThreadObject() : nullptr;
 
+    // Set it anew. An earlier setting no longer counts: each one has a number, and only the latest is
+    // valid
     uint32_t generation;
     {
         auto lock = DispatcherLock();
@@ -599,6 +613,7 @@ PPC_FUNC(__imp__NtSetTimerEx)
         generation = ++timer->generation;
     }
     auto when = due.value_or(std::chrono::steady_clock::now());
+    // A thread of ours waits for the time, and does the rest
     std::thread([timer, generation, when, period, routine, context, setter]() mutable {
         for (;;)
         {

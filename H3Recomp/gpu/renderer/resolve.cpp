@@ -1,3 +1,6 @@
+// In short: The console draws into a small, very fast memory, and then copies the result to the
+// ordinary one. This does that copying.
+//
 // Resolves: Xenos copies a rectangle of an EDRAM render target out to main
 // memory, where the game then uses it as a texture (or the swap presents
 // it). Here the destination memory is stood in for by a host texture
@@ -180,11 +183,13 @@ namespace h3::gpu::renderer::internal
         {
             switch (endian)
             {
+            // Swap the two bytes of each pair
             case 1:
                 for (uint32_t i = 0; i + 1 < bpp; i += 2)
                     std::swap(element[i], element[i + 1]);
                 break;
             case 2:
+            // Turn around four bytes
             case 3:
                 for (uint32_t i = 0; i + 3 < bpp; i += 4)
                 {
@@ -194,6 +199,7 @@ namespace h3::gpu::renderer::internal
                     memcpy(element + i, &value, 4);
                 }
                 break;
+            // Turn around eight bytes
             case 4:
                 for (uint32_t i = 0; i + 7 < bpp; i += 8)
                 {
@@ -216,6 +222,7 @@ namespace h3::gpu::renderer::internal
             const uint8_t* pixels = static_cast<const uint8_t*>(SDL_MapGPUTransferBuffer(g_device, pending.download, false));
             uint8_t* guest = GuestPtr<uint8_t>(PhysicalToGuest(pending.base));
             uint8_t element[16];
+            // Dot by dot: turn the bytes around, and put it where the console would have it
             for (uint32_t y = 0; y < h; y++)
             {
                 for (uint32_t x = 0; x < w; x++)
@@ -227,6 +234,7 @@ namespace h3::gpu::renderer::internal
                         memcpy(guest + offset, element, bpp);
                 }
             }
+            // The room can be used again
             SDL_UnmapGPUTransferBuffer(g_device, pending.download);
             g_freeDownloads.push_back(pending.download);
             SDL_ReleaseGPUFence(g_device, pending.fence);
@@ -276,6 +284,7 @@ namespace h3::gpu::renderer::internal
                     CopyMode::Value, false, 1.0f, scale, scale);
                 sourceX = sourceY = 0;
             }
+            // Fetch it from the graphics card. That takes a while, so don't wait for it
             uint32_t bpp = texture.bpp;
             if (w * h * bpp > kDownloadBufferSize)
                 return;
@@ -301,6 +310,7 @@ namespace h3::gpu::renderer::internal
                 g_freeDownloads.push_back(download);
                 return;
             }
+            // Note what has to be done when it has arrived
             g_pendingWriteBacks.push_back({ fence, download, texture.base, texture.pitch, texture.size, bpp, x0, y0, w, h, endian });
             static const bool sync = EnvFlag("H3_SYNC_WRITEBACK");
             PollWriteBacks(sync);
@@ -388,6 +398,7 @@ namespace h3::gpu::renderer::internal
             // No pitch: nothing to lay out (and no size to give the texture).
             if (!(destPitchReg & 0x3FFF))
                 return nullptr;
+            // A new one, as large as the game says, but in whole tiles of 32 dots
             ResolvedTexture created;
             created.base = destBase;
             created.pitch = AlignUp(destPitchReg & 0x3FFF, kMacroTileSize);
@@ -435,6 +446,7 @@ namespace h3::gpu::renderer::internal
             static const uint32_t dumpResolve = EnvNumber("H3_DUMP_RESOLVE");
             static const bool dumpAll = EnvString("H3_DUMP_RESOLVE") && strcmp(EnvString("H3_DUMP_RESOLVE"), "all") == 0;
             // F9 captures (frame_capture.h) save every resolve of their frame.
+            // Only if somebody wants this picture
             bool hotkey = capture::HotkeyFrame() != 0 && g_swaps + 1 == capture::HotkeyFrame();
             if (!hotkey && (!(dumpResolve || dumpAll) || g_swaps + 1 != dumpFrame || !(dumpAll || g_frameResolves == dumpResolve)))
                 return;
@@ -493,6 +505,7 @@ namespace h3::gpu::renderer::internal
             {
                 Flush();  // pending draws may still sample it
                 // Views copied out of it go too (their source is gone).
+                // Those also have to be thrown away
                 for (auto sub = g_subTextures.begin(); sub != g_subTextures.end();)
                 {
                     if (sub->second.source == it->texture)
@@ -602,11 +615,13 @@ namespace h3::gpu::renderer::internal
         if (!fetch.valid || x >= guestWidth || y >= guestHeight || width == 0 || height == 0 ||
             (x == 0 && y == 0 && width == guestWidth && height == guestHeight && !depthBytes))
             return resolved.texture;
+        // Do we have a copy of this piece already, and is it still up to date?
         uint32_t key[] = { GuestToPhysical(address), width, height, uint32_t(format) };
         SubTexture& sub = g_subTextures[Hash(key, sizeof(key))];
         sub.usedFrame = g_swaps;
         if (sub.texture && sub.source == resolved.texture && sub.generation == resolved.generation)
             return sub.texture;
+        // The first time: make a texture for it
         if (!sub.texture)
         {
             SDL_GPUTextureCreateInfo info{};
@@ -622,6 +637,7 @@ namespace h3::gpu::renderer::internal
                 return resolved.texture;
             sub.bytes = HostTextureBytes(format, info.width, info.height);
         }
+        // Copy the piece
         uint32_t w = std::min(width, guestWidth - x) * scale, h = std::min(height, guestHeight - y) * scale;
         if (depthBytes)
             ConvertCopy(resolved.texture, sub.texture, format, width * scale, height * scale, int32_t(x * scale), int32_t(y * scale), 0, 0,
@@ -695,6 +711,7 @@ namespace h3::gpu::renderer::internal
             else if (sampleSelect == kSampleSelectPair23 && samples == 4)
                 sampleMask = kSampleMaskPair23;
         }
+        // The edges are at multiples of 8 dots, and not outside of the picture
         constexpr int32_t kAlignMask = ~(kResolveAlignment - 1);
         x0 = std::clamp(x0 & kAlignMask, 0, int32_t(kRenderTargetWidth) / samplesX);
         y0 = std::clamp(y0 & kAlignMask, 0, int32_t(kRenderTargetHeight) / samplesY);
@@ -756,6 +773,7 @@ namespace h3::gpu::renderer::internal
         uint32_t destHeight = AlignUp((destPitchReg >> 16) & 0x3FFF, kMacroTileSize);
         uint32_t textureBase = destBase;
         uint32_t rectX = uint32_t(x0), rectY = uint32_t(y0);  // in the texture at textureBase
+        // The piece lies outside of the texture, so the address must be meant for a later tile
         if (destPitch && (uint32_t(x1) > destPitch || uint32_t(y1) > destHeight))
         {
             uint32_t macroTileBytes = kMacroTileSize * kMacroTileSize * bpp;
@@ -768,10 +786,12 @@ namespace h3::gpu::renderer::internal
         if (!texture)
             return;
 
+        // Where in the texture does it go?
         uint32_t offsetX, offsetY;
         ResolvedOffset(*texture, textureBase, offsetX, offsetY);
         uint32_t destX = offsetX + rectX, destY = offsetY + rectY;
         uint32_t w = uint32_t(x1 - x0), h = uint32_t(y1 - y0);
+        // Cut off what doesn't fit in
         if (destX + w > texture->pitch || destY + h > texture->height)
         {
             w = std::min(w, texture->pitch - std::min(destX, texture->pitch));
@@ -792,6 +812,7 @@ namespace h3::gpu::renderer::internal
         // the render scale; each destination texel averages one pixel's
         // samples.
         Flush();
+        // From the console's dots to ours
         const int32_t scale = int32_t(g_renderScale);
         int32_t sampleX0 = x0 * samplesX * scale, sampleY0 = y0 * samplesY * scale;
         int32_t hostDestX = int32_t(destX) * scale, hostDestY = int32_t(destY) * scale;
@@ -800,6 +821,7 @@ namespace h3::gpu::renderer::internal
             ConvertCopy(target->texture, texture->texture, texture->hostFormat, texture->HostWidth(), texture->HostHeight(), sampleX0,
                 sampleY0, hostDestX, hostDestY, hostW, hostH, copyMode, depthFloat, colorScale, samplesX, samplesY, sampleMask);
         };
+        // How to copy it depends on what it is
         if (depthSource)
         {
             copy(CopyMode::Value, 1.0f);
@@ -815,6 +837,7 @@ namespace h3::gpu::renderer::internal
         }
         else
         {
+            // Nothing has to be changed: a plain copy
             SDL_GPUBlitInfo blit{};
             blit.source = { target->texture, 0, 0, uint32_t(sampleX0), uint32_t(sampleY0), hostW, hostH };
             blit.destination = { texture->texture, 0, 0, uint32_t(hostDestX), uint32_t(hostDestY), hostW, hostH };
@@ -824,6 +847,7 @@ namespace h3::gpu::renderer::internal
             SDL_BlitGPUTexture(Commands(), &blit);
         }
 
+        // Small ones also go back to the game's memory, because the game may read them
         if (!depthSource && w * h <= kMaxWriteBackPixels && !g_noWriteBack)
             WriteBackResolve(*texture, destX, destY, w, h, destEndian);
         texture->generation++;

@@ -1,3 +1,5 @@
+// In short: Where the launcher begins. It only opens the window.
+//
 // H3Launcher: the settings front end for H3Recomp (see launcher_window.h).
 //
 // Usage: H3Launcher [path to default.xex]

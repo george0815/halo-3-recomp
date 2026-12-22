@@ -1,3 +1,6 @@
+// In short: On the console the graphics chip can also write into the memory; the game's sparks,
+// smoke and water work that way. This does the same on a PC.
+//
 // Memory export (memexport): vertex shaders that write guest memory through
 // the eA/eM# export registers instead of (or as well as) producing
 // vertices. Halo 3 uses it for its GPU particles (state updated by point
@@ -219,6 +222,7 @@ namespace h3::gpu::renderer::internal
         {
             if (g_zeroBuffer)
                 return true;
+            // Make the block on the graphics card, and fill it with zeros
             SDL_GPUBufferCreateInfo buffer{};
             buffer.size = kZeroBytes;
             buffer.usage = SDL_GPU_BUFFERUSAGE_COMPUTE_STORAGE_READ;
@@ -340,6 +344,8 @@ void main()
         // False if none do. Regions go in with AddScatterRegion.
         bool ScatterSetup(ScatterInfo& info, const std::vector<Stream>& streams, const std::vector<std::pair<uint64_t, uint32_t>>& ranges)
         {
+            // Which of the pieces of data that we have sent does the shader write to? The rest doesn't
+            // matter
             info.rangeCount = info.regionCount = info.maxCapacity = 0;
             for (const auto& [key, offset] : ranges)
             {
@@ -384,6 +390,7 @@ void main()
         {
             if (g_scatterPipeline)
                 return true;
+            // Translate the little program for the graphics card, and say what it reads and writes
             std::vector<uint8_t> spirv = CompileSpirv(ShaderStage::Compute, kScatterShader, InternalCacheName("memexport_scatter", kScatterShader));
             if (spirv.empty())
                 return false;
@@ -529,6 +536,7 @@ void main()
                 }
             }
             uint8_t* mapped = needed ? static_cast<uint8_t*>(SDL_MapGPUTransferBuffer(g_device, arena.upload, false)) : nullptr;
+            // Put one piece after the other into it. What is there already needn't be sent again
             for (InputPiece& piece : pieces)
             {
                 if (piece.key)
@@ -562,6 +570,7 @@ void main()
         // one that fits, or a new one.
         Slot AcquireSlot(uint32_t recordBytes)
         {
+            // The smallest free one that is large enough
             size_t best = g_freeSlots.size();
             for (size_t i = 0; i < g_freeSlots.size(); i++)
             {
@@ -576,6 +585,7 @@ void main()
                 g_freeSlots.pop_back();
                 return slot;
             }
+            // There is none: make a new one, somewhat larger than needed
             Slot slot;
             slot.recordCapacity = std::max(kMinSlotBytes, std::bit_ceil(recordBytes));
             SDL_GPUBufferCreateInfo buffer{};
@@ -724,11 +734,13 @@ void main()
         // null if it fails).
         SDL_GPUComputePipeline* ComputePipeline(const Shader& vs)
         {
+            // Has this shader been prepared already? (It may also have failed)
             auto it = g_pipelines.find(&vs);
             if (it != g_pipelines.end())
                 return it->second;
             SDL_GPUComputePipeline*& pipeline = g_pipelines[&vs];
             SlowTimer timer{ "memexport compute pipeline" };
+            // Translate it as a program that only calculates, instead of drawing
             shader::TranslationResult translated =
                 shader::Translate(true, vs.microcode.data(), uint32_t(vs.microcode.size()), true);
             if (!translated.ok)
@@ -776,6 +788,8 @@ void main()
                 if (logStreams && uint32_t(vs.captureHash >> 32) == uint32_t(strtoul(logStreams, nullptr, 16)) && loggedStreams++ < 64)
                     fprintf(stderr, "[streams] f%u c%u: %08X %08X %08X %08X (format %u, endian %u, number %u)\n", g_swaps, constant, d[0], d[1], d[2],
                         d[3], (d[2] >> 8) & 63, d[2] & 7, (d[2] >> 16) & 7);
+                // Four numbers describe where the shader writes to. They have certain marks, by which
+                // one can recognize them
                 if ((d[0] >> 30) != kStreamSignature0 || d[1] != kStreamSignature1 || (d[2] >> 20) != kStreamSignature2 ||
                     (d[3] >> 23) != kStreamSignature3)
                     continue;
@@ -785,6 +799,7 @@ void main()
                     LogOnce("memexport format " + std::to_string((d[2] >> 8) & 63) + " isn't supported");
                     continue;
                 }
+                // Where it is, and how large
                 Stream stream;
                 stream.base = (d[0] & 0x3FFFFFFF) << 2;
                 stream.bytes = (d[3] & 0x7FFFFF) * elementBytes;
@@ -1054,6 +1069,7 @@ void main()
         // Vertex data the shader fetches, then the indices if any (staged
         // in the frame's input arena).
         std::vector<InputPiece> pieces;
+        // Everything that the shader reads
         for (uint32_t index : vs.info.vertexFetchConstants)
         {
             VertexFetch fetch = ReadVertexFetch(index);
@@ -1066,12 +1082,14 @@ void main()
                 (uint64_t(fetch.address) << 32) | fetch.dwords, &entry[0] });
             dispatch.inputs.push_back({ fetch.address, fetch.dwords * 4 });
         }
+        // Where it writes to
         ExportInfo& info = dispatch.info;
         for (size_t i = 0; i < dispatch.streams.size(); i++)
         {
             info.streams[i][0] = dispatch.streams[i].base;
             info.streams[i][1] = dispatch.streams[i].bytes;
         }
+        // For how many points, and which ones
         info.vertexCount = initiator >> 16;
         if (info.vertexCount == 0)
             return;
@@ -1129,6 +1147,7 @@ void main()
         SDL_GPUComputePipeline* pipeline = ComputePipeline(vs);
         if (!pipeline)
             return;
+        // Set everything up as for a real call...
         static std::vector<uint32_t> constants(kStageFloats);
         const uint32_t* alu = AluConstantsHost();
         uint32_t constantFloats = std::max(std::min(vs.info.floatConstantCount * 4, kStageFloats), 4u);
@@ -1168,6 +1187,7 @@ void main()
         if (!input)
             return;
         RecordPendingDispatches();  // (nothing queued: just uploads the input)
+        // ...let it write into a place of our own, and fetch that
         uint32_t bytes = (kRecordHeaderDwords + info.capacity * kRecordDwords) * 4;
         SDL_GPUBufferCreateInfo bufferInfo{ SDL_GPU_BUFFERUSAGE_COMPUTE_STORAGE_READ | SDL_GPU_BUFFERUSAGE_COMPUTE_STORAGE_WRITE, bytes, 0 };
         SDL_GPUBuffer* output = SDL_CreateGPUBuffer(g_device, &bufferInfo);
@@ -1196,6 +1216,7 @@ void main()
         SDL_WaitForGPUFences(g_device, true, &fence, 1);
         SDL_ReleaseGPUFence(g_device, fence);
         const float* data = static_cast<const float*>(SDL_MapGPUTransferBuffer(g_device, download, false));
+        // Write down each point. Those far outside of the picture are odd
         for (uint32_t v = 0; v < info.vertexCount; v++)
         {
             const float* p = data + kRecordHeaderDwords + v * 8;
@@ -1252,6 +1273,8 @@ void main()
         SDL_GPUComputePass* pass = nullptr;
         SDL_GPUBuffer* records = nullptr;  // the record buffer of info's regions
         std::vector<const FrameExport*> inPass;
+        // If two of them write to the same place, the later one has to win: so finish the earlier one
+        // first
         for (const FrameExport& dispatch : g_frameExports)
         {
             if (!lands(dispatch))

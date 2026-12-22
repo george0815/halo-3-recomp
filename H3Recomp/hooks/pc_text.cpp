@@ -1,3 +1,6 @@
+// In short: Changes the game's texts for the PC: no "Xbox 360 console" any more, and the keys of
+// the keyboard instead of the controller's buttons.
+//
 // PC wording for the game's English text: "this Xbox 360 console" becomes
 // "this PC", the controller isn't an "Xbox 360 Controller", and the tips
 // that send players to the Xbox Guide say how it's done here. While player
@@ -160,6 +163,7 @@ namespace h3::hooks
         // ("Mouse Middle") ran past menu footers built for button icons.
         std::string ShortKeyName(const std::string& name)
         {
+            // Names that are too long for a menu
             static const std::pair<const char*, const char*> kShort[] = {
                 { "Mouse Left", "LMB" }, { "Mouse Right", "RMB" }, { "Mouse Middle", "MMB" }, { "Mouse X1", "M4" },
                 { "Mouse X2", "M5" }, { "Mouse Wheel", "Wheel" }, { "Escape", "Esc" }, { "Return", "Enter" },
@@ -201,13 +205,17 @@ namespace h3::hooks
         // action token), or empty to leave it.
         std::string Label(char32_t c, const std::array<uint8_t, kActionButtonCount>& layout)
         {
+            // A button of the controller: which key does the same?
             for (const Icon& icon : kIcons)
                 if (icon.character == c)
                     return ButtonLabel(icon.button);
+            // The sticks: the keys for walking, and the mouse for looking around
             if (c == kLeftStickIcon || c == kMoveToken)
                 return MoveLabel();
             if (c == kRightStickIcon || c == kLookToken)
                 return "[Mouse]";
+            // Everything else is an action, such as "reload". The player can choose which button does
+            // it, so first look that up, then the key for the button
             if (c < kFirstActionToken || c >= kFirstActionToken + std::size(kTokenActions))
                 return {};
             int8_t action = kTokenActions[c - kFirstActionToken];
@@ -230,6 +238,7 @@ namespace h3::hooks
             std::string result = text;
             bool changed = false;
             bool whole = false;
+            // First the sentences that are replaced as a whole
             if (wording)
                 for (const auto& [from, to] : kWholeStrings)
                     if (result == from)
@@ -238,6 +247,7 @@ namespace h3::hooks
                         changed = whole = true;
                         break;
                     }
+            // In all others, replace each phrase wherever it is
             if (wording && !whole)
                 for (const auto& [from, to] : kPhrases)
                     for (size_t at = result.find(from); at != std::string::npos; at = result.find(from, at + strlen(to)))
@@ -245,6 +255,8 @@ namespace h3::hooks
                         result.replace(at, strlen(from), to);
                         changed = true;
                     }
+            // The game's icons are letters from a range that ordinary texts don't use (U+E000 on). In
+            // UTF-8 they have three bytes, and the first is 0xEE
             if (keys && result.find('\xEE') != std::string::npos)
             {
                 std::string out;
@@ -252,6 +264,7 @@ namespace h3::hooks
                 {
                     if (at + 2 < result.size() && uint8_t(result[at]) == 0xEE)
                     {
+                        // Put the letter's number together from its three bytes
                         char32_t c = 0xE000 | (char32_t(uint8_t(result[at + 1]) & 0x3F) << 6) | (uint8_t(result[at + 2]) & 0x3F);
                         std::string label = Label(c, g_layout);
                         if (!label.empty())
@@ -282,6 +295,7 @@ namespace h3::hooks
         {
             std::vector<std::pair<uint32_t, uint32_t>> moved;  // index entry, new offset
             std::string appended;
+            // Go through all texts, and collect those that have changed
             for (uint32_t i = 0; i < g_count; i++)
             {
                 uint32_t offset = g_originalOffsets[i];
@@ -290,10 +304,12 @@ namespace h3::hooks
                 std::string text = Rewrite(g_original.data() + offset, keys);
                 if (text.empty())
                     continue;
+                // The new one goes to the end; note where that is
                 moved.push_back({ i, g_size + uint32_t(appended.size()) });
                 appended += text;
                 appended += '\0';
             }
+            // New memory for everything: first the old texts, then the new ones
             uint32_t copy = SystemAlloc(g_size + uint32_t(appended.size()) + 1);
             if (copy == 0)
                 return;
@@ -354,6 +370,7 @@ namespace h3::hooks
         }
 
         // A pack the game just loaded (a new map): take its strings.
+        // Is this what we expect? If not, better leave it alone
         uint32_t index = GuestRef<uint32_t>(pack + kPackIndex);
         uint32_t count = GuestRef<uint32_t>(pack + kPackStringCount);
         uint32_t size = GuestRef<uint32_t>(pack + kPackDataSize);
@@ -366,6 +383,7 @@ namespace h3::hooks
             reported = data;
             return;
         }
+        // Keep where each text begins, and all texts as they are, for when the keys are changed later
         g_index = index;
         g_count = count;
         g_size = size;
@@ -377,6 +395,7 @@ namespace h3::hooks
         // H3_LOG_PC_TEXT: every string with a private-use character (button
         // icons U+E1xx, action tokens U+E4xx), shown as {Exxx}.
         if (log)
+            // For the log: every text with an icon in it
             for (uint32_t i = 0; i < count; i++)
             {
                 uint32_t offset = g_originalOffsets[i];

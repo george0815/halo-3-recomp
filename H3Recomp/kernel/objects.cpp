@@ -1,3 +1,6 @@
+// In short: Things that threads wait for or share: "this has happened", "only one at a time",
+// clocks and files. The console's system gives a game a number (handle) for each.
+//
 // Kernel objects: the KernelObject base, handles, object names, and waiting
 // (WaitForObjects) for events, semaphores, mutants, timers, threads and I/O
 // completion ports. The xboxkrnl exports built on them are in
@@ -123,9 +126,11 @@ namespace h3::kernel
         } unblock{ thread };
         while (true)
         {
+            // Somebody has sent this thread a small task: do that first
             if (alertableThread != nullptr && !alertableThread->userApcs.empty())
                 return kStatusUserApc;
 
+            // Wait for all of them: only when each is ready, take all at once
             if (waitAll)
             {
                 bool all = true;
@@ -143,6 +148,7 @@ namespace h3::kernel
             }
             else
             {
+                // Wait for any of them: the first one that is ready
                 for (size_t i = 0; i < objects.size(); i++)
                 {
                     if (objects[i]->IsSignaled(thread))
@@ -154,6 +160,7 @@ namespace h3::kernel
                 }
             }
 
+            // Not yet. Sleep until something changes, or until the time is over
             if (!deadline)
                 g_dispatcherCv.wait(lock);
             else if (g_dispatcherCv.wait_until(lock, *deadline) == std::cv_status::timeout)
@@ -200,6 +207,7 @@ namespace h3::kernel
         auto it = g_threadWaits.find(thread);
         if (it == g_threadWaits.end())
             return;
+        // For the log: add up how long each thread has waited, and where
         if (g_logWaits)
         {
             WaitTotal& total = g_waitTotals[{ thread, it->second.lr, it->second.caller, it->second.object }];
@@ -238,6 +246,7 @@ namespace h3::kernel
         if (!g_logWaits)
             return;
         std::lock_guard lock(g_threadWaitMutex);
+        // Sort by time, the longest first, and write down the first 16
         std::vector<std::pair<std::tuple<uint32_t, uint32_t, uint32_t, uint32_t>, WaitTotal>> totals(g_waitTotals.begin(), g_waitTotals.end());
         std::sort(totals.begin(), totals.end(), [](const auto& a, const auto& b) { return a.second.seconds > b.second.seconds; });
         fprintf(stderr, "[waits] since the last report:\n");
@@ -435,6 +444,7 @@ namespace h3::kernel
             // We mirror our state into the header after every change, so a
             // mismatch means the guest re-initialised the object itself.
             auto& object = it->second;
+            // The game has set another state itself: take that over
             if (state != object->SignalState())
             {
                 if (auto* event = dynamic_cast<Event*>(object.get()))
@@ -445,6 +455,7 @@ namespace h3::kernel
             return object;
         }
 
+        // We see this one for the first time. The game's record says what kind it is
         std::shared_ptr<KernelObject> object;
         switch (type)
         {
@@ -463,6 +474,7 @@ namespace h3::kernel
             return nullptr;
         }
 
+        // Remember it, so that everybody who uses this address gets the same one
         object->guestHeader = header;
         g_guestObjects[header] = object;
         return object;

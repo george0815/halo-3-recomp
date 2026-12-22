@@ -1,15 +1,11 @@
-// The recompiled code's floating-point and 64-bit integer operations, for
-// decompiled code that must match it bit for bit (docs/ROADMAP.md 6.2,
-// cseries: math). The CRT math functions (sine, exp, log, fmod, ...)
-// compute their results with polynomial and table code whose every step
-// has to be repeated in the same order; these helpers are the recompiler's
-// own expressions (XenonRecomp: fctid / fctidz / fctiwz through simde,
-// fmadd as an unfused a * b + c, fsel as >= 0.0), so a port reads like its
-// listing. H3Native builds with no FMA, so a * b + c is never contracted.
+// Calculating with real numbers just as the console does.
 //
-// Functions that return a full double in f1 AND store (most CRT math
-// spills f1 / f2 into its caller's parameter area) use replace.h's
-// H3_REPLACE_STORES_DOUBLE.
+// A film only plays back correctly if every result is the same to the last bit. So the order of the steps matters,
+// and how each is rounded. These helpers do the same as the code that the recompiler (XenonRecomp) has made from
+// the game: for example, a * b + c is rounded after the multiplication too, although the console has an instruction
+// that doesn't. (H3Native is built in a way that the compiler doesn't change that.)
+//
+// They are used above all by the sine, logarithm and so on in real_math_double.cpp.
 
 #pragma once
 
@@ -40,8 +36,8 @@ namespace h3::native::cseries::ppc
         return value;
     }
 
-    // lfd / lfs from guest memory (the constant tables are read where the
-    // original reads them, not copied).
+    // Reads numbers from the game's memory. The original's constants are read from where it has them, not copied into
+    // this program
     inline double LoadDouble(uint32_t address)
     {
         return FromBits(uint64_t(objects::Load32(address)) << 32 | objects::Load32(address + 4));
@@ -49,17 +45,17 @@ namespace h3::native::cseries::ppc
     inline double LoadSingle(uint32_t address) { return double(objects::LoadFloat(address)); }
     inline uint64_t Load64(uint32_t address) { return uint64_t(objects::Load32(address)) << 32 | objects::Load32(address + 4); }
 
-    // fabs / fneg: bit operations (NaN payloads kept, -0.0 handled).
+    // Without the sign, and with the other sign. Both only change one bit
     inline double Abs(double value) { return FromBits(Bits(value) & ~kSignBit); }
     inline double Neg(double value) { return FromBits(Bits(value) ^ kSignBit); }
 
-    // fsel: a >= 0.0 ? b : c (NaN picks c).
+    // One of two values, by whether the first is below 0. "Not a number" (NaN) picks c
     inline double Fsel(double a, double b, double c) { return a >= 0.0 ? b : c; }
-    // fnmsub: -(a * b - c), not c - a * b (the sign of a zero result).
+    // Written in this way and not as c - a * b, because the sign of a 0 is different
     inline double Fnmsub(double a, double b, double c) { return -(a * b - c); }
 
-    // fctid (host rounding mode) / fctidz / fctiwz: LLONG_MAX / INT_MAX
-    // above the range, the x86 "integer indefinite" below it and for NaN.
+    // From a real number to a whole one. What is too large becomes the largest one; what is too small, or no
+    // number (NaN), becomes the smallest one
     inline int64_t Fctid(double value)
     {
         return value > double(LLONG_MAX) ? LLONG_MAX : simde_mm_cvtsd_si64(simde_mm_load_sd(&value));
@@ -73,43 +69,42 @@ namespace h3::native::cseries::ppc
         return value > double(INT_MAX) ? INT_MAX : simde_mm_cvttsd_si32(simde_mm_load_sd(&value));
     }
 
-    // cntlzd / sld / srd as recompiled (shift counts: bit 0x40 gives 0).
+    // How many 0 bits there are from the top on, and moving bits to the left or right. As on the console, a move by
+    // 64 or more places gives 0
     inline uint64_t Cntlzd(uint64_t value) { return value == 0 ? 64 : uint64_t(__builtin_clzll(value)); }
     inline uint64_t Sld(uint64_t value, uint64_t count) { return (count & 0x40) ? 0 : value << (count & 0x3F); }
     inline uint64_t Srd(uint64_t value, uint64_t count) { return (count & 0x40) ? 0 : value >> (count & 0x3F); }
     inline uint64_t Rotl64(uint64_t value, int count) { return count == 0 ? value : (value << count) | (value >> (64 - count)); }
     inline uint32_t Rotl32(uint32_t value, int count) { return count == 0 ? value : (value << count) | (value >> (32 - count)); }
 
-    // A double's sign / exponent / top mantissa halfword (what lhz of a
-    // stored double reads) and the double with it replaced (sth + lfd).
+    // The upper 16 bits of a number: its sign, its exponent, and the first bits of its value. And the same number
+    // with other ones
     inline uint32_t HighHalf(double value) { return uint32_t(Bits(value) >> 48); }
     inline double WithHighHalf(double value, uint32_t half)
     {
         return FromBits(uint64_t(half & 0xFFFF) << 48 | (Bits(value) & 0x0000FFFFFFFFFFFFull));
     }
 
-    // Whether the host is in flush-to-zero / denormals-are-zero mode (left
-    // on by recompiled VMX code). The originals turn it off first
-    // (disableFlushMode); a replacement can't (the context it gets is a
-    // copy), so the math ports decline then and the original runs.
+    // Whether the processor treats tiny numbers as 0. The console's vector code wants that, so it can still be on
+    // from there. The original function turns it off first
     inline bool FlushModeOn()
     {
         PPCFPSCRRegister host{};
         return (host.getcsr() & PPCFPSCRRegister::FlushMask) != 0;
     }
 
-    // Turns that mode off for a replacement's lifetime, on the host and in
-    // the context its callees get, and back on at the end. Recompiled code
-    // sets the mode it needs again after every call, so a caller can't tell
-    // that the original would have left it off.
+    // Turns that off as long as this object exists, and back on at the end. The vector code turns it on again
+    // itself when it needs it, so nobody can tell the difference
     class FlushModeOff
     {
     public:
+        // Remember how it was, and turn it off
         explicit FlushModeOff(PPCContext& ctx) : m_saved(ctx.fpscr.getcsr())
         {
             ctx.fpscr.csr = m_saved & ~uint32_t(PPCFPSCRRegister::FlushMask);
             ctx.fpscr.setcsr(ctx.fpscr.csr);
         }
+        // Put it back at the end of the block
         ~FlushModeOff()
         {
             PPCFPSCRRegister host{};

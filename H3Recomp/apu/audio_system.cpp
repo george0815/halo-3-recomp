@@ -1,3 +1,6 @@
+// In short: Plays the game's sound. The game mixes it itself and hands over a small piece at a
+// time; this passes the pieces on to the PC's loudspeakers.
+//
 // XAudio render driver (audio_system.h): the worker thread that runs the
 // game's audio callback and the SDL stream frames go to.
 
@@ -145,9 +148,11 @@ namespace h3::apu
             // worker's 2 s rule is for the game's own stalls): one replay
             // ran a frame early there and a sound ended a frame apart
             // (tick 6517).
+            // Somebody else has to know when the main thread is waiting here
             bool granter = self && self->kthread == g_granter.load();
             if (granter)
                 g_granterInIoWait.store(true);
+            // Wait until the thread that loads sounds has nothing to do any more
             auto end = std::chrono::steady_clock::now() + std::chrono::seconds(10);
             while (!kernel::ThreadIdle(thread))
             {
@@ -178,6 +183,8 @@ namespace h3::apu
             auto end = Clock::now() + timeout;
             for (;;)
             {
+                // First find the threads that mix the sound. One knows them by the place where they
+                // wait
                 if (!found)
                 {
                     std::vector<uint32_t> threads;
@@ -250,12 +257,14 @@ namespace h3::apu
         void Worker()
         {
             PPCContext ctx{};
+            // Make this thread look like one of the game's: it is going to run the game's code
             kernel::AdoptHostThread(ctx, 0x10000);
             uint64_t stack = ctx.r1.u64;
             if (!LockstepAudio())
                 OpenDevice();
 
             using Clock = std::chrono::steady_clock;
+            // So long does one piece of sound last (256 samples)
             const auto framePeriod = std::chrono::nanoseconds(1'000'000'000ull * kFrameSamples / kSampleRate);
             auto nextFrame = Clock::now();
             for (;;)
@@ -295,6 +304,7 @@ namespace h3::apu
                         if (g_granted <= g_ran)
                             continue;
                     }
+                    // Ask everybody who plays sound for the next piece
                     uint32_t before = g_submitted.load();
                     bool any = false;
                     for (int i = 0; i < kMaxClients; i++)
@@ -323,6 +333,7 @@ namespace h3::apu
                     g_lockstepDone.notify_all();
                     continue;
                 }
+                // The normal case: keep a few pieces in stock. Without a device, go by the clock
                 bool room = g_stream ? QueuedFrames() < kQueuedFrames : Clock::now() >= nextFrame;
                 if (!room)
                 {
@@ -331,6 +342,7 @@ namespace h3::apu
                 }
                 nextFrame += framePeriod;
 
+                // Ask everybody who plays sound for the next piece
                 uint32_t before = g_submitted.load();
                 bool any = false;
                 for (int i = 0; i < kMaxClients; i++)
@@ -426,12 +438,15 @@ namespace h3::apu
                         tick, lastTick, (unsigned long long)g_ran, (unsigned long long)g_freeFrames);
             }
             lastTick = tick;
+            // How many pieces belong to this tick? Calculated from the beginning of the level, so that
+            // nothing adds up
             double perIteration = seconds * kSampleRate / kFrameSamples;
             frames = uint64_t(double(levelIterations + 1) * perIteration) - uint64_t(double(levelIterations) * perIteration);
             levelIterations++;
         }
         else
         {
+            // In the menu: keep what is left over for the next time
             carry += seconds * kSampleRate;
             frames = uint64_t(carry / kFrameSamples);
             carry -= double(frames) * kFrameSamples;
@@ -474,10 +489,12 @@ namespace h3::apu
                     (unsigned long long)g_freeRun, hooks::CurrentGameTick());
             g_freeRun = 0;
         }
+        // Pieces that have run without being asked count now
         uint64_t repaid = std::min(frames, g_debt);
         g_debt -= repaid;
         g_granted += frames - repaid;
         g_lastGrant = std::chrono::steady_clock::now();
+        // Wake the thread, and wait until it is done
         g_lockstepWake.notify_one();
         if (!g_lockstepDone.wait_for(lock, std::chrono::seconds(10), [] { return g_ran >= g_granted; }))
             fprintf(stderr, "[audio] lockstep: audio thread 10 s behind (%llu of %llu frames)\n", (unsigned long long)g_ran,
@@ -510,11 +527,13 @@ namespace h3::apu
     // on and logs it). The other order stalled: that one waits for the first.
     void OnThreadWoken(uint32_t kthread, uint32_t lr)
     {
+        // Only for the second of the two threads, and only in film tests
         if (!LockstepAudio() || lr != kPipelineWaits[0] || !g_pipelineFound.load())
             return;
         uint32_t first = g_pipelineFirst.load();
         if (!first || first == kthread)
             return;
+        // Let the first one finish, but don't wait for more than 0.2 seconds
         auto end = std::chrono::steady_clock::now() + std::chrono::milliseconds(200);
         while (!kernel::ThreadIdle(first))
         {
@@ -561,6 +580,7 @@ namespace h3::apu
         static uint64_t waits = 0, calls = 0;
         calls++;
         bool waited = false;
+        // Wait until all threads that mix the sound have nothing to do, but not longer than 2 seconds
         auto end = std::chrono::steady_clock::now() + std::chrono::seconds(2);
         while (!std::all_of(g_pipeline.begin(), g_pipeline.end(), [](uint32_t thread) { return kernel::ThreadIdle(thread); }))
         {

@@ -1,3 +1,6 @@
+// In short: The game asks for files like "game:\maps\...". This finds out which file on the PC is
+// meant.
+//
 // Guest path resolution: device mounts, symbolic links, and
 // case-insensitive lookup on the host (360 paths are case-insensitive).
 
@@ -50,10 +53,13 @@ namespace h3::kernel
         // Expands a leading "link:" (and drops the NT "\??\" prefix).
         std::string ResolveLinks(std::string_view path)
         {
+            // The system puts this in front of some paths; it means nothing to us
             if (path.starts_with("\\??\\"))
                 path.remove_prefix(4);
 
             std::string resolved(path);
+            // "game:" stands for another path, and that can begin with such a name again. But not
+            // without end
             for (int depth = 0; depth < 8; depth++)
             {
                 size_t colon = resolved.find(':');
@@ -63,6 +69,7 @@ namespace h3::kernel
                 if (link == g_links.end())
                     break;
                 std::string rest = resolved.substr(colon + 1);
+                // Don't get two \ in a row
                 std::string target = link->second;
                 if (!target.empty() && target.back() == '\\' && !rest.empty() && rest.front() == '\\')
                     target.pop_back();
@@ -128,6 +135,7 @@ namespace h3::kernel
     {
         std::string devicePath;
         std::optional<Mount> mount;
+        // Which of our folders belongs to it? The longest name that fits is the right one
         {
             std::lock_guard lock(g_mutex);
             devicePath = ResolveLinks(guestPath);
@@ -152,6 +160,7 @@ namespace h3::kernel
         result.writable = mount->writable;
         result.devicePath = devicePath;
 
+        // Cut the rest of the path at each backslash
         std::vector<std::string_view> components;
         std::string_view rest = std::string_view(devicePath).substr(mount->device.size());
         while (!rest.empty())
@@ -164,6 +173,8 @@ namespace h3::kernel
         }
 
         std::error_code error;
+        // Go down folder by folder. The console doesn't care about large and small letters, but Linux
+        // does: so look for each name
         for (size_t i = 0; i < components.size(); i++)
         {
             std::filesystem::path match;

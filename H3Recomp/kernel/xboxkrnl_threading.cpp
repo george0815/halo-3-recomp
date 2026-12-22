@@ -1,3 +1,5 @@
+// In short: Tools for threads that want to change the same thing: one after the other, please.
+//
 // xboxkrnl threading exports: TLS, critical sections, critical regions,
 // interlocked singly linked lists, spin locks and IRQL.
 // Reference: Xenia's xboxkrnl_threading.cc and xboxkrnl_rtl.cc.
@@ -167,6 +169,7 @@ PPC_FUNC(__imp__RtlEnterCriticalSection)
     auto start = std::chrono::steady_clock::now();
     bool reported = false;
     SetThreadWait(thread, "critical section", cs, uint32_t(GuestRef<uint32_t>(cs + kCsOwningThread)), uint32_t(ctx.lr));
+    // Usually it is free after a moment: try a few times without sleeping
     for (uint32_t spins = 1; spins < 64; spins++)
     {
         if (TryEnterCriticalSection(cs, thread))
@@ -177,12 +180,14 @@ PPC_FUNC(__imp__RtlEnterCriticalSection)
         std::this_thread::yield();
     }
 
+    // It takes longer: sleep until somebody leaves it. Look anyway now and then
     CsWaitBucket& bucket = WaitBucket(cs);
     std::unique_lock lock(bucket.mutex);
     bucket.waiters++;
     while (!TryEnterCriticalSection(cs, thread))
     {
         bucket.condition.wait_for(lock, std::chrono::milliseconds(50));
+        // That is suspiciously long: write down who waits for whom
         if (!reported && std::chrono::steady_clock::now() - start > std::chrono::seconds(2))
         {
             fprintf(stderr, "[kernel] thread %08X stuck entering critical section %08X (owner %08X, recursion %d, lr=0x%08X)\n",
@@ -273,6 +278,7 @@ namespace
 // PSINGLE_LIST_ENTRY InterlockedPopEntrySList(PSLIST_HEADER list)
 PPC_FUNC(__imp__InterlockedPopEntrySList)
 {
+    // The beginning of the list is one number of 64 bits, so that it can be changed in one go
     auto header = SListHeader(ctx.r3.u32);
     uint64_t raw = header.load();
     for (;;)
@@ -284,8 +290,11 @@ PPC_FUNC(__imp__InterlockedPopEntrySList)
             ctx.r3.u64 = 0;
             return;
         }
+        // The second entry becomes the first one. The sequence number changes every time, so that
+        // nobody can mistake the list for an earlier one
         uint64_t next = GuestRef<uint32_t>(entry);
         uint64_t updated = MakeSListHeader(next, SListDepth(old) - 1, SListSequence(old) + 1);
+        // If somebody else was faster, the list is another one now: try again
         if (header.compare_exchange_weak(raw, __builtin_bswap64(updated)))
         {
             ctx.r3.u64 = entry;

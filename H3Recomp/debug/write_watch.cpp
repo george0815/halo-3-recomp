@@ -1,3 +1,6 @@
+// In short: For finding out who changes something: watches an address in the game's memory and
+// notes everyone who writes there.
+//
 // H3_WATCH_WRITES=<first swap>-<last swap>:<physical address>:<bytes>
 // (or v<guest address> for any other guest address, e.g. MMIO registers)
 // Write-protects that physical range (in all three physical views) during
@@ -143,6 +146,7 @@ namespace h3::debug
             std::lock_guard lock(g_mutex);
             if (g_trace && g_traceCount < kMaxTrace)
                 g_trace[g_traceCount++] = { rip, CurrentLevelTime() };
+            // Do we know this place in the program? Then count one more
             for (size_t i = 0; i < g_siteCount; i++)
                 if (g_sites[i].rip == rip)
                 {
@@ -155,6 +159,7 @@ namespace h3::debug
                     t_site = long(i);
                     return;
                 }
+            // A new one
             if (g_siteCount < kMaxSites)
             {
                 uint32_t level = CurrentLevelTime();
@@ -227,12 +232,14 @@ namespace h3::debug
                 return;
             fprintf(file, "# base %lx\n", static_cast<unsigned long>(reinterpret_cast<uint64_t>(&__executable_start)));
             std::lock_guard lock(g_mutex);
+            // One line for each place in the program that has written there
             for (size_t i = 0; i < g_siteCount; i++)
             {
                 fprintf(file, "%lx %lu first offset 0x%X range 0x%X-0x%X frames %u-%u level %u-%u last %08X threads",
                     static_cast<unsigned long>(g_sites[i].rip - reinterpret_cast<uint64_t>(&__executable_start)),
                     static_cast<unsigned long>(g_sites[i].count), g_sites[i].firstOffset, g_sites[i].minOffset, g_sites[i].maxOffset,
                     g_sites[i].firstFrame, g_sites[i].lastFrame, g_sites[i].firstLevel, g_sites[i].lastLevel, g_sites[i].lastValue);
+                // Which threads it was
                 for (uint32_t t = 0; t < g_sites[i].threadCount; t++)
                 {
                     std::string name = g_sites[i].threads[t] ? kernel::ThreadName(g_sites[i].threads[t]) : "host";
@@ -242,6 +249,7 @@ namespace h3::debug
             }
             fclose(file);
             fprintf(stderr, "[watch] %zu access sites -> %s\n", g_siteCount, name);
+            // And with H3_WATCH_TRACE every single time, in the order in which it happened
             if (g_trace)
                 if (FILE* trace = fopen("watch_trace.txt", "w"))
                 {
@@ -274,6 +282,7 @@ namespace h3::debug
     void UpdateWriteWatch(uint32_t frame)
     {
         static const bool parsed = [] {
+            // Read the switch once: "first-last:address:how many bytes"
             const char* spec = EnvString("H3_WATCH_WRITES");
             if (!spec && (spec = EnvString("H3_WATCH_READS")))
                 g_reads = true, g_protection = PROT_NONE;
@@ -293,9 +302,12 @@ namespace h3::debug
             g_bytes = *end == ':' ? uint32_t(strtoul(end + 1, &end, 0)) : 0;
             if (!g_bytes)
                 return false;
+            // Also keep every single time, not just how often
             if (EnvFlag("H3_WATCH_TRACE"))
                 g_trace = new TraceEntry[kMaxTrace];
             g_afterInit = EnvNumber("H3_WATCH_AFTER_INIT");
+            // From now on, our functions are called when somebody touches a locked page, and after
+            // each single step
             struct sigaction action{};
             action.sa_flags = SA_SIGINFO | SA_NODEFER;
             action.sa_sigaction = OnSegv;
@@ -307,6 +319,7 @@ namespace h3::debug
         if (!parsed)
             return;
         g_rawFrame = frame;
+        // Count the pictures only from a certain level on
         if (g_afterInit.load())
         {
             if (!g_initSeen.load())
@@ -316,6 +329,7 @@ namespace h3::debug
         g_frame = frame;
         if (!g_address && g_provided.load())
             g_address = g_provided.load();
+        // The first of these pictures: lock the page. After the last one: open it and write the list
         if (frame >= g_first && frame <= g_last && g_address && !g_armed.load() && !g_done)
         {
             g_armed = true;
@@ -338,6 +352,7 @@ namespace h3::debug
     {
         if (g_afterInit.load())
             fprintf(stderr, "[watch] game_time_initialize %u at swap %u\n", count, g_rawFrame.load());
+        // The level that we have waited for has begun: count from here
         if (!g_afterInit.load() || count != g_afterInit.load() || g_initSeen.load())
             return;
         g_frameOffset = g_rawFrame.load();

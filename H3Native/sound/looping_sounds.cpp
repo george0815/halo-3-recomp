@@ -1,5 +1,8 @@
-// Looping sound ('lsnd') lookups, decompiled to read the host tag cache
-// (docs/ROADMAP.md 6.3 milestone A; replace.h for the mechanism).
+// Sounds that go on until somebody stops them: music, an engine, the wind.
+//
+// This function reads the definitions ("tags") from the copy that this project has unpacked into C++ structures, not from
+// the game's own memory. When our copy can't answer, it lets the original function handle it.
+// H3Native/README.md explains how to read these functions; names are guesses.
 
 #ifdef H3_HAVE_TAG_LAYOUTS
 
@@ -15,9 +18,10 @@ namespace
     constexpr int32_t kSoundClassCinematicMusic = 38;
 }
 
-// looping_sound_has_music(r3 looping sound datum) -> whether any track's
-// loop sound is of class music or cinematic music. The original doesn't
-// check the datum for NONE.
+// Whether a looping sound is music. Music has its own volume setting.
+//   In:  r3 looping sound
+//   Out: r3 = 1 or 0
+// (name unconfirmed)
 H3_REPLACE_INT(82200850, looping_sound_has_music, {
     uint32_t looping = ctx.r3.u32;
     if (looping == kNone)
@@ -32,9 +36,11 @@ H3_REPLACE_INT(82200850, looping_sound_has_music, {
         return std::nullopt;  // (the original's index is a short)
     for (int32_t i = 0; i < tracks.count; i++)
     {
+        // Is one of its parts of the class music?
         uint32_t sound = tracks[i].loop.datum;
         if (sound == kNone)
             continue;
+        // The part is a sound of its own, and that has the class
         const host::sound_tag* soundTag = h3::native::tags::TagBySlotOf<host::sound_tag>(sound & 0xFFFF);
         if (!soundTag)
             return std::nullopt;

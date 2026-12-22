@@ -1,3 +1,6 @@
+// In short: The camera shakes after explosions and in some scenes. With 60 ticks per second it
+// shook twice as fast; this brings back the right speed.
+//
 // Camera shake at 60 ticks per second (one of the 60 Hz content fixes,
 // hooks::ContentFixes(); hooks/tick_rate.h).
 //
@@ -68,6 +71,8 @@ PPC_FUNC(sub_8212BF98)
     const bool filmDeterminism = h3::hooks::FilmDeterminism();
     if (filmDeterminism && ctx.r3.u32 != kNone)
     {
+        // In film tests: make the random numbers depend only on the tick and the player, not on what
+        // else has taken some before. The large numbers just mix the bits well
         uint32_t gameTime = h3::GuestRef<uint32_t>(uint32_t(h3::GuestRef<uint32_t>(ctx.r13.u32)) + kTlsGameTime);
         uint32_t tick = gameTime ? uint32_t(h3::GuestRef<uint32_t>(gameTime + kGameTimeTick)) : 0u;
         auto& seed = h3::GuestRef<uint32_t>(kLocalRandomSeed);
@@ -77,6 +82,7 @@ PPC_FUNC(sub_8212BF98)
         seed = mixed * 0x2C1B3C6Du;
         static const bool log = h3::EnvFlag("H3_LOG_CAMERA");
         uint32_t matrix = ctx.r4.u32, player = ctx.r3.u32, used = seed;
+        // For the log: the view as 13 words
         auto dump = [&] {
             std::string out;
             char buffer[16];
@@ -111,9 +117,11 @@ PPC_FUNC(sub_8212BF98)
         if (log)
             fprintf(stderr, "[camshake] tick %u player %u seed %08X->%08X%s ->%s\n", tick, player, used, uint32_t(seed), before.c_str(),
                     dump().c_str());
+        // Put the random numbers back to where they were
         seed = current;
         return;
     }
+    // Not needed at the console's speed
     if (!h3::hooks::ContentFixes() || ctx.r3.u32 == kNone)
     {
         __imp__sub_8212BF98(ctx, base);
@@ -124,6 +132,7 @@ PPC_FUNC(sub_8212BF98)
     ShakeDraw& draw = draws[ctx.r3.u32];
     uint32_t gameTime = h3::GuestRef<uint32_t>(uint32_t(h3::GuestRef<uint32_t>(ctx.r13.u32)) + kTlsGameTime);
     uint32_t tick = h3::GuestRef<uint32_t>(gameTime + kGameTimeTick);
+    // Is this a tick in which the console would have had one, too?
     bool fresh = false;
     if (tick != draw.tick)
     {
@@ -131,6 +140,7 @@ PPC_FUNC(sub_8212BF98)
         fresh = tick % uint32_t(h3::hooks::TicksPerOriginalTick()) == 0;
     }
     auto& seed = h3::GuestRef<uint32_t>(kLocalRandomSeed);
+    // Then shake anew, and remember with which random number
     if (fresh || !draw.drawn)
     {
         draw.seed = seed;
@@ -138,6 +148,7 @@ PPC_FUNC(sub_8212BF98)
         __imp__sub_8212BF98(ctx, base);
         return;
     }
+    // A tick in between: take the same random number again, so the view stays where it was
     uint32_t current = seed;
     seed = draw.seed;
     __imp__sub_8212BF98(ctx, base);
@@ -159,6 +170,7 @@ PPC_FUNC(sub_8223EE80)
         __imp__sub_8223EE80(ctx, base);
         return;
     }
+    // In film tests: which tick, and the how-manieth shake in it?
     uint32_t gameTime = h3::GuestRef<uint32_t>(uint32_t(h3::GuestRef<uint32_t>(ctx.r13.u32)) + kTlsGameTime);
     uint32_t tick = gameTime ? uint32_t(h3::GuestRef<uint32_t>(gameTime + kGameTimeTick)) : 0u;
     static uint32_t lastTick = kNone, startsThisTick = 0;
@@ -167,6 +179,7 @@ PPC_FUNC(sub_8223EE80)
         lastTick = tick;
         startsThisTick = 0;
     }
+    // The random number depends only on these and on the kind of shake
     auto& seed = h3::GuestRef<uint32_t>(kLocalRandomSeed);
     uint32_t current = seed;
     uint32_t mixed = tick * 0x9E3779B9u ^ ctx.r4.u32 * 0x85EBCA6Bu ^ (++startsThisTick) * 0xC2B2AE35u;

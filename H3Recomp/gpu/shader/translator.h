@@ -1,3 +1,6 @@
+// In short: shaders are little programs that run on the graphics chip. This turns the console's into ones that a PC
+// graphics card understands.
+
 #pragma once
 
 #include "gpu/shader/ucode.h"

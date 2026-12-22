@@ -1,3 +1,7 @@
+// In short: When a film is played twice, everything should be the same both times. The wind took
+// random numbers depending on how fast the PC was drawing. In film tests this makes it independent
+// of that.
+//
 // Cloth wind (film determinism).
 //
 // The wind sample sub_82369938 (main thread: the leaf systems' update
@@ -78,6 +82,7 @@ PPC_FUNC(sub_82369938)
 PPC_FUNC_IMPL(__imp__sub_821A8480);
 PPC_FUNC(sub_821A8480)
 {
+    // Only for the log: which thread draws, and what the picture's number is
     if (LogRenderStep())
     {
         uint32_t tls = h3::GuestRef<uint32_t>(ctx.r13.u32);
@@ -92,6 +97,7 @@ PPC_FUNC(sub_821A8480)
 PPC_FUNC_IMPL(__imp__sub_82126CE0);
 PPC_FUNC(sub_82126CE0)
 {
+    // The same for cloth
     if (LogRenderStep())
         fprintf(stderr, "[renderstep] cloth thread %08X tick %u lr %08X frame %u windlast %u\n",
                 h3::kernel::CurrentThread()->kthread, GameTick(ctx), uint32_t(ctx.lr),

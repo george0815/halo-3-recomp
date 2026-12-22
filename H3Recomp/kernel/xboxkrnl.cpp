@@ -1,3 +1,6 @@
+// In short: What the console's system itself ("xboxkrnl") does for a game. This file has what
+// doesn't fit into the others.
+//
 // xboxkrnl.exe exports. Each PPC_FUNC(__imp__Name) defined here overrides the
 // generated weak stub of the same name. Xenia's src/xenia/kernel/xboxkrnl/ is
 // the reference for what each export is expected to do.

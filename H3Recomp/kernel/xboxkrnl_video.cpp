@@ -1,3 +1,6 @@
+// In short: The console's functions for the screen: how large it is, and where the orders for the
+// graphics chip go.
+//
 // xboxkrnl Vd* (video driver) exports, plus the XGet* video queries.
 // Reference: Xenia's xboxkrnl_video.cc and xam_video.cc.
 //

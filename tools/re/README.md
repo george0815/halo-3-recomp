@@ -24,8 +24,22 @@ the recorded calls ran.
 | `port.py scan [--nodep]` | Candidates to port next: recorded, not replaced, with stores of their own; `--nodep` keeps those whose callees are all replaced or pure |
 | `port.py summary FILE` | Per-replacement totals from a `tools/films/replay_calls.sh` output, and every line that isn't a plain match |
 | `markers.py apply PLAN.py` / `restore` / `count SET...` | Temporary `PATH` markers in replacements, to see which branches the recorded calls reach (a branch no recording reaches is unverified, however many calls match) |
+| `type_db.py slots SNAPSHOT` / `fields` | The type database (`H3Native/types/`): every game state slot; every data array field the natives use (`game_state_fields.h`, and `--json` for Ghidra) |
 | `tag_readers.py`, `layout_query.py`, `data_arrays.py` | Tag-reading functions and their fields, tag layouts, the game's data arrays |
 | `progress.py`, `publish_progress.sh` | Functions and bytes replaced overall and per subsystem (`subsystems.md`); the progress page |
+
+## Static checks (`checks/`)
+
+The recorded calls only check the branches they reach. These scripts read every replacement and the original's
+instructions side by side, so they also find typing mistakes in branches that no recording reaches. Run all three
+after every batch. Each prints what the original never uses; a few harmless lines are always left (halves of 8-byte
+constants, functions the compiler wrote out in place), so compare new lines with the listing by eye.
+
+| Script | What it compares |
+|---|---|
+| `addrcheck.py` | Fixed addresses (`0x82...`, `0x83...`), and return addresses |
+| `callcheck.py` | Which functions are called, and which game state slots are used |
+| `offcheck.py` | Offsets inside structures (`address + 123`) |
 
 ## Naming pipeline (`naming/`)
 
@@ -49,7 +63,20 @@ the Halo 3 Editing Kit's folder for the steps that read it.
 5. `private/re/curated.csv`: functions identified by hand.
 6. `build_symbols.py` merges everything into `private/re/symbols.csv`
    (address, name, kind, source, confidence, note); low confidence names
-   start with `maybe_`.
+   start with `maybe_`. Round 2 adds, only where an address has no name
+   yet: the native replacements' names (`H3_REPLACE_*` in `H3Native`,
+   confidence `descriptive` where their files say the names are guesses:
+   verified behaviour, not the original symbol), RTTI vtable functions
+   (`rtti.py`), helpers only one named function calls (`maybe_X_helper`),
+   and notes with the tag groups (`tag_groups.py`) and source files
+   (`strings_xref.py`) each function names. The most trusted source keeps
+   a duplicated name; the others get `_2`, `_3`.
+   - `rtti.py`: MSVC RTTI of the retail image (type descriptors, complete
+     object locators, vtables): `private/re/rtti.csv`, one row per vtable
+     slot.
+   - `tag_groups.py`: the tag group constants (`'bipd'`...) each function's
+     code builds, from the group table in
+     `H3Native/tags/generated/tag_layouts.h`: `function_groups.tsv`.
 7. `strings_xref.py`: the strings each recompiled function references
    (from the recompiler's `lis` / `addi` comments), `function_strings.tsv`.
 8. `ppc_scan.py`: per-function game state accesses (TLS slots, fields read
@@ -61,7 +88,8 @@ the Halo 3 Editing Kit's folder for the steps that read it.
 ## Ghidra scripts (`ghidra/`)
 
 `ApplySymbols.java` applies `symbols.csv` to a Ghidra project of the
-retail image; the others list callers and references, decompile by string
+retail image; `ApplyTypes.java` adds the type database's data array
+elements (`private/re/types.json` from `type_db.py fields`) as structures; the others list callers and references, decompile by string
 or by caller, export functions, and find MCC's tick-rate fixes. Headless:
 
     $GHIDRA/support/analyzeHeadless <project dir> <project> -process -noanalysis \

@@ -1,3 +1,6 @@
+// In short: At 60 ticks per second the AI's shortest bursts of fire became no burst at all. This
+// makes every burst at least as long as one of the console's ticks (1/30 of a second).
+//
 // AI burst length at 60 ticks per second (one of MCC's 60 Hz content fixes,
 // hooks::ContentFixes(); hooks/tick_rate.h).
 //

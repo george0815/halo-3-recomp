@@ -1,3 +1,6 @@
+// In short: The console's Halo 3 works out the world 30 times per second, and draws as many
+// pictures. This makes it 60 times. It also has what film tests need to be the same in each run.
+//
 // Frame rate unlock (settings.ini [video] frame_rate = 60, or H3_TICK_RATE):
 // runs Halo 3's game simulation at another tick rate.
 //
@@ -54,6 +57,7 @@ namespace
     int ConfiguredTickRate()
     {
         static const int rate = [] {
+            // H3_TICK_RATE is stronger than the setting
             int value = int(EnvNumber("H3_TICK_RATE"));
             if (!value)
                 value = config::Active().video.frameRate;
@@ -162,6 +166,7 @@ namespace
             692,  // chud widgets
         };
         constexpr uint32_t kMaximumCount = 32, kElementBytes = 36, kElements = 68;
+        // An element is free when its salt (the first two bytes) is 0
         for (uint32_t slot : kCosmeticSlots)
         {
             uint32_t array = GuestRef<uint32_t>(tls + slot);
@@ -224,9 +229,11 @@ namespace
     void ClearMenuLeftovers(PPCContext& ctx)
     {
         uint32_t tls = GuestRef<uint32_t>(ctx.r13.u32);
+        // The queue of messages about effects: when it is empty, clear the old ones
         if (uint32_t queue = GuestRef<uint32_t>(tls + kEffectQueueSlot);
             queue && uint32_t(GuestRef<uint32_t>(queue)) == 0)
             std::memset(GuestPtr<uint8_t>(queue + kQueueEntries), 0, kQueueEntryBytes * kQueueCapacity);
+        // The four cameras: forget the last change from one view to another
         constexpr uint32_t kObserverSlot = 716;
         constexpr uint32_t kObserverFirst = 4, kObserverBytes = 968, kObservers = 4;
         constexpr uint32_t kTransitionStart = 600, kTransitionEnd = 912;
@@ -234,12 +241,14 @@ namespace
             for (uint32_t i = 0; i < kObservers; i++)
                 std::memset(GuestPtr<uint8_t>(observers + kObserverFirst + i * kObserverBytes + kTransitionStart), 0,
                             kTransitionEnd - kTransitionStart);
+        // The camera that scripts can use: no scene, no time left
         constexpr uint32_t kScriptedCameraSlot = 140, kSceneSeconds = 4, kTicksLeft = 20;
         if (uint32_t camera = GuestRef<uint32_t>(tls + kScriptedCameraSlot))
         {
             GuestRef<float>(camera + kSceneSeconds) = 0.0f;
             GuestRef<uint32_t>(camera + kTicksLeft) = 0;
         }
+        // New sounds should get the same handles in each run, so begin with the same salt
         constexpr uint32_t kPlayingSounds = 0x827D1F0C, kNextSalt = 64;
         constexpr uint16_t kLevelSalt = 0xF000;
         if (uint32_t sounds = GuestRef<uint32_t>(kPlayingSounds))
@@ -326,16 +335,21 @@ PPC_FUNC(sub_82088640)
     const bool lockstep = hooks::FilmDeterminism();
     uint64_t& shift = g_vblankShift;
     uint64_t& shifted = g_vblankShifted;
+    // Take away again what we have added after the last call (see below), unless the game has set new
+    // numbers meanwhile
     uint32_t timing = GuestRef<uint32_t>(uint32_t(GuestRef<uint32_t>(ctx.r13.u32)) + kMainTimingSlot);
     if (lockstep && timing && shift && uint64_t(GuestRef<uint64_t>(timing + 16)) == shifted)
         for (uint32_t field : kCountFields)
             GuestRef<uint64_t>(timing + field) = uint64_t(GuestRef<uint64_t>(timing + field)) - shift;
     shift = 0;
     __imp__sub_82088640(ctx, base);
+    // In film tests a tick is always equally long, however long it really took
     if (lockstep)
     {
         uint32_t gameTime = GuestRef<uint32_t>(uint32_t(GuestRef<uint32_t>(ctx.r13.u32)) + kGameTimeSlot);
         ctx.f1.f64 = gameTime ? double(float(GuestRef<float>(gameTime + 8))) : double(float(1.0 / 60.0));
+        // And the number of the picture comes from the sound's clock, which depends only on what was
+        // played
         uint64_t microseconds;
         if (timing && h3::apu::LockstepClock(microseconds))
         {
@@ -399,6 +413,15 @@ static std::atomic<uint32_t> g_gameTimeGlobals{ 0 };
 
 namespace
 {
+    // The volumes of the 54 sound groups (TLS 552) also fade in with the
+    // sound clock's milliseconds. A level load sets them to 0 and starts
+    // the fade, and the sound updates that run while it still loads (none,
+    // or 130 ms of them) moved it on by a different amount each time: quiet
+    // looping sounds then started a few ticks earlier or later (Oddball,
+    // level tick 44, 45 or 51), and drew other cosmetic random numbers.
+    // So the fades wait from the load until the clock has started over.
+    std::atomic<bool> g_groupFadesWait{ false };
+
     // The sound system's clock (its globals, *0x827D1F10, outside the game
     // state) after AdvanceLockstep moved the kernel clock. Its update
     // (sub_821A39E8) adds the milliseconds since the last one (+164) to its
@@ -413,18 +436,22 @@ namespace
     // revert) the running time and the fade always start from 0.
     void RestartSoundClock(PPCContext& ctx, uint8_t* base)
     {
+        g_groupFadesWait = false;
         constexpr uint32_t kSoundGlobals = 0x827D1F10;
         constexpr uint32_t kLastUpdate = 164, kRunningTime = 168, kStartFade = 616;
         uint32_t sound = GuestRef<uint32_t>(kSoundGlobals);
         if (!sound)
             return;
         uint32_t gameTime = GuestRef<uint32_t>(uint32_t(GuestRef<uint32_t>(ctx.r13.u32)) + kGameTimeSlot);
+        // A level begins in tick 0. In any other tick, the player has gone back to a checkpoint
         bool levelStart = gameTime && uint32_t(GuestRef<uint32_t>(gameTime + 12)) == 0;
+        // Ask for the time (sub_82080608), with a copy of the registers
         PPCContext call = ctx;
         __imp__sub_82080608(call, base);
         fprintf(stderr, "[tickrate] sound clock at the level start (%s): last update %u, now %u, running time %u, fade %g\n",
                 levelStart ? "start" : "revert", uint32_t(GuestRef<uint32_t>(sound + kLastUpdate)), call.r3.u32,
                 uint32_t(GuestRef<uint32_t>(sound + kRunningTime)), double(float(GuestRef<float>(sound + kStartFade))));
+        // The last update was just now
         GuestRef<uint32_t>(sound + kLastUpdate) = call.r3.u32;
         if (levelStart)
         {
@@ -438,6 +465,29 @@ bool h3::hooks::FilmDeterminism()
 {
     static const bool on = EnvFlag("H3_LOCKSTEP") && EnvFlag("H3_AUDIO_LOCKSTEP");
     return on;
+}
+
+// A level load sets the volumes of the sound groups to 0 (54 records of 68
+// bytes): from here on their fades wait (g_groupFadesWait).
+PPC_FUNC_IMPL(__imp__sub_821FAFE8);
+PPC_FUNC(sub_821FAFE8)
+{
+    __imp__sub_821FAFE8(ctx, base);
+    if (h3::hooks::FilmDeterminism())
+        g_groupFadesWait = true;
+}
+
+// The sound update (sub_82137470) comes through here (by sub_8208E208, "is the
+// storage idle?") just before it reads how many seconds to move the group fades on
+// by (sound globals +608). With 0 seconds they stay as they are. The wait ends
+// in RestartSoundClock, which every level start reaches.
+PPC_FUNC_IMPL(__imp__sub_8208E2A8);
+PPC_FUNC(sub_8208E2A8)
+{
+    __imp__sub_8208E2A8(ctx, base);
+    uint32_t sound = GuestRef<uint32_t>(0x827D1F10u);
+    if (g_groupFadesWait && sound)
+        GuestRef<float>(sound + 608) = 0.0f;
 }
 
 uint32_t h3::hooks::CurrentGameTick()
@@ -471,16 +521,19 @@ PPC_FUNC(sub_820983E0)
         const bool scrub = hooks::FilmDeterminism();
         if (scrub)
         {
+            // The stack goes down to this address; everything below r1 isn't in use
             uint32_t limit = kernel::CurrentThread()->stackLimit;
             if (limit && limit < ctx.r1.u32)
                 std::memset(base + limit, 0, ctx.r1.u32 - limit);
         }
     }
     hooks::WaitForLeafUpdate();
+    // For tests: make each picture take longer
     static const uint32_t delayMs = EnvNumber("H3_FRAME_DELAY_MS");
     g_gameTimeGlobals.store(GuestRef<uint32_t>(uint32_t(GuestRef<uint32_t>(ctx.r13.u32)) + kGameTimeSlot), std::memory_order_relaxed);
     if (delayMs)
         std::this_thread::sleep_for(std::chrono::milliseconds(delayMs));
+    // In film tests exactly so many ticks for each picture, instead of as many as time has passed
     static const bool lockstep = EnvFlag("H3_LOCKSTEP");
     static const uint32_t lockstepTicks = EnvNumber("H3_LOCKSTEP_TICKS");
     if (lockstep || lockstepTicks)
@@ -538,6 +591,7 @@ PPC_FUNC(sub_820983E0)
     // with H3_CAPTURE_DEEP) once the first level's game time reaches each
     // tick n (ascending). Frame numbers drift by hundreds between live runs
     // (menu and load timing); this counts from the level's own start.
+    // For tests: the ticks in which to save a picture (numbers with commas between them)
     static const std::vector<uint32_t> captureTicks = [] {
         std::vector<uint32_t> ticks;
         if (const char* text = EnvString("H3_CAPTURE_LEVEL_TICK"))

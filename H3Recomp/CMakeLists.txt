@@ -53,6 +53,7 @@ add_library(H3Runtime STATIC
     hooks/effect_messages.cpp
     hooks/effect_requests.cpp
     hooks/font_load.cpp
+    hooks/resource_wait.cpp
     hooks/memset.cpp
     hooks/campaign.cpp
     hooks/cinematic_camera.cpp

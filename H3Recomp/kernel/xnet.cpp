@@ -1,3 +1,6 @@
+// In short: The console's functions for the network. The game believes that it is connected to
+// other consoles.
+//
 // xam.xex network exports (NetDll_*). Reference: Xenia's
 // src/xenia/kernel/xam/xam_net.cc. Most NetDll exports take the caller
 // type first, so the real arguments start at r4 (inet_addr, __WSAFDIsSet
@@ -301,6 +304,7 @@ PPC_FUNC(__imp__NetDll_XNetCreateKey)
 {
     LogCall("XNetCreateKey", ctx);
     static std::mt19937 generator{ std::random_device{}() };
+    // A number for the game, and a secret key. Both just have to be different every time
     if (ctx.r4.u32 != 0)
     {
         uint8_t* kid = GuestPtr<uint8_t>(ctx.r4.u32);
@@ -523,6 +527,7 @@ PPC_FUNC(__imp__NetDll_ioctlsocket)
         return;
     }
     uint32_t command = ctx.r5.u32, argument = ctx.r6.u32;
+    // Shall it wait when nothing is there? Or: is there something?
     if (command == kFionbio && argument != 0)
         s->nonBlocking = GuestRef<uint32_t>(argument) != 0;
     else if (command == kFionread && argument != 0)
@@ -606,6 +611,7 @@ PPC_FUNC(__imp__NetDll_recvfrom)
         ctx.r3.u64 = Fail(kWsaEinval);
         return;
     }
+    // Take the next message, or wait for one
     net::Datagram datagram;
     if (!TakeDatagram(*s, datagram, !s->nonBlocking))
     {
@@ -679,10 +685,12 @@ PPC_FUNC(__imp__NetDll_select)
 {
     LogCall("select", ctx);
     uint32_t readSet = ctx.r5.u32, writeSet = ctx.r6.u32, exceptSet = ctx.r7.u32, timeout = ctx.r8.u32;
+    // How long to wait. Without a time: as long as it takes
     int timeoutMs = -1;
     if (timeout != 0)
         timeoutMs = int(GuestRef<uint32_t>(timeout)) * 1000 + int(GuestRef<uint32_t>(timeout + 4)) / 1000;
 
+    // The game's list of connections: how many, then their numbers
     auto members = [](uint32_t set) {
         std::vector<uint32_t> handles;
         if (set != 0)
@@ -691,6 +699,7 @@ PPC_FUNC(__imp__NetDll_select)
         return handles;
     };
     std::vector<uint32_t> readers = members(readSet), writers = members(writeSet);
+    // One can always write. Reading only makes sense when something has arrived
     auto ready = [&](std::vector<uint32_t>& readable) {
         readable.clear();
         for (uint32_t handle : readers)
@@ -699,6 +708,7 @@ PPC_FUNC(__imp__NetDll_select)
         return !readable.empty() || !writers.empty();
     };
     std::vector<uint32_t> readable;
+    // Look again and again, until something is ready or the time is over
     auto start = std::chrono::steady_clock::now();
     while (!ready(readable))
     {
@@ -707,6 +717,7 @@ PPC_FUNC(__imp__NetDll_select)
             break;
         net::WaitForAny(timeoutMs < 0 ? 10 : std::min(10, timeoutMs - elapsed));
     }
+    // Give back the lists, now only with those that are ready
     auto write = [](uint32_t set, const std::vector<uint32_t>& handles) {
         if (set == 0)
             return;

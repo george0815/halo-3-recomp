@@ -1,9 +1,10 @@
-// Guest reads that see a replacement's own recorded stores (docs/ROADMAP.md
-// 6.2, cseries): H3_REPLACE_STORES bodies record their stores instead of
-// writing them, so an original that reads back memory it stored (copies
-// between overlapping ranges, in-place vector math with aliased outputs)
-// needs its reads to go through what it has stored so far. Every store
-// goes to GuestStores as well, in order.
+// Reading back what we have just stored.
+//
+// Our versions don't write into the game's memory at once: they note what they want to change (GuestStores in
+// replace.h), so that it can be compared with what the original does. But sometimes a function reads something
+// again that it has just changed. Then it needs the new value. A StoreOverlay lies over the memory like a sheet of
+// glass that one can write on: it shows what we have noted, and the memory where there is nothing. Everything that
+// is stored through it also goes to GuestStores, in order.
 
 #pragma once
 
@@ -21,24 +22,24 @@ namespace h3::native::cseries
     public:
         explicit StoreOverlay(GuestStores& stores) : m_stores(stores) {}
 
-        // Guest memory as the original would read it now (big-endian).
+        // Read as the original would now: what we have stored, or else the game's memory
         uint8_t Load8(uint32_t address) const
         {
             auto found = m_bytes.find(address);
             return found != m_bytes.end() ? found->second : objects::Load8(address);
         }
-        // A word or halfword none of whose bytes were stored is read whole, as
-        // the original reads it: at the top of the address space (a NONE
-        // pointer, 0xFFFFFFFF) its bytes run on past 4 GB instead of
-        // wrapping to address 0 (record_64_initialize's replay calls).
+        // When nothing in it was stored, read it in one go, as the original does. That matters at the very end of the
+        // memory (for the address NONE, 0xFFFFFFFF)
         uint16_t Load16(uint32_t address) const
         {
+            // Did we store one of these bytes ourselves? If not, take it from the game's memory
             if (m_bytes.empty() || (!m_bytes.count(address) && !m_bytes.count(address + 1)))
                 return objects::Load16(address);
             return uint16_t(Load8(address) << 8 | Load8(address + 1));
         }
         uint32_t Load32(uint32_t address) const
         {
+            // The same for four bytes
             if (m_bytes.empty() ||
                 (!m_bytes.count(address) && !m_bytes.count(address + 1) && !m_bytes.count(address + 2) && !m_bytes.count(address + 3)))
                 return objects::Load32(address);
@@ -52,7 +53,8 @@ namespace h3::native::cseries
             return value;
         }
 
-        // Records a store (GuestStores) and makes later loads see it.
+        // Note a store, so that later reads see it. Each of these writes it down two times: in the list of stores, and
+        // byte by byte for our own reads
         void Store8(uint32_t address, uint8_t value)
         {
             m_stores.Store8(address, value);
@@ -76,6 +78,7 @@ namespace h3::native::cseries
         }
 
     private:
+        // The highest byte comes first, as on the console
         void Bytes(uint32_t address, uint32_t value, uint32_t size)
         {
             for (uint32_t i = 0; i < size; i++)

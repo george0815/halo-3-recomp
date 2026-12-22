@@ -1,3 +1,6 @@
+// In short: The launcher's window: its pages of settings, how they are drawn, and what happens when
+// keys, the mouse or a controller are used.
+//
 // The launcher window (launcher_window.h): pages, input, painting, and
 // starting the game.
 
@@ -42,6 +45,7 @@ namespace h3::launcher
 
         // Halo 3's main menu palette: the art is turned to grey and mapped
         // through these blues (dark to light), like the menu's tinted scenery.
+        // From dark to light
         struct TintStop
         {
             float position;
@@ -54,6 +58,7 @@ namespace h3::launcher
             { 1.00f, QColor(224, 242, 255) },
         } };
 
+        // The colors of the texts and lines
         const QColor kTitleColor(220, 239, 255);
         const QColor kTextColor(159, 198, 234);
         const QColor kSelectedTextColor(255, 255, 255);
@@ -129,6 +134,7 @@ namespace h3::launcher
         std::array<QRgb, 256> TintTable()
         {
             std::array<QRgb, 256> table{};
+            // For each shade of gray: between which two colors does it lie, and how far?
             for (int i = 0; i < 256; i++)
             {
                 float t = std::pow(i / 255.0f, kTintGamma);
@@ -151,10 +157,12 @@ namespace h3::launcher
         // the current directory.
         QString FindXex()
         {
+            // Next to the launcher, if the game was installed by it
             QString installed = QDir(QCoreApplication::applicationDirPath()).filePath(QStringLiteral("game/default.xex"));
             if (QFileInfo::exists(installed))
                 return QFileInfo(installed).absoluteFilePath();
             QStringList starts = { QCoreApplication::applicationDirPath(), QDir::currentPath() };
+            // Or in a folder "private", here or up to four folders above
             for (const QString& start : starts)
             {
                 QDir dir(start);
@@ -235,6 +243,7 @@ namespace h3::launcher
         // SDL would turn SIGINT/SIGTERM into a quit event nothing here reads
         // (the launcher then ignored them); Qt's default handling instead.
         SDL_SetHint(SDL_HINT_NO_SIGNAL_HANDLERS, "1");
+        // A controller can be used in the menu, too. Ask it now and then what is pressed
         if (SDL_InitSubSystem(SDL_INIT_GAMEPAD))
         {
             connect(&gamepadPoll_, &QTimer::timeout, this, [this] { PollGamepad(); });
@@ -243,6 +252,7 @@ namespace h3::launcher
         else
             qWarning("SDL gamepad support unavailable: %s", SDL_GetError());
 
+        // Which game was it the last time? If that is gone, look for one
         settings_ = config::Defaults();
         QString path = xexPath;
         if (path.isEmpty())
@@ -251,6 +261,7 @@ namespace h3::launcher
             path = FindXex();
         SetXexPath(path);
 
+        // Draw the background once, and show the first page
         BuildBackground();
         UpdateMetrics();
         Push(MainPage());
@@ -317,6 +328,7 @@ namespace h3::launcher
     // as text; they're parsed back into settings here.
     void LauncherWindow::Save()
     {
+        // From texts to numbers: the port, and the list of friends with commas between them
         if (networkText_)
         {
             int port = atoi(portText_.c_str());
@@ -370,11 +382,13 @@ namespace h3::launcher
             return;
         arguments << QStringLiteral("--accept-microsoft-license");
 #endif
+        // Another program does the work (tools/h3setup). It writes down how far it has come
         installer_ = new QProcess(this);
         installer_->setWorkingDirectory(install);
         installError_.clear();
         statusIsProgress_ = true;
         status_ = QStringLiteral("Checking the disc image...");
+        // Each line "progress stage percent" becomes a text for the player
         connect(installer_, &QProcess::readyReadStandardOutput, this, [this] {
             while (installer_->canReadLine())
             {
@@ -396,11 +410,13 @@ namespace h3::launcher
             }
             update();
         });
+        // What went wrong
         connect(installer_, &QProcess::readyReadStandardError, this, [this] {
             for (const QString& line : QString::fromUtf8(installer_->readAllStandardError()).split('\n'))
                 if (line.startsWith(QStringLiteral("error: ")))
                     installError_ = line.mid(7).trimmed();
         });
+        // It is done: with success or without
         connect(installer_, &QProcess::finished, this, [this, install](int code, QProcess::ExitStatus exit) {
             installer_->deleteLater();
             installer_ = nullptr;
@@ -467,6 +483,7 @@ namespace h3::launcher
     LauncherWindow::Page LauncherWindow::MainPage()
     {
         Page page{ QStringLiteral("HALO 3 LAUNCHER") };
+        // A page is only made when somebody goes there
         auto open = [this](Page (LauncherWindow::*build)()) { return [this, build] { Push((this->*build)()); }; };
         if (FindGameExecutable().isEmpty() && !FindSetupTool().isEmpty())
             page.items.push_back({ MenuItem::Kind::Action, QStringLiteral("INSTALL"),
@@ -511,6 +528,7 @@ namespace h3::launcher
         {
             // Move to the next preset larger/smaller than the current size
             // (a hand-edited size steps to its neighbour).
+            // The next larger or smaller size
             int area = video.width * video.height, index = -1;
             for (int i = 0; i < int(kWindowSizes.size()); i++)
                 if (kWindowSizes[i].width() * kWindowSizes[i].height() <= area)
@@ -523,6 +541,8 @@ namespace h3::launcher
         };
         page.items.push_back(size);
 
+        // And so on: each entry says what it is called, what it means, how to show its value, and what
+        // happens when one changes it
         MenuItem fullscreen{ MenuItem::Kind::Choice, QStringLiteral("Fullscreen"),
             QStringLiteral("Borderless fullscreen at the desktop resolution. F11 or Alt+Enter switches in game.") };
         fullscreen.value = [&video] { return OnOff(video.fullscreen); };
@@ -623,6 +643,7 @@ namespace h3::launcher
         sensitivity.value = [&controls] { return QString::number(controls.mouseSensitivity, 'f', 2); };
         sensitivity.step = [&controls](int delta)
         {
+            // Always in whole steps, also when somebody has written another value into the file
             float steps = std::round(controls.mouseSensitivity / kSensitivityStep) + float(delta);
             controls.mouseSensitivity = std::clamp(steps * kSensitivityStep, kMinSensitivity, kMaxSensitivity);
         };
@@ -676,6 +697,7 @@ namespace h3::launcher
         ownPlayer.step = [&controls](int) { controls.keyboardOwnPlayer = !controls.keyboardOwnPlayer; };
         page.items.push_back(ownPlayer);
 
+        // One entry for each action. The texts come from the same list that the game uses
         for (size_t action = 0; action < config::kActionCount; action++)
         {
             const config::ActionInfo& info = config::Describe(config::Action(action));
@@ -712,6 +734,7 @@ namespace h3::launcher
 
         MenuItem picture{ MenuItem::Kind::Action, QStringLiteral("Gamer picture"),
             QStringLiteral("An image for your profile card. Halo 3 itself shows your emblem, set in game.") };
+        // The name of the file as the value; choosing it opens the system's window for files
         picture.value = [&profile] { return profile.picture.empty() ? QStringLiteral("None") : QFileInfo(FromStd(profile.picture)).fileName(); };
         picture.activate = [this, &profile]
         {
@@ -807,6 +830,7 @@ namespace h3::launcher
     {
         Page page{ QStringLiteral("NETWORK") };
         config::NetworkSettings& network = settings_.network;
+        // The port and the addresses are edited as texts here
         portText_ = std::to_string(network.port);
         peersText_.clear();
         for (size_t i = 0; i < network.peers.size(); i++)
@@ -864,6 +888,7 @@ namespace h3::launcher
         logFile.step = [&debug](int) { debug.logToFile = !debug.logToFile; };
         page.items.push_back(logFile);
 
+        // One entry for each switch: on means that the variable is there, off that it isn't
         for (const DebugFlag& flag : kDebugFlags)
         {
             MenuItem item{ MenuItem::Kind::Choice, QString::fromLatin1(flag.label),
@@ -878,6 +903,7 @@ namespace h3::launcher
             page.items.push_back(item);
         }
 
+        // The same for those that have several values
         for (const DebugChoice& choice : kDebugChoices)
         {
             MenuItem item{ MenuItem::Kind::Choice, QString::fromLatin1(choice.label),
@@ -887,6 +913,7 @@ namespace h3::launcher
             while (count < int(choice.values.size()) && choice.values[count])
                 count++;
             const DebugChoice* preset = &choice;
+            // Which of the values is set now? 0: none
             auto index = [&debug, variable, preset, count]
             {
                 auto found = debug.environment.find(variable);
@@ -928,6 +955,7 @@ namespace h3::launcher
     void LauncherWindow::PollGamepad()
     {
         SDL_Event event;
+        // Controllers that are connected or removed, and buttons that are pressed
         while (SDL_PollEvent(&event))
         {
             switch (event.type)
@@ -996,6 +1024,7 @@ namespace h3::launcher
                 FinishCapture({});
             return;
         }
+        // While one types a text, a controller can only end that
         if (editing_)
         {
             if (button == SDL_GAMEPAD_BUTTON_SOUTH || button == SDL_GAMEPAD_BUTTON_EAST)
@@ -1160,6 +1189,7 @@ namespace h3::launcher
     {
         if (event->isAutoRepeat() && capturing_)
             return;
+        // The next key belongs to an action: take it, whichever it is
         if (capturing_)
         {
             QString name = BindingNameForKey(*event);
@@ -1168,6 +1198,7 @@ namespace h3::launcher
             return;
         }
         MenuItem& item = Current().items[Current().selected];
+        // Typing a text: these keys end it...
         if (editing_)
         {
             std::string& text = *item.text;
@@ -1187,6 +1218,7 @@ namespace h3::launcher
                 if (!text.empty())
                     text.pop_back();
                 break;
+            // ...and the others are letters. Take only those that the text may have
             default:
                 for (QChar c : event->text())
                 {
@@ -1204,6 +1236,7 @@ namespace h3::launcher
             return;
         }
 
+        // Moving through the menu
         switch (event->key())
         {
         case Qt::Key_Up: Select(Current().selected - 1); break;
@@ -1274,6 +1307,7 @@ namespace h3::launcher
         QRect rect = RowRect(row);
         QPoint point = event->position().toPoint();
         // Right-click goes back, except on a binding slot, where it clears it.
+        // On which of the places for keys was the click?
         if (item.kind == MenuItem::Kind::Binding)
         {
             for (int slot = 0; slot < SlotCount(item); slot++)
@@ -1515,6 +1549,7 @@ namespace h3::launcher
     {
         QStringList lines;
         QString line;
+        // Word by word: when a word doesn't fit any more, it begins the next line
         for (const QString& word : text.split(' ', Qt::SkipEmptyParts))
         {
             QString candidate = line.isEmpty() ? word : line + ' ' + word;
@@ -1546,6 +1581,7 @@ namespace h3::launcher
             fonts_.Find(FontName(style))->Draw(painter, x, baseline, text, color);
             return;
         }
+        // The game's own letters aren't there: take some from the system
         painter.setFont(FallbackFont(FontName(style)));
         painter.setPen(color);
         painter.drawText(x, baseline, text);
@@ -1558,6 +1594,7 @@ namespace h3::launcher
         const std::vector<std::string>& bindings = settings_.controls.bindings[item.action];
         for (int slot = 0; slot < int(config::kMaxBindings); slot++)
         {
+            // One box for each key, and what is in it
             QRect box = SlotRect(row, slot);
             bool active = selected && slot == slot_;
             bool bound = slot < int(bindings.size());
@@ -1568,6 +1605,7 @@ namespace h3::launcher
             painter.drawRect(box.adjusted(0, 0, -1, -1));
             QString text;
             QColor color = bound ? (active ? kSelectedTextColor : kTextColor) : kDimColor;
+            // Waiting for a key: show how many seconds are left
             if (active && capturing_)
             {
                 int left = (kCaptureTimeoutMs - int(captureClock_.elapsed()) + 999) / 1000;
@@ -1602,6 +1640,7 @@ namespace h3::launcher
         int baseline = row.center().y() + Ascent(Style::Item) / 2 - 3;
         DrawText(painter, Style::Item, row.left() + kTextInset, baseline, item.label, color);
 
+        // The value on the right, depending on the kind of entry
         int valueBaseline = row.center().y() + Ascent(Style::Small) / 2 - 2;
         int right = row.right() - kTextInset;
         switch (item.kind)

@@ -1,3 +1,6 @@
+// In short: Finds out what takes the most time: looks 1000 times per second at which function is
+// just running.
+//
 // Sampling profiler for finding hot spots without perf:
 // H3_PROFILE=<first frame>-<last frame> samples the instruction pointer of
 // whichever thread is using CPU, 1000 times per CPU second (SIGPROF), and
@@ -92,6 +95,7 @@ namespace h3::debug
         {
             constexpr long kIntervalNs = 1'000'000;
             static const bool wall = EnvFlag("H3_PROFILE_WALL");
+            // The usual way: the timer runs while the program really works
             if (!wall)
             {
                 itimerval timer{};
@@ -100,6 +104,7 @@ namespace h3::debug
                 setitimer(ITIMER_PROF, &timer, nullptr);
                 return;
             }
+            // The other way: it always runs, and asks one thread only
             if (on)
             {
                 sigevent event{};
@@ -133,10 +138,12 @@ namespace h3::debug
         static const char* setting = EnvString("H3_PROFILE");
         if (!setting || g_done)
             return;
+        // "first-last", as numbers of pictures
         static uint32_t first = 0, last = 0;
         static bool parsed = sscanf(setting, "%u-%u", &first, &last) == 2;
         if (!parsed)
             return;
+        // The first of these pictures: start. OnSignal is called each time the timer rings
         if (frame >= first && !g_running.load() && frame <= last)
         {
             g_samples = static_cast<Sample*>(calloc(kMaxSamples, sizeof(Sample)));
@@ -149,6 +156,7 @@ namespace h3::debug
             SetTimer(true);
             fprintf(stderr, "[profile] started at frame %u\n", frame);
         }
+        // After the last one: stop, and write down what was noted
         else if (frame > last && g_running.load())
         {
             SetTimer(false);
@@ -169,6 +177,7 @@ namespace h3::debug
                             fprintf(file, "# map %s", line);
                     fclose(maps);
                 }
+                // One line for each time: which thread, and where it was
                 for (uint32_t i = 0; i < count; i++)
                 {
                     const Sample& sample = g_samples[i];

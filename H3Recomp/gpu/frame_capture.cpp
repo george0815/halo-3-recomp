@@ -1,3 +1,5 @@
+// In short: For finding faults: writes everything that is drawn in one picture into a text file.
+//
 // H3_GPU_CAPTURE: a text log of one frame's GPU work (frame_capture.h).
 
 #include "gpu/frame_capture.h"
@@ -122,10 +124,12 @@ namespace h3::gpu::capture
     // depth state, vertex and index data).
     void OnDraw(uint32_t initiator, uint32_t indexBase, uint32_t indexWords)
     {
+        // Only when somebody wants a list of this picture
         FILE* out = Out();
         if (!out)
             return;
 
+        // What is drawn, how much of it, and to where
         uint32_t mode = ReadRegister(kRegRbModeControl) & 7;
         uint32_t surfaceInfo = ReadRegister(kRegRbSurfaceInfo);
         uint32_t tl = ReadRegister(kRegPaScWindowScissorTl), br = ReadRegister(kRegPaScWindowScissorBr);
@@ -134,6 +138,7 @@ namespace h3::gpu::capture
             EdramModeName(mode), surfaceInfo & 0x3FFF, (surfaceInfo >> 16) & 3, tl & 0x7FFF, (tl >> 16) & 0x7FFF,
             br & 0x7FFF, (br >> 16) & 0x7FFF);
 
+        // This one doesn't draw but copies the picture to the memory
         if (mode == kEdramModeCopy)
         {
             uint32_t control = ReadRegister(kRegRbCopyControl);
@@ -172,6 +177,7 @@ namespace h3::gpu::capture
                 fprintf(out, "\n");
             }
         }
+        // Which shaders, and how the graphics chip is set
         fprintf(out, "  vs %08X ps %08X program cntl %08X color info %08X depth info %08X modecontrol %08X\n",
             g_vertexShader, g_pixelShader, ReadRegister(kRegSqProgramCntl), ReadRegister(kRegRbColorInfo),
             ReadRegister(kRegRbDepthInfo), ReadRegister(kRegRbModeControl));
@@ -221,12 +227,14 @@ namespace h3::gpu::capture
         // y, z> (0 wrap, 1 mirror, 2 clamp, 3 mirror once, 4-7 half
         // border / border variants).
         fprintf(out, "  textures");
+        // Every texture that is set: where it is, how large, and how it is read
         for (uint32_t t = 0; t < 32; t++)
         {
             uint32_t w0 = ReadRegister(kRegShaderConstantFetch + t * 6), w1 = ReadRegister(kRegShaderConstantFetch + t * 6 + 1);
             uint32_t w3 = ReadRegister(kRegShaderConstantFetch + t * 6 + 3);
             if ((w0 & 3) != 2 || (w1 & 0xFFFFF000) == 0)
                 continue;
+            // Take its six numbers apart
             uint32_t words[6];
             for (uint32_t i = 0; i < 6; i++)
                 words[i] = ReadRegister(kRegShaderConstantFetch + t * 6 + i);

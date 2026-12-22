@@ -1,3 +1,7 @@
+// In short: Some traces of the main menu stayed in the game's memory when a level began, and could
+// change what a film showed. In film tests each level begins with the memory as it was right after
+// starting the game.
+//
 // Film determinism (hooks/tick_rate.h): every level starts from the game
 // state as it was after booting, so nothing the main menu did there can
 // reach a film.
@@ -49,18 +53,22 @@ PPC_FUNC(sub_821B7160)
     static std::vector<uint8_t> boot;
     if (h3::hooks::FilmDeterminism() && !off)
     {
+        // Where the game's state is, and how large
         uint32_t source = h3::GuestRef<uint32_t>(kStateControl + kStateSource);
         uint32_t address = source ? uint32_t(h3::GuestRef<uint32_t>(source + kSourceAddress)) : 0;
         uint32_t bytes = h3::GuestRef<uint32_t>(kStateControl + kStateBytes);
+        // Would the options for the new level be overwritten, too? Then we can't do it
         bool options = ctx.r3.u32 - address < bytes;
         if (!address || !bytes || bytes > kMostBytes || options)
             fprintf(stderr, "[level reset] NOT done: state %08X, %u bytes, options %08X\n", address, bytes, ctx.r3.u32);
+        // The first time (the main menu): keep a copy
         else if (boot.empty())
         {
             const uint8_t* state = h3::GuestPtr<uint8_t>(address);
             boot.assign(state, state + bytes);
             fprintf(stderr, "[level reset] kept the boot state: %08X, %u bytes\n", address, bytes);
         }
+        // Every other time: put the copy back, and say how much was different
         else if (boot.size() == bytes)
         {
             uint8_t* state = h3::GuestPtr<uint8_t>(address);

@@ -1,3 +1,6 @@
+// In short: What the console's menus and services ("xam") do for a game. This file has what doesn't
+// fit into the others.
+//
 // xam.xex exports. Reference: Xenia's src/xenia/kernel/xam/.
 
 #include <ppc_recomp_shared.h>
@@ -141,6 +144,7 @@ PPC_FUNC(__imp__XamInputGetState)
         ctx.r3.u64 = kErrorDeviceNotConnected;
         return;
     }
+    // What our own code has made of the keyboard, the mouse and the controllers
     if (ctx.r5.u32 != 0)
     {
         input::GamepadState state = input::GetState(ControllerOf(ctx.r3.u32));

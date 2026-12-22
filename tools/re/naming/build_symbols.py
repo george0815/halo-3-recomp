@@ -4,6 +4,7 @@ import os as _os
 ROOT = _os.path.dirname(_os.path.dirname(_os.path.dirname(_os.path.dirname(_os.path.abspath(__file__)))))
 DATA = _os.path.join(ROOT, 'private/re')  # inputs and outputs: local data, not in the repository
 import csv, collections
+import os
 
 rows = {}
 def add(addr, name, kind, source, conf, note=''):
@@ -50,10 +51,91 @@ if os.path.exists(_os.path.join(DATA, 'derived.csv')):
         add(r['address'], r['name'], 'func', 'hs_callee', 'medium',
             f"the only non-helper call of script handler hs_{r['name']}; called from {r['handlers_calling']} places")
 
+# Naming round 2 (docs/ROADMAP.md 6.0). These sources only fill gaps: an address that already has a
+# name keeps it and gets theirs as a note.
+import re
+def fill(addr, name, kind, source, conf, note=''):
+    if addr in rows:
+        if rows[addr]['name'] != name:
+            rows[addr]['note'] = (rows[addr]['note'] + '; ' if rows[addr]['note'] else '') + f'{source}: {name}'
+        return
+    add(addr, name, kind, source, conf, note)
+
+# 5. The native port's replacements (H3_REPLACE_*(ADDR, name, ...) in H3Native and H3Recomp/hooks):
+# each name describes the behaviour its replay checks verified. Files that say their names are guesses
+# give 'descriptive' names (not the original symbol); the others 'medium'.
+for base in ('H3Native', 'H3Recomp/hooks'):
+    for folder, _, files in os.walk(_os.path.join(ROOT, base)):
+        for file in files:
+            if not file.endswith(('.cpp', '.h')):
+                continue
+            path = _os.path.join(folder, file)
+            text = open(path, encoding='utf-8', errors='replace').read()
+            guessed = re.search(r'name unconfirmed|names are guesses', text, re.I) is not None
+            for m in re.finditer(r'^H3_REPLACE\w*\((8[0-9A-F]{7}),\s*(\w+)', text, re.M):
+                fill(m[1], m[2], 'func', 'native', 'descriptive' if guessed else 'medium',
+                    'native replacement: ' + _os.path.relpath(path, ROOT))
+
+# 6. RTTI vtables (rtti.py): a function in one class's vtables is Class::vf<slot>; one shared by many
+# classes (stubs, pure calls) only gets a note.
+rtti = _os.path.join(DATA, 'rtti.csv')
+if os.path.exists(rtti):
+    slots = collections.defaultdict(set)
+    for r in csv.DictReader(open(rtti)):
+        slots[r['function']].add((r['cls'], int(r['slot']), int(r['offset'])))
+    for function, uses in slots.items():
+        classes = {c for c, _, _ in uses}
+        if len(classes) == 1:
+            cls, slot, offset = min(uses)
+            clean = re.sub(r'[<>, ]+', '_', cls).replace('::', '__').strip('_')
+            name = f'{clean}__vf{slot}' if offset == 0 else f'{clean}__vf{slot}_at{offset}'
+            fill(function, name, 'func', 'rtti', 'medium', f'vtable slot {slot} of {cls}')
+        else:
+            fill(function, f'maybe_virtual_shared_{function}', 'func', 'rtti', 'low',
+                f'in the vtables of {len(classes)} classes, e.g. ' + ', '.join(sorted(classes)[:4]))
+
+# 7. Callees of named functions: an unnamed function with a single caller, which is named, is its helper.
+graph = _os.path.join(DATA, 'callgraph.txt')
+if os.path.exists(graph):
+    callers = collections.defaultdict(set)
+    for line in open(graph):
+        parts = line.split()
+        if len(parts) == 2:
+            callers[parts[1].upper()].add(parts[0].upper())
+    for callee, who in sorted(callers.items()):
+        if callee in rows or len(who) != 1:
+            continue
+        caller = next(iter(who))
+        if caller in rows and rows[caller]['kind'] == 'func':
+            base_name = rows[caller]['name'].removeprefix('maybe_')
+            fill(callee, f'maybe_{base_name}_helper', 'func', 'callee', 'low', f'only called by {rows[caller]["name"]}')
+
+# 8. Notes: the tag groups a function's code names (tag_groups.py) and the source files its strings
+# name (strings_xref.py).
+def note(addr, text):
+    if addr in rows:
+        rows[addr]['note'] = (rows[addr]['note'] + '; ' if rows[addr]['note'] else '') + text
+groups_tsv = _os.path.join(DATA, 'function_groups.tsv')
+if os.path.exists(groups_tsv):
+    for line in list(open(groups_tsv))[1:]:
+        addr, groups = line.rstrip('\n').split('\t')
+        note(addr, 'tag groups ' + groups)
+strings_tsv = _os.path.join(DATA, 'function_strings.tsv')
+if os.path.exists(strings_tsv):
+    for line in open(strings_tsv):
+        parts = line.rstrip('\n').split('\t')
+        if len(parts) == 2:
+            files = sorted({s.replace('\\', '/').split('/')[-1] for s in parts[1].split('|') if re.search(r'\.(cpp|h|c)$', s)})
+            if files:
+                note(parts[0].upper(), 'source ' + ' '.join(files[:3]))
+
 # Overloaded script functions share a name (ai_place with one or two
 # parameters): later ones get _2, _3... in address order.
+# The most trusted source keeps the plain name (a native's descriptive name that happens to match an
+# identified one gets the suffix).
+rank = {'high': 0, 'medium': 1, 'descriptive': 2, 'low': 3}
 seen = collections.Counter()
-for addr in sorted(rows):
+for addr in sorted(rows, key=lambda a: (rank.get(rows[a]['confidence'], 4), a)):
     name = rows[addr]['name']
     seen[name] += 1
     if seen[name] > 1:

@@ -1,3 +1,5 @@
+// In short: Reads a few facts about the game's program file that the system needs.
+//
 // Reads ModuleInfo (module.h) from the XEX's optional headers.
 
 #include "module.h"

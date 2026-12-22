@@ -1,3 +1,6 @@
+// In short: XMA is how the console packs sounds. This tells our decoder when the game has something
+// for it.
+//
 // The game's XMA library writes the decoder's kick and lock registers
 // (0x7FEA1940 / 0x7FEA1A40, one bit per context) from these two functions.
 // The registers are plain memory here, so the hooks run the originals and

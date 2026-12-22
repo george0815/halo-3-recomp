@@ -1,3 +1,6 @@
+// In short: Works out a checksum of the whole game in each tick. If two runs of a film have the
+// same ones, both were the same down to the last byte.
+//
 // Game state checksums, one per game tick: the oracle for "this film
 // replays the same game" (docs/ROADMAP.md 6.1; tools/films/README.md).
 //
@@ -181,10 +184,12 @@ namespace
             // lists the records): read the rest so it isn't taken for rules.
             while (!text.empty() && text.back() != '\n' && fgets(line, sizeof(line), file))
                 text += line;
+            // Cut off the end of the line, and leave out notes (#)
             while (!text.empty() && (text.back() == '\n' || text.back() == '\r' || text.back() == ' '))
                 text.pop_back();
             if (text.empty() || text[0] == '#')
                 continue;
+            // The first word says what kind of rule it is, the rest what it is about
             size_t space = text.find(' ');
             std::string kind = text.substr(0, space), rest = space == std::string::npos ? "" : text.substr(space + 1);
             unsigned tag, offset;
@@ -227,6 +232,7 @@ namespace
             if (other.start >= objects.end && other.start < gapEnd)
                 gapEnd = other.start;
         static std::vector<std::pair<uint32_t, uint32_t>> live;  // start, end
+        // Find all objects that are in use: where each begins and ends
         live.clear();
         int32_t count = int32_t(Load32(out + objects.start + kArrayMaxCount));
         for (int32_t slot = 0; slot < count; slot++)
@@ -243,6 +249,7 @@ namespace
         }
         if (live.empty())
             return;
+        // Then set everything between them to 0
         std::sort(live.begin(), live.end());
         uint32_t cursor = live.front().first;
         for (const auto& [start, end] : live)
@@ -288,11 +295,13 @@ namespace
                     // classifies fields): some objects are over 0x4000
                     // bytes (Tsavo has fields to mask at 0x4980).
                     uint32_t size = uint32_t(out[handle + kObjectHandleSize]) << 8 | out[handle + kObjectHandleSize + 1];
+                    // Set those fields of the object to 0 that don't matter
                     for (uint32_t field : fields->second)
                         if (field + 4 <= size && object + field + 4 <= bytes)
                             memset(out + object + field, 0, 4);
                 }
             }
+            // Arrays that don't matter at all, and what comes after an array
             if (Contains(mask.arrays, array.name))
                 memset(out + array.start, 0, array.end - array.start);
             for (const auto& [name, offset] : mask.afterBlocks)
@@ -307,6 +316,7 @@ namespace
                 memset(out + array.end, 0, next - array.end);
             }
         }
+        // Single words
         for (uint32_t word : mask.words)
             if (word + 4 <= bytes)
                 memset(out + word, 0, 4);
@@ -379,12 +389,14 @@ void h3::debug::OnGameStateCopy(const uint8_t* state, uint32_t bytes, uint32_t a
         return true;
     }();
     (void)logged;
+    // What to leave out of the checksum
     static const Mask mask = [] {
         const char* path = EnvString("H3_STATE_MASK");
         return path ? ReadMask(path) : Mask{};
     }();
 
     uint32_t tick = Load32(state + kTickOffset);
+    // Work on a copy, because the game needs its state as it is
     static std::vector<uint8_t> masked;
     const uint8_t* hashed = state;
     if (!mask.Empty())
@@ -395,6 +407,7 @@ void h3::debug::OnGameStateCopy(const uint8_t* state, uint32_t bytes, uint32_t a
     }
     static uint64_t copies = 0;
     uint64_t copy = copies;
+    // With H3_STATE_HASH_RAW: also a checksum of everything, and of 64 pieces of it
     static FILE* raw = [] {
         const char* path = EnvString("H3_STATE_HASH_RAW");
         return path ? fopen(path, "wb") : nullptr;
@@ -412,6 +425,7 @@ void h3::debug::OnGameStateCopy(const uint8_t* state, uint32_t bytes, uint32_t a
     fprintf(out, "%llu %u %016llx\n", (unsigned long long)copies++, tick, (unsigned long long)XXH3_64bits(hashed, bytes));
     fflush(out);
 
+    // With H3_STATE_RECORD: the whole state of each tick goes into a file
     static FILE* record = [] {
         const char* path = EnvString("H3_STATE_RECORD");
         return path ? fopen(path, "wb") : nullptr;
@@ -420,6 +434,8 @@ void h3::debug::OnGameStateCopy(const uint8_t* state, uint32_t bytes, uint32_t a
     static uint32_t lastTick = 0;
     static bool inLevel = false;
     static uint32_t levelTime = 0;
+    // When the clock goes back to the beginning, a new level has begun. When it stands still, nothing
+    // has happened
     bool held = copy != 0 && tick == lastTick;
     if (copy != 0 && tick < lastTick && tick < kLevelStartTicks)
     {
@@ -432,6 +448,7 @@ void h3::debug::OnGameStateCopy(const uint8_t* state, uint32_t bytes, uint32_t a
     g_levelTime.store(inLevel ? levelTime : 0);
     if (inLevel && !held)
         OnRecordTick(levelTime);  // H3_RECORD_CALLS windows (call_record.h)
+    // Only these ticks: "first-last" with commas between them
     static const std::vector<std::pair<uint32_t, uint32_t>> recordSpans = [] {
         std::vector<std::pair<uint32_t, uint32_t>> spans;
         const char* spec = EnvString("H3_STATE_RECORD_TICKS");
@@ -463,6 +480,7 @@ void h3::debug::OnGameStateCopy(const uint8_t* state, uint32_t bytes, uint32_t a
     }();
     if (logWord >= address && logWord + 4 <= address + bytes)
     {
+        // Write the word down whenever it has changed
         static uint32_t last = 0;
         static bool any = false;
         uint32_t value = Load32(state + (logWord - address));
@@ -473,6 +491,7 @@ void h3::debug::OnGameStateCopy(const uint8_t* state, uint32_t bytes, uint32_t a
         any = true;
     }
 
+    // H3_STATE_DUMP: the whole state in certain ticks, each in a file of its own
     static const char* dumps = EnvString("H3_STATE_DUMP");
     if (dumps && inLevel && !held && DumpRequested(dumps, levelTime))
     {
@@ -485,6 +504,7 @@ void h3::debug::OnGameStateCopy(const uint8_t* state, uint32_t bytes, uint32_t a
         }
     }
 
+    // H3_SNAPSHOT_LEVEL: save pictures from tick to tick
     static const auto snapshots = [] {
         struct { uint32_t first = 1, last = 0, every = 1; } range;
         if (const char* spec = EnvString("H3_SNAPSHOT_LEVEL"))
@@ -496,6 +516,7 @@ void h3::debug::OnGameStateCopy(const uint8_t* state, uint32_t bytes, uint32_t a
         (levelTime - snapshots.first) % snapshots.every == 0)
         h3::gpu::capture::RequestSnapshot(levelTime);
 
+    // H3_CAPTURE_LEVEL: write down everything that is drawn in this tick
     static const char* captures = EnvString("H3_CAPTURE_LEVEL");
     if (captures && inLevel && !held && DumpRequested(captures, levelTime))
     {

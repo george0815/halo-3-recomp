@@ -1,10 +1,8 @@
-// Pathfinding lookups, decompiled to read the host tag cache
-// (docs/ROADMAP.md 6.3 milestone A; replace.h for the mechanism).
+// Finding ways: notes in the level's map of ways, and which objects have a moving map of their own.
 //
-// Structure BSPs: the scenario's list (0x6C-byte elements referencing the
-// 'sbsp' tag); which are loaded is a game state bit mask (kActiveBspMask,
-// one bit per BSP index 0-15); helpers in
-// structures/structure_bsps.h.
+// These functions read the definitions ("tags") from the copy that this project has unpacked into C++ structures, not from
+// the game's own memory. When our copy can't answer, they let the original function handle it.
+// H3Native/README.md explains how to read these functions; names are guesses.
 
 #ifdef H3_HAVE_TAG_LAYOUTS
 
@@ -31,9 +29,10 @@ namespace
     constexpr int16_t kMachineTypeDoor = 0;
 }
 
-// pathfinding_hint_reference_valid(r3 = {s16 bsp index, s16 hint}): whether
-// the BSP is in the scenario, loaded, has pathfinding data, and the hint
-// index is within its Pathfinding Hints.
+// Whether a note in the map of ways ("jump here", "climb there") exists, and its part of the level is loaded.
+//   In:  r3 {+0 part of the level, +2 which note}
+//   Out: r3 = 1 or 0
+// (name unconfirmed)
 H3_REPLACE_INT(8256A038, pathfinding_hint_reference_valid, {
     uint32_t reference = ctx.r3.u32;
     int32_t index = int16_t(uint16_t(GuestRef<uint16_t>(reference)));
@@ -42,11 +41,13 @@ H3_REPLACE_INT(8256A038, pathfinding_hint_reference_valid, {
     const host::scenario_tag* scenario = h3::native::tags::GlobalScenario();
     if (!scenario)
         return std::nullopt;
+    // Is there such a part, and is it loaded?
     if (index >= scenario->scenario.structure_bsps.storedCount || !BspActive(index))
         return 0u;
     const host::scenario_structure_bsp_tag* bsp = ScenarioBsp(index);
     if (!bsp)
         return std::nullopt;
+    // Does it have a map of ways?
     const auto& pathfinding = bsp->scenario_structure_bsp.pathfinding_data;
     if (pathfinding.storedCount <= 0 || !pathfinding.address)
         return 0u;
@@ -56,17 +57,20 @@ H3_REPLACE_INT(8256A038, pathfinding_hint_reference_valid, {
     return (hint >= 0 && hint < pathfinding[0].pathfinding_hints.storedCount) ? 1u : 0u;
 })
 
-// object_is_pathfinding_mobile(r3 object) -> bool: crates and giants are;
-// machines are unless their definition is a door or has Is NOT
-// Pathfinding Mobile; other objects aren't.
+// Whether actors can walk about on an object that moves (a lift, a Scarab).
+//   In:  r3 object
+//   Out: r3 = 1 or 0
+// (name unconfirmed)
 H3_REPLACE_INT(8250C9E0, object_is_pathfinding_mobile, {
     uint32_t header = objects::DataArrayElement(ctx, objects::kTlsObjects, ctx.r3.u32, objects::kObjectHeaderBytes);
     uint8_t type = uint8_t(GuestRef<uint8_t>(header + kObjectHeaderType));
+    // Crates and giants: yes
     if (type == kObjectTypeCrate || type == kObjectTypeGiant)
         return 1u;
     if (type != kObjectTypeMachine)
         return 0u;
     uint32_t definition = objects::Load32(objects::Load32(header + objects::kObjectHeaderData));
+    // Machines: not doors, and not those whose definition says no
     const host::device_machine_tag* machine =
         h3::native::tags::TagBySlotOf<host::device_machine_tag>(definition & 0xFFFF);
     if (!machine)

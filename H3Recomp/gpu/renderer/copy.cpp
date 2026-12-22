@@ -1,3 +1,5 @@
+// In short: Copies whole pictures from one place to another, and changes their format on the way.
+//
 // Fullscreen copy passes. Xenos copies between EDRAM and memory reinterpret
 // bits in ways a plain blit can't express (depth as bytes, float formats as
 // another format's bits, gamma encoding, MSAA averaging), so those copies
@@ -279,6 +281,7 @@ void main()
             std::string source = kCopyFragmentShader;
             source.insert(source.find('\n') + 1, shader::kPwlGammaGlsl);
             SDL_GPUShader* fragment = CompileInternal(source.c_str(), false, 1, 1);
+            // Put both shaders together with the settings: that is a "pipeline"
             if (vertex && fragment)
             {
                 SDL_GPUColorTargetDescription target{};
@@ -293,6 +296,7 @@ void main()
                 if (!pipeline)
                     LogOnce(std::string("copy pipeline creation failed: ") + SDL_GetError());
             }
+            // The shaders are in it now, so we don't need them any more
             EnsurePointSampler();
             if (vertex)
                 SDL_ReleaseGPUShader(g_device, vertex);
@@ -309,11 +313,13 @@ void main()
             SDL_GPUGraphicsPipeline* pipeline = CopyPipeline(destinationFormat);
             if (!pipeline)
                 return;
+            // What is in the destination already stays, except where we copy
             SDL_GPUColorTargetInfo color{};
             color.texture = destination;
             color.load_op = SDL_GPU_LOADOP_LOAD;
             color.store_op = SDL_GPU_STOREOP_STORE;
             CountPass(PassKind::Copy, uint64_t(rectangle.w) * uint64_t(rectangle.h));
+            // Draw one triangle that covers everything; it takes its colors from the source
             SDL_GPURenderPass* pass = SDL_BeginGPURenderPass(Commands(), &color, 1, nullptr);
             SDL_BindGPUGraphicsPipeline(pass, pipeline);
             SDL_GPUViewport viewport{ 0.0f, 0.0f, float(destinationWidth), float(destinationHeight), 0.0f, 1.0f };
@@ -379,6 +385,7 @@ void main()
                 info.fragment_shader = fragment;
                 info.primitive_type = SDL_GPU_PRIMITIVETYPE_TRIANGLELIST;
                 info.depth_stencil_state.enable_depth_test = true;  // needed for depth writes
+                // Always write, whatever was there before
                 info.depth_stencil_state.enable_depth_write = true;
                 info.depth_stencil_state.compare_op = SDL_GPU_COMPAREOP_ALWAYS;
                 info.target_info.has_depth_stencil_target = true;
@@ -395,6 +402,7 @@ void main()
         EnsurePointSampler();
         if (!g_depthRestorePipeline || !g_pointSampler)
             return;
+        // Now the copying itself: like RunCopyPass, but for depths instead of colors
         SDL_GPUDepthStencilTargetInfo target{};
         target.texture = depth;
         target.load_op = SDL_GPU_LOADOP_LOAD;
@@ -430,6 +438,8 @@ void main()
                 info.fragment_shader = fragment;
                 info.primitive_type = SDL_GPU_PRIMITIVETYPE_TRIANGLELIST;
                 info.depth_stencil_state.enable_stencil_test = true;  // depth test off: depth stays as is
+                // A shader can't write this value directly. So draw once for each of its bits, and set
+                // only that bit
                 SDL_GPUStencilOpState replace{};
                 replace.compare_op = SDL_GPU_COMPAREOP_ALWAYS;
                 replace.pass_op = SDL_GPU_STENCILOP_REPLACE;
@@ -455,6 +465,7 @@ void main()
         for (SDL_GPUGraphicsPipeline* pipeline : g_stencilRestorePipelines)
             if (!pipeline || !g_pointSampler)
                 return;
+        // Now the copying itself. What was there stays, except in the rectangle
         SDL_GPUDepthStencilTargetInfo target{};
         target.texture = depth;
         target.load_op = SDL_GPU_LOADOP_LOAD;
@@ -486,6 +497,7 @@ void main()
     void ApplyGammaRamp(SDL_GPUTexture* source, int32_t sourceX, int32_t sourceY, SDL_GPUTexture* destination, uint32_t width,
         uint32_t height, const GammaRamp& ramp)
     {
+        // The first time: put the pipeline together
         if (!g_gammaPipeline)
         {
             SDL_GPUShader* vertex = CompileInternal(kCopyVertexShader, true, 0, 0);
@@ -512,6 +524,7 @@ void main()
         EnsurePointSampler();
         if (!g_gammaPipeline || !g_pointSampler)
             return;
+        // What the shader needs to know: where the picture begins, and the table for the brightness
         struct
         {
             int32_t origin[4];
@@ -522,6 +535,7 @@ void main()
         for (uint32_t i = 0; i < GammaRamp::kSegments; i++)
             for (uint32_t c = 0; c < 3; c++)
                 constants.ramp[i][c] = uint32_t(ramp.base[i][c]) | (uint32_t(ramp.delta[i][c]) << 16);
+        // Draw it over the whole destination
         SDL_GPUColorTargetInfo color{};
         color.texture = destination;
         color.load_op = SDL_GPU_LOADOP_DONT_CARE;

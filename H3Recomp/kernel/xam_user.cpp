@@ -1,3 +1,5 @@
+// In short: Who plays: the players' profiles, their names and settings.
+//
 // xam.xex user and profile exports and messages to the system apps (XMsg*).
 // Reference: Xenia's src/xenia/kernel/xam/xam_user.cc and apps/.
 //
@@ -188,12 +190,14 @@ namespace
     {
         Store& store = g_stores[user];
         std::map<uint32_t, StoredSetting>& settings = store.settings;
+        // Only read the file once
         if (store.loaded)
             return settings;
         store.loaded = true;
         std::ifstream file(StorePath(user), std::ios::binary);
         if (!file)
             return settings;
+        // The file begins with a mark and a version. If those are wrong, better begin with nothing
         auto read32 = [&](uint32_t& value) { return bool(file.read(reinterpret_cast<char*>(&value), 4)); };
         uint32_t magic = 0, version = 0, count = 0;
         if (!read32(magic) || !read32(version) || !read32(count) || magic != kStoreMagic || version != kStoreVersion)
@@ -201,6 +205,7 @@ namespace
             fprintf(stderr, "[xam] ignoring unreadable %s\n", StorePath(user).string().c_str());
             return settings;
         }
+        // Then each setting: its number, its kind, how large it is, and its bytes
         for (uint32_t i = 0; i < count; i++)
         {
             uint32_t id = 0, type = 0, size = 0;
@@ -221,6 +226,7 @@ namespace
         const std::map<uint32_t, StoredSetting>& settings = g_stores[user].settings;
         std::filesystem::path path = StorePath(user), temporary = path;
         temporary += ".tmp";
+        // Write everything into a new file first
         {
             std::ofstream file(temporary, std::ios::binary | std::ios::trunc);
             auto write32 = [&](uint32_t value) { file.write(reinterpret_cast<const char*>(&value), 4); };
@@ -240,6 +246,7 @@ namespace
                 return;
             }
         }
+        // Only then put it in the place of the old one
         std::error_code error;
         std::filesystem::rename(temporary, path, error);
     }
@@ -318,6 +325,7 @@ PPC_FUNC(__imp__XamUserGetSigninInfo)
         ctx.r3.u64 = kErrorInvalidParameter;
         return;
     }
+    // Clear it all, then fill in the player's number, state and name
     memset(GuestPtr<uint8_t>(info), 0, 0x28);
     if (!IsSignedIn(ctx.r3.u32))
     {
@@ -407,6 +415,7 @@ PPC_FUNC(__imp__XamUserReadProfileSettings)
     };
 
     // The size needed: header, settings, then the external data.
+    // How much room does the answer need? If there isn't enough, say how much
     uint32_t results = users * settingCount;
     uint32_t needed = kReadResultHeader + results * kSettingSize;
     for (uint32_t u = 0; u < users; u++)
@@ -423,6 +432,7 @@ PPC_FUNC(__imp__XamUserReadProfileSettings)
         return;
     }
 
+    // At the beginning: how many, and where they are
     memset(GuestPtr<uint8_t>(buffer), 0, needed);
     GuestRef<uint32_t>(buffer) = results;
     GuestRef<uint32_t>(buffer + 4) = buffer + kReadResultHeader;
@@ -441,6 +451,8 @@ PPC_FUNC(__imp__XamUserReadProfileSettings)
             *GuestPtr<uint8_t>(setting + kSettingType) = uint8_t(id >> 28);  // the setting's data type
 
             uint32_t value = 0;
+            // The game has saved this one before: give that back. Large ones go to the end, and only
+            // their address goes in here
             if (const StoredSetting* saved = stored(u, id))
             {
                 GuestRef<uint32_t>(setting + kSettingSource) = kSourceTitle;
@@ -489,6 +501,7 @@ PPC_FUNC(__imp__XamUserWriteProfileSettings)
         ctx.r3.u64 = kErrorInvalidParameter;
         return;
     }
+    // Take over each one, then write the file
     {
         uint32_t user = UserOf(ctx.r4.u32);
         std::lock_guard lock(g_storeMutex);

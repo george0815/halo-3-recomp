@@ -1,11 +1,9 @@
-// Field types of tags in host layout (native endian, host pointers), as
-// the generated host structs (generated/tag_host.h) use them, and the
-// converter that fills them from the cache file layout (tag_types.h).
-// docs/ROADMAP.md 6.3, native milestone A.
+// What our copies of the definitions are made of (tag_cache.h explains them): lists, names of other definitions,
+// plain bytes; and the converter that makes them from the game's.
 //
-// Host structs keep, next to each block's and data field's host pointer,
-// the guest address it came from: decompiled code that reads host tags can
-// still hand the guest address to recompiled callers.
+// The structures themselves are in generated/tag_host.h. Tools have made those from the descriptions of the kinds.
+//
+// A list has the address where the game has it, too. So our code can hand that to one of the game's own functions.
 
 #pragma once
 
@@ -21,7 +19,7 @@ namespace h3::native::tags::host
 {
     constexpr uint32_t kNone = 0xFFFFFFFF;  // datum index / group of nothing
 
-    // A tag block: count elements of T.
+    // A list in a definition: so many elements of T
     template <typename T>
     struct Block
     {
@@ -31,23 +29,22 @@ namespace h3::native::tags::host
         int32_t storedCount = 0;   // the cache file's count (count is 0 when the
                                    // elements aren't readable: filled in at runtime)
 
-        // Range-for support: `for (auto& element : block)`.
+        // So that one can write: for (auto& element : block)
         T* begin() const { return elements; }
         T* end() const { return elements + count; }
         T& operator[](int32_t i) const { return elements[i]; }
-        // No elements (or none readable: see storedCount).
+        // Nothing in it
         bool empty() const { return count == 0; }
     };
 
-    // A reference to another tag.
+    // A definition that names another one
     struct TagReference
     {
         uint32_t group = kNone;
         uint32_t datum = kNone;
     };
 
-    // Raw bytes owned by the tag (contents as stored: big-endian if they
-    // hold numbers).
+    // Bytes that belong to a definition, as they are in the file
     struct TagData
     {
         const uint8_t* bytes = nullptr;
@@ -56,21 +53,21 @@ namespace h3::native::tags::host
         uint32_t address = 0;
     };
 
-    // A streamed resource: its index in the map's resource gestalt.
+    // Something large (a picture, a sound) that is loaded only when it is needed: its number in the file
     struct PageableResource
     {
         uint32_t handle = kNone;
     };
 
-    // Bump allocator for converted tags: memory lives until the arena goes
-    // (a map unload). Not thread-safe; the tag cache serializes access.
+    // Gives out memory in large pieces, and frees all of it at once, when the level is over. Only one thread may use
+    // it at a time
     class Arena
     {
     public:
-        // bytes of memory at the given alignment: from the current chunk, or a
-        // new chunk (4 MB, or bigger for a bigger request) when it's full.
+        // So many bytes: from the present piece, or from a new one of 4 MB (or more) when it is full
         void* Allocate(size_t bytes, size_t alignment)
         {
+            // Round up to the next place where such a thing may stand
             m_used = (m_used + alignment - 1) & ~(alignment - 1);
             if (m_chunks.empty() || m_used + bytes > m_chunkBytes)
             {
@@ -83,7 +80,7 @@ namespace h3::native::tags::host
             m_total += bytes;
             return p;
         }
-        // count value-initialized Ts in the arena (freed with it, never one by one).
+        // Room for so many elements
         template <typename T>
         T* New(size_t count = 1)
         {
@@ -92,7 +89,7 @@ namespace h3::native::tags::host
                 new (p + i) T();
             return p;
         }
-        // Bytes handed out so far (for the tag cache's size report).
+        // How much it has given out so far
         size_t TotalBytes() const { return m_total; }
 
     private:
@@ -101,32 +98,26 @@ namespace h3::native::tags::host
         size_t m_chunkBytes = 0, m_used = 0, m_total = 0;
     };
 
-    // Fills host structs from cache file layout structs. Reads go through
-    // a callback (guest memory at runtime, a file buffer in tools): it
-    // returns bytes at a guest address, or nullptr if the range isn't
-    // readable. Bad blocks (negative or huge counts, unreadable addresses)
-    // come out empty and are counted.
+    // Makes our copies: turns the bytes round, and makes real pointers from addresses. "read" gets it the bytes: from
+    // the game's memory, or from a file in the tools. Lists that can't be right become empty, and are counted
     class Converter
     {
     public:
         using Reader = const uint8_t* (*)(void* context, uint32_t address, uint32_t bytes);
 
-        // arena: where converted blocks and data go; read(context, address,
-        // bytes): where the cache layout's bytes come from.
+        // "arena" is where the copies go, "read" where the bytes come from
         Converter(Arena& arena, Reader read, void* context) : m_arena(arena), m_read(read), m_context(context) {}
 
-        // bytes at a guest address through the reader, or null if unreadable.
+        // The bytes at an address, or 0 when one can't read there
         const uint8_t* Read(uint32_t address, uint32_t bytes) const { return m_read(m_context, address, bytes); }
-        // The arena (generated converters allocate element arrays in it).
+        // Where the copies go
         Arena& GetArena() { return m_arena; }
-        // How many blocks or data fields couldn't be converted.
+        // How many lists couldn't be copied
         uint32_t Errors() const { return m_errors; }
 
         template <typename Host, typename Layout>
         void ConvertBlock(const layout::tag_block<Layout>& in, Block<Host>& out);
-        // A data field: size, flags and guest address copied, and its bytes
-        // copied into the arena (an unreadable range counts as an error and
-        // leaves the field empty).
+        // Copies the bytes that belong to a definition
         void ConvertData(const layout::tag_data& in, TagData& out)
         {
             out.size = in.size.get();
@@ -135,6 +126,7 @@ namespace h3::native::tags::host
             if (out.size <= 0)
             {
                 out.size = 0;
+                // Nothing in it
                 return;
             }
             const uint8_t* bytes = Read(out.address, uint32_t(out.size));
@@ -144,6 +136,7 @@ namespace h3::native::tags::host
                 out.size = 0;
                 return;
             }
+            // Copy them, so that we don't need the console's memory any more
             uint8_t* copy = static_cast<uint8_t*>(m_arena.Allocate(size_t(out.size), 16));
             memcpy(copy, bytes, size_t(out.size));
             out.bytes = copy;
@@ -157,27 +150,24 @@ namespace h3::native::tags::host
         uint32_t m_errors = 0;
     };
 
-    // The reverse: writes host structs back in the cache file layout, blocks
-    // and data to the guest addresses they came from. Used to check the
-    // conversion loses nothing (a round trip must give the original bytes),
-    // and later to give recompiled readers a guest copy of native tags.
+    // The other way round: writes our structures back to where they came from in the game's memory. It checks
+    // that nothing gets lost on the way: the bytes have to be the same as before
     class Unconverter
     {
     public:
         using Writer = uint8_t* (*)(void* context, uint32_t address, uint32_t bytes);
 
-        // write(context, address, bytes): where the cache layout's bytes go.
+        // "write" is where the bytes go
         Unconverter(Writer write, void* context) : m_write(write), m_context(context) {}
 
-        // Writable bytes at a guest address through the writer, or null.
+        // Where to write for an address, or 0 when one can't
         uint8_t* Write(uint32_t address, uint32_t bytes) const { return m_write(m_context, address, bytes); }
-        // How many blocks or data fields couldn't be written back.
+        // How many lists couldn't be written
         uint32_t Errors() const { return m_errors; }
 
         template <typename Host, typename Layout>
         void UnconvertBlock(const Block<Host>& in, layout::tag_block<Layout>& out);
-        // The reverse: the field written back in cache layout, its bytes copied
-        // to the guest address it came from.
+        // Writes such bytes back
         void UnconvertData(const TagData& in, layout::tag_data& out)
         {
             out.size = in.size;
@@ -190,7 +180,7 @@ namespace h3::native::tags::host
             else
                 m_errors++;
         }
-        // For generated code that finds a problem of its own.
+        // For the generated code, when it finds something wrong
         void NoteError() { m_errors++; }
 
     private:
@@ -199,17 +189,17 @@ namespace h3::native::tags::host
         uint32_t m_errors = 0;
     };
 
-    // Convert(const layout::X&, X&, Converter&) for each struct is generated
-    // (generated/tag_convert.cpp); argument-dependent lookup finds it here.
+    // There is one Convert for each structure; tools have made them (generated/tag_convert.cpp)
     template <typename Host, typename Layout>
     void Converter::ConvertBlock(const layout::tag_block<Layout>& in, Block<Host>& out)
     {
         int32_t count = in.count.get();
         out.address = in.address.get();
         out.storedCount = count;
-        // An empty struct is 0 bytes in a cache file (1 in C++): nothing to read.
+        // A structure without anything in it has no bytes in the file
         if (count == 0 || std::is_empty_v<Layout>)
             return;
+        // Read all at once, if the number makes sense
         const uint8_t* bytes = count > 0 && count <= kMaxElements ? Read(out.address, uint32_t(count) * sizeof(Layout)) : nullptr;
         if (!bytes)
         {
@@ -219,13 +209,12 @@ namespace h3::native::tags::host
         out.elements = m_arena.New<Host>(size_t(count));
         out.count = count;
         const Layout* elements = reinterpret_cast<const Layout*>(bytes);
+        // Convert each element
         for (int32_t i = 0; i < count; i++)
             Convert(elements[i], out.elements[i], *this);
     }
 
-    // A block written back: its count and address, then each element in
-    // cache layout at the guest address it came from (an unwritable range
-    // counts as an error).
+    // Writes a list back: first how many and where, then each element to where it came from
     template <typename Host, typename Layout>
     void Unconverter::UnconvertBlock(const Block<Host>& in, layout::tag_block<Layout>& out)
     {
@@ -239,13 +228,13 @@ namespace h3::native::tags::host
             m_errors++;
             return;
         }
+        // Write each element back
         Layout* elements = reinterpret_cast<Layout*>(bytes);
         for (int32_t i = 0; i < in.count; i++)
             Unconvert(in.elements[i], elements[i], *this);
     }
 
-    // The leaf field types: references and resource handles are copied as
-    // they are, data fields through the converter (above).
+    // The simplest things: names of other definitions and numbers of resources are just copied
     inline void Convert(const layout::tag_reference& in, TagReference& out, Converter&)
     {
         out.group = in.group.get();
@@ -257,7 +246,7 @@ namespace h3::native::tags::host
     }
     inline void Convert(const layout::tag_data& in, TagData& out, Converter& c) { c.ConvertData(in, out); }
 
-    // Their reverses.
+    // And back again
     inline void Unconvert(const TagReference& in, layout::tag_reference& out, Unconverter&)
     {
         out.group = in.group;

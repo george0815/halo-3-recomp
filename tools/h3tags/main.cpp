@@ -1,3 +1,5 @@
+// In short: Looks into a map file of the game and prints what is in it.
+//
 // h3tags: prints what the native cache file reader (H3Native/cache) finds
 // in a Halo 3 map. Usage:
 //
@@ -49,6 +51,7 @@ namespace
     // the tag index's counts.
     void PrintHeader(const CacheFile& file)
     {
+        // The map file's own description of itself, then where its pieces are
         const Header& h = file.GetHeader();
         printf("version %u, %u bytes, build %s\n", h.version, h.fileSize, h.build.c_str());
         printf("map %s (type %u): %s\n", h.name.c_str(), unsigned(h.type), h.scenarioPath.c_str());
@@ -96,6 +99,7 @@ namespace
 // <out dir>.
 int main(int argc, char** argv)
 {
+    // The first word is the map, the second one what to do with it
     if (argc < 3)
     {
         fprintf(stderr, "usage: h3tags <map> header|groups|tags [group]|globals|tag <datum>\n");
@@ -134,6 +138,7 @@ int main(int argc, char** argv)
         PrintTag(*file, datum & 0xFFFF);
     }
 #ifdef H3_HAVE_TAG_LAYOUTS
+    // The pieces of which the level is made
     else if (command == "bsps")
     {
         namespace layout = h3::native::tags::layout;
@@ -159,6 +164,7 @@ int main(int argc, char** argv)
                 file->Tag(datum) ? file->TagName(datum & 0xFFFF).c_str() : "(none)");
         }
     }
+    // Write every shader of the map into a file of its own
     else if (command == "shaders" && argc > 3)
     {
         namespace layout = h3::native::tags::layout;
@@ -210,6 +216,7 @@ int main(int argc, char** argv)
                 }
             }
         };
+        // Go through all tags, and take those that contain shaders
         for (uint32_t slot = 0; slot < tags.size(); slot++)
         {
             if (tags[slot].Empty() || !tags[slot].address)
@@ -234,6 +241,7 @@ int main(int argc, char** argv)
         }
         // Each microcode runs to the next one's start (or 16 KB): shaders
         // ignore what follows their last instruction.
+        // We only know where each one begins. So it goes on at most until the next one
         std::vector<uint32_t> starts;
         for (const Micro& m : micro)
             starts.push_back(m.address);
@@ -249,6 +257,7 @@ int main(int argc, char** argv)
                 size -= 4;
             if (!size)
                 continue;
+            // Several can use the same one: name the file after the first
             const Micro* first = nullptr;
             for (const Micro& m : micro)
                 if (m.address == start && (!first || m.group < first->group))
@@ -264,6 +273,7 @@ int main(int argc, char** argv)
         }
         printf("%u shader blobs, %" PRIu64 " bytes; %zu microcode references, %u distinct written\n", written, bytes, micro.size(), microWritten);
     }
+    // Turn all tags into our own form and back again, and see whether the same comes out
     else if (command == "convert")
     {
         namespace host = h3::native::tags::host;
@@ -290,6 +300,7 @@ int main(int argc, char** argv)
         uint32_t converted = 0, unknown = 0;
         auto start = std::chrono::steady_clock::now();
         const auto& tags = file->Index().tags;
+        // All tags, into our form
         for (uint32_t slot = 0; slot < tags.size(); slot++)
         {
             if (tags[slot].Empty() || !tags[slot].address)
@@ -325,6 +336,7 @@ int main(int argc, char** argv)
         host::Unconverter unconverter(write, &copy);
         host::Arena arena2;
         host::Converter again(arena2, read, &section);
+        // And back, into an empty copy. Remember who has written what
         for (uint32_t slot = 0; slot < tags.size(); slot++)
         {
             if (tags[slot].Empty() || !tags[slot].address)
@@ -333,6 +345,7 @@ int main(int argc, char** argv)
             if (const host::GroupConverter* g = host::FindGroupConverter(file->Index().groups[tags[slot].groupIndex].tag))
                 g->unconvert(g->convert(tags[slot].address, again), tags[slot].address, unconverter);
         }
+        // Compare it with the original, byte by byte
         size_t covered = 0, differ = 0, first = SIZE_MAX;
         for (size_t i = 0; i < copy.bytes.size(); i++)
             if (copy.written[i])

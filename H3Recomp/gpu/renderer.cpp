@@ -1,3 +1,6 @@
+// In short: The entrance to the part that draws. Orders come in here from the command processor,
+// and a finished picture goes out to the window.
+//
 // The renderer's public entry points (gpu/renderer.h): initialization, the
 // command processor's draw/resolve/shader/swap notifications, and handing
 // finished frames to the window. The work itself is in gpu/renderer/*.cpp;
@@ -71,6 +74,7 @@ namespace h3::gpu::renderer
         // uploads their texels.
         void CreatePlaceholders(SDL_GPUDevice* device)
         {
+            // Textures with a single dot, one of each kind. They are used where a real one is missing
             auto placeholder = [&](SDL_GPUTextureType type, uint32_t layers) {
                 SDL_GPUTextureCreateInfo info{};
                 info.type = type;
@@ -94,6 +98,7 @@ namespace h3::gpu::renderer
             for (uint32_t i = 0; i < kCubeFaces; i++)
                 gray[i] = kPlaceholderColor;
             SDL_UnmapGPUTransferBuffer(device, transfer);
+            // Send the color to all of them
             SDL_GPUCommandBuffer* commands = SDL_AcquireGPUCommandBuffer(device);
             SDL_GPUCopyPass* copy = SDL_BeginGPUCopyPass(commands);
             for (auto [texture, layers] : { std::pair{ g_placeholder2D, 1u }, { g_placeholder3D, 1u }, { g_placeholderCube, kCubeFaces },
@@ -121,18 +126,23 @@ namespace h3::gpu::renderer
     // cache warm-up.
     bool Initialize(SDL_GPUDevice* device)
     {
+        // One can switch off drawing completely, for tests
         const char* setting = EnvString("H3_RENDER");
         if (setting && strcmp(setting, "0") == 0)
             return false;
         g_device = device;
+        // This translates shaders for the graphics card
         g_compiler = shaderc_compiler_initialize();
         if (!g_compiler)
             return false;
 
+        // Not every graphics card can do the first choice for depths: then take the other one
         if (!SDL_GPUTextureSupportsFormat(device, g_depthFormat, SDL_GPU_TEXTURETYPE_2D,
                 SDL_GPU_TEXTUREUSAGE_DEPTH_STENCIL_TARGET | SDL_GPU_TEXTUREUSAGE_SAMPLER))
             g_depthFormat = SDL_GPU_TEXTUREFORMAT_D24_UNORM_S8_UINT;
 
+        // How textures are read when nothing else is said: smoothly, and without repeating at the
+        // edges
         SDL_GPUSamplerCreateInfo sampler{};
         sampler.min_filter = SDL_GPU_FILTER_LINEAR;
         sampler.mag_filter = SDL_GPU_FILTER_LINEAR;
@@ -147,6 +157,7 @@ namespace h3::gpu::renderer
         g_renderScale = uint32_t(std::clamp(scale, 1, config::kMaxRenderScale));
         if (g_renderScale > 1)
             fprintf(stderr, "[render] render scale %ux\n", g_renderScale);
+        // Switches for looking for errors. They turn off one thing each
         g_noTextures = EnvFlag("H3_NO_TEXTURES");
         g_noWriteBack = EnvFlag("H3_NO_WRITEBACK");
         g_uniformConstants = EnvFlag("H3_UNIFORM_CONSTANTS");
@@ -209,6 +220,8 @@ namespace h3::gpu::renderer
             // By size; textures are never released, since the window keeps
             // wrappers of them (render scale or mode changes add a set).
             static std::unordered_map<uint64_t, Presentation> presentations;
+            // Two pictures for each size, used in turns: one can be shown while the other is being
+            // drawn
             Presentation& presentation = presentations[(uint64_t(frame.width) << 32) | frame.height];
             SDL_GPUTexture*& target = presentation.textures[presentation.next];
             presentation.next ^= 1;
@@ -226,6 +239,7 @@ namespace h3::gpu::renderer
                 if (!target)
                     return;
             }
+            // Correct the brightness, and go on with the corrected picture
             ApplyGammaRamp(frame.texture, int32_t(frame.x), int32_t(frame.y), target, frame.width, frame.height, ramp);
             frame.texture = target;
             frame.textureWidth = frame.width;
@@ -273,6 +287,8 @@ namespace h3::gpu::renderer
                 g_frameDraws++;
                 return;
             }
+        // The actual drawing. The other calls save pictures for looking for errors, when somebody
+        // wants them
         DumpAroundPrimitive(initiator & 0x3F, false);
         Draw(initiator, indexBase, dmaSize);
         DumpAroundPrimitive(initiator & 0x3F, true);
@@ -348,11 +364,13 @@ namespace h3::gpu::renderer
             // Where video memory goes, to catch resources that pile up:
             // every kCountLogInterval frames, and whenever the total moved
             // by kVramLogStepBytes since the last line.
+            // How much memory of the graphics card is in use, and for what?
             auto mb = [](const VideoMemoryUse& use) { return (unsigned long long)(use.bytes >> 20); };
             VideoMemoryUse targets = RenderTargetMemory(), resolved = ResolvedMemory(), views = ResolvedViewMemory(),
                            buffers = DrawBufferMemory(), uploads = UploadBufferMemory();
             uint64_t total = targets.bytes + resolved.bytes + views.bytes + TextureBytes() + buffers.bytes + uploads.bytes;
             static uint64_t loggedTotal = 0;
+            // Write it down now and then, or at once when it has changed a lot
             uint64_t moved = total > loggedTotal ? total - loggedTotal : loggedTotal - total;
             if (g_swaps % kCountLogInterval == 0 || moved >= kVramLogStepBytes)
             {
@@ -394,10 +412,12 @@ namespace h3::gpu::renderer
         }
         DumpFrameAtSwap(frontbuffer, frame.texture, frame.width, frame.height, frameFormat);
 
+        // The picture is complete: finish what belongs to it, and send it to the graphics card
         EndFrameQueries();
         PollOcclusionQueries();
         FenceMemExports();
         SubmitFrame();
+        // From now on this is the one that the window shows
         if (frame.texture)
         {
             std::lock_guard lock(g_frameMutex);

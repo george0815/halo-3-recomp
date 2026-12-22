@@ -1,8 +1,8 @@
-// Object definition attachment lookups, decompiled to read the host tag
-// cache (docs/ROADMAP.md 6.3 milestone A; replace.h for the mechanism).
+// Things that are fixed to an object by its definition: lights, sounds, effects.
 //
-// Every object definition group derives from 'obje', whose part
-// (host::object_struct_definition) comes first; tags::TagPartBySlot finds it.
+// This function reads the definitions ("tags") from the copy that this project has unpacked into C++ structures, not from
+// the game's own memory. When our copy can't answer, it lets the original function handle it.
+// H3Native/README.md explains how to read these functions; names are guesses.
 
 #ifdef H3_HAVE_TAG_LAYOUTS
 
@@ -17,22 +17,25 @@ namespace
     constexpr uint32_t kNone = 0xFFFFFFFF;
 }
 
-// object_get_attachment_marker(r3 object, s16 r4 attachment index) -> the
-// marker name (old string id) of that attachment of the object's
-// definition, or NONE if the index is out of range. The original doesn't
-// check the object for NONE.
+// Gives the name of the place on an object where such a thing is.
+//   In:  r3 object; r4 which thing
+//   Out: r3 = name (a number that stands for it), or NONE
+// (name unconfirmed)
 H3_REPLACE_INT(8210FF20, object_get_attachment_marker, {
     uint32_t object = ctx.r3.u32;
     if (object == kNone)
         return std::nullopt;
+    // What kind of object it is, and the part of its definition that all objects have
     uint32_t definition = h3::native::objects::ObjectDefinition(ctx, object);
     const auto* part = h3::native::tags::TagPartBySlot<host::object_struct_definition>(definition & 0xFFFF, kObjectGroup);
     if (!part)
         return std::nullopt;
+    // Which of the things that are attached to it
     int32_t index = int16_t(ctx.r4.u32);
     const auto& attachments = part->attachments;
     if (index < 0 || index >= attachments.storedCount)
         return kNone;
+    // Our copy doesn't have this one: let the original function handle it
     if (index >= attachments.count)
         return std::nullopt;
     return attachments[index].marker;

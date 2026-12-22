@@ -1,14 +1,10 @@
-// An object's root position / velocity pair (docs/ROADMAP.md 6.4
-// objects; address 8209CB80), decompiled as H3_REPLACE_STORES
-// (replace.h). Its callees are verified natives, inlined as their
-// originals run: main_thread_heap3_mapped_unlocked 82320948 (LR, 96-byte
-// frame) -> game_state_heap_mapped_unlocked 8209CD60 (LR, 96-byte frame)
-// -> heap_current_lock_owned_by_thread 8209CDC8 (frameless), and
-// body_get_position 8209CE30 / physics_entry_get_position 820EB010
-// (frameless, lfs / stfs copies: objects::FloatRegisterBits). Their frames
-// and ours (LR, r30 / r31, back chain) are recorded. Reads that follow a
-// store go through a StoreOverlay. Names are guesses ("name
-// unconfirmed").
+// How fast an object moves and turns, and whether an animal or vehicle is stuck.
+//
+// While the physics engine (Havok) moves an object, it knows its velocity best; the game's own numbers are only put right
+// at the end of the tick. So ask it, if nobody else is working with it just now.
+//
+// These versions keep what they want to change in "stores", and it is written at the end.
+// H3Native/README.md explains how to read these functions; names are guesses.
 
 #include "cseries/data_array.h"
 #include "cseries/ppc_float.h"
@@ -31,14 +27,10 @@ namespace
     constexpr uint32_t kTlsThreadIndex = 116;  // TLS 116: the calling thread's index (1: main)
     constexpr uint32_t kTlsHeap3Base = 60;     // TLS 48 + 4 x 3: heap 3's mapped base
 
-    // lis -32107 - 23292 = 0x8294A504: game state heap descriptors (3208
-    // bytes each); lis -32116 + 16988 = 0x828C425C: a data array of
-    // 144-byte entries (+12 s8 index, +32 bodies, +36 count); lis -32252 -
-    // 21872 = 0x8203AA90: (0, 0, 0).
-    constexpr uint32_t kHeapDescriptors = 0x8294A504;
+    constexpr uint32_t kHeapDescriptors = 0x8294A504;  // the descriptions of the heaps (pieces of memory to give out), 3208 bytes each
     constexpr uint32_t kHeapDescriptorBytes = 3208;
-    constexpr uint32_t kEntryArray = 0x828C425C;
-    constexpr uint32_t kVectorZero = 0x8203AA90;
+    constexpr uint32_t kEntryArray = 0x828C425C;  // the physics bodies, 144 bytes each
+    constexpr uint32_t kVectorZero = 0x8203AA90;  // (0, 0, 0)
 
     constexpr uint32_t kMaxChain = 0x10000;  // parent chains longer than this are stale
 
@@ -48,33 +40,36 @@ namespace
             memory.Store32(to + o, memory.Load32(from + o));
     }
 
-    // heap_current_lock_owned_by_thread (8209CDC8, frameless): the lock
-    // record of the heap's current ring entry (+76 position mod +108 count,
-    // 16-byte entries at +20) is held (+0 bit 0) by this thread (+20 ==
-    // TLS 116); false for an empty ring.
+    // Whether this thread has locked the heap (while one thread changes it, the others have to wait). Each thread has
+    // a number
     bool CurrentLockOwned(const StoreOverlay& memory, const PPCContext& ctx, uint32_t heap)
     {
+        // Several locks are used in turn; which one is it now?
         int32_t count = int32_t(memory.Load32(heap + 108));
         if (count <= 0)
             return false;
         int32_t position = int32_t(memory.Load32(heap + 76)) % count;
         uint32_t lock = memory.Load32(heap + uint32_t(position) * 16 + 20);
+        // Nobody holds it
         if ((memory.Load32(lock) & 1) == 0)
             return false;
+        // Is it this thread?
         return memory.Load32(lock + 20) == objects::TlsSlot(ctx, kTlsThreadIndex);
     }
 
-    // 8209CE30 / 820EB010 (frameless): the entry's body (owner +32, 72
-    // bytes each) +64 record; byte +168 == 7 -> (0, 0, 0) words; else the
-    // reals at +offset .. stored x, z, y (lfs / stfs).
+    // A direction from a part of a physics body: how fast it moves or turns. A part of the kind that never moves
+    // gives 0
     void BodyVector(StoreOverlay& memory, uint32_t owner, uint32_t index, uint32_t out, uint32_t offset)
     {
+        // 72 bytes for each part of a physics body; that knows the physics engine's own record
         uint32_t record = memory.Load32(memory.Load32(owner + 32) + index * 72 + 64);
+        // Kind 7 never moves
         if (memory.Load8(record + 168) == 7)
         {
             CopyWords(memory, out, kVectorZero);
             return;
         }
+        // The three numbers; the original writes z before y
         uint32_t z = FloatRegisterBits(memory.Load32(record + offset + 8));
         uint32_t y = FloatRegisterBits(memory.Load32(record + offset + 4));
         uint32_t x = FloatRegisterBits(memory.Load32(record + offset + 0));
@@ -86,18 +81,19 @@ namespace
 
 namespace
 {
-    // object_root_position_get's body (8209CB80) at sp with return address
-    // lr and r30 / r31 (64 bits) as the caller holds them at the bl: what
-    // it stores and returns.
+    // How fast an object moves; if it is on another one, how fast that one moves. The original calls a function
+    // for this, which leaves some registers on the stack; so do we
     std::optional<uint32_t> RootPositionCall(StoreOverlay& memory, const PPCContext& ctx, uint32_t sp, uint32_t lr, uint64_t r30,
         uint64_t r31, uint32_t object, uint32_t outPosition, uint32_t outVelocity)
     {
+        // What the original function leaves on the stack
         uint32_t frame = sp - 112;
         memory.Store32(sp - 8, lr);
         cseries::StoreRegister(memory, sp - 24, r30);
         cseries::StoreRegister(memory, sp - 16, r31);
         memory.Store32(frame, sp);
         uint32_t objectsData = memory.Load32(objects::TlsSlot(ctx, kTlsObjects) + 68);
+        // An object that is on another moves with that one: go up to the outermost
         uint32_t root = 0xFFFFFFFF;
         for (uint32_t handle = object, steps = 0; handle != 0xFFFFFFFF; steps++)
         {
@@ -107,6 +103,7 @@ namespace
             handle = memory.Load32(memory.Load32(objectsData + ((handle << 4) & 0x000FFFF0) + 12) + 16);
         }
         uint32_t data = memory.Load32(objectsData + ((root << 4) & 0x000FFFF0) + 12);
+        // It is held in its place
         if (((memory.Load32(data + 172) >> 9) & 1) != 0)
         {
             if (outPosition != 0)
@@ -115,7 +112,9 @@ namespace
                 CopyWords(memory, outVelocity, kVectorZero);
             return object;
         }
-        // 82320948 below our frame, 8209CD60 below its.
+        // May we ask the physics engine now? Only the main thread may, and only if its memory is there and isn't
+        // locked by ourselves. (The original calls two functions for that, and leaves their registers on the stack,
+        // too)
         uint32_t frame2 = frame - 96;
         memory.Store32(frame - 8, 0x8209CC68);
         memory.Store32(frame2, frame);
@@ -130,11 +129,13 @@ namespace
         uint32_t result = unlocked ? 1u : 0u;
         if (unlocked)
         {
+            // Does it have a physics body, and which part is the main one?
             uint32_t handle = memory.Load32(data + 160);
             if (handle != 0xFFFFFFFF)
             {
                 uint32_t entry = (handle & 0xFFFF) * 144 + memory.Load32(memory.Load32(kEntryArray) + 68);
                 int32_t index = int8_t(memory.Load8(entry + 12));
+                // Outside the list: there is none
                 if (index < 0 || index >= int32_t(memory.Load32(entry + 36)))
                     index = -1;
                 if (index != -1)
@@ -145,11 +146,8 @@ namespace
                         BodyVector(memory, entry, uint32_t(index), outVelocity, 400);
                     return entry;
                 }
-                // No body (s8 index outside [0, +36)): the data's own
-                // position and velocity below, r3 still the entry (the
-                // original falls through with r7 = 0). Batch 37 returned
-                // here without the copies: covenant's film errored at
-                // segment 2 tick 3440 (2026-12-08).
+                // It has no physics body: then the object's own data has both. (This is easy to forget: a film
+                // once went wrong because of it)
                 result = entry;
             }
         }
@@ -161,73 +159,65 @@ namespace
     }
 }
 
-// object_root_position_get(r3 object, r4 out position, r5 out velocity)
-// -> r3 as it came, or the heap test's result / the entry: the top of the
-// object's parent chain (+16 links; NONE reads element 0xFFFF, as the
-// original); its data +172 bit 9 -> both outs (when non-null) = (0, 0,
-// 0). Else, on the main thread with heap 3 mapped and not locked by it
-// (82320948 -> 8209CD60 -> 8209CDC8, their frames below ours) and data
-// +160 not NONE: entry = 0x828C425C's 144-byte element (r3), its s8 +12
-// within [0, +36) -> r4 = its body's +384 .. (8209CE30), r5 = +400 ..
-// (820EB010). Otherwise (that index outside too) r4 = data +120 .., r5 =
-// data +132 .. (words). LR, r30 / r31
-// and the 112-byte frame recorded (RootPositionCall; name unconfirmed).
-H3_REPLACE_STORES(8209CB80, object_root_position_get, {
+// Gives how fast an object moves and turns.
+//   In:  r3 object; r4 where to put the velocity, or 0; r5 where to put how it turns, or 0
+//   Out: r3 is what the original leaves there
+// (name unconfirmed)
+H3_REPLACE_STORES(8209CB80, object_get_velocities, {
     StoreOverlay memory(stores);
     return RootPositionCall(memory, ctx, ctx.r1.u32, uint32_t(ctx.lr), ctx.r30.u64, ctx.r31.u64, ctx.r3.u32, ctx.r4.u32, ctx.r5.u32);
 })
 
-// object_visible_turn_counter_update(r3 counter byte, r4 object) -> r4, or
-// frame +80 once normalized: data +392 bit 1 -> set; else data +496 ==
-// 0.0 (`beq`) -> clear; else object_root_position_get(r4, frame +80, 0)
-// (8209CB80, RootPositionCall, LR 0x82366B0C, r30 = 0xFFFFFFFF820221FC,
-// r31 = data) and vector3d_normalize(frame +80) (8209B308, frameless; a
-// NaN declines as its native) not above 1.0 (`ble`) -> clear; else d =
-// data +96 .. . frame +80 .. (fmuls / fmadds as listed): +496 below 0.0
-// -> set when d > 0.0, +496 above 0.0 -> set when d < 0.0 (NaN: clear).
-// Set -> byte + 1 capped at 254, clear -> 0. __savegprlr_28, f31 (stfd)
-// and the 144-byte frame recorded (name unconfirmed).
+// Counts for how many ticks a vehicle has gone the other way than its driver wants (or has some other trouble); 254
+// at most.
+//   In:  r3 where the counter is; r4 vehicle {+96 forward, +392 flags, +496 how much gas, below 0 backwards}
+//   Out: r3 is what the original leaves there
+// (name unconfirmed)
 H3_REPLACE_STORES(82366A98, object_visible_turn_counter_update, {
-    // lis -32254 + 8700 = 0x820221FC (1.0), + 800 = 0x8202251C (0.0), +
-    // 9200 more = 0x8202490C (1e-4).
-    constexpr uint32_t kRealOne = 0x820221FC;
-    constexpr uint32_t kRealZero = 0x8202251C;
-    constexpr uint32_t kRealEpsilon = 0x8202490C;
+    constexpr uint32_t kRealOne = 0x820221FC;  // 1.0
+    constexpr uint32_t kRealZero = 0x8202251C;  // 0.0
+    constexpr uint32_t kRealEpsilon = 0x8202490C;  // 0.0001
     if (h3::native::cseries::ppc::FlushModeOn())
         return std::nullopt;
     uint32_t counter = ctx.r3.u32, sp = ctx.r1.u32, frame = sp - 144;
     StoreOverlay memory(stores);
+    // What the original function leaves on the stack
     const PPCRegister* saved[] = { &ctx.r28, &ctx.r29, &ctx.r30, &ctx.r31 };
     for (int n = 28; n <= 31; n++)
         cseries::StoreRegister(memory, sp - 8 * uint32_t(33 - n), saved[n - 28]->u64);
     memory.Store32(sp - 8, uint32_t(ctx.lr));
     cseries::StoreRegister(memory, sp - 48, ctx.f31.u64);
     memory.Store32(frame, sp);
+    // The object's data, by way of the table of all objects
     auto real = [&](uint32_t address) { return double(memory.LoadFloat(address)); };
     uint32_t data = memory.Load32(memory.Load32(objects::TlsSlot(ctx, kTlsObjects) + 68) + ((ctx.r4.u32 << 4) & 0x000FFFF0) + 12);
     uint32_t result = ctx.r4.u32;
     bool set = false;
     double zero = double(objects::LoadFloat(kRealZero));
+    // A flag says so
     if ((memory.Load32(data + 392) & 2) != 0)
         set = true;
+    // Only when the driver wants to go somewhere: how fast does it move, and in which direction?
     else if (!(real(data + 496) == zero))
     {
         if (!RootPositionCall(memory, ctx, frame, 0x82366B0C, 0xFFFFFFFF820221FCull, data, ctx.r4.u32, frame + 80, 0))
             return std::nullopt;
-        // vector3d_normalize (8209B308) as its native: y^2, + x^2, + z^2
-        // (fmadds), fsqrts; below 1e-4 -> 0.0 and nothing stored.
+        // Make the vector 1 long; how long was it?
         uint32_t v = frame + 80;
         double y = real(v + 4), x = real(v + 0), z = real(v + 8);
+        // The length is the root of x * x + y * y + z * z
         double squared = objects::Single(y * y);
         squared = objects::Single(x * x + squared);
         squared = objects::Single(z * z + squared);
         double length = objects::Single(std::sqrt(squared));
         if (std::isnan(length))
             return std::nullopt;
+        // So short that it has no direction: count it as 0
         if (std::fabs(length) < double(objects::LoadFloat(kRealEpsilon)))
             length = zero;
         else
         {
+            // Divide by the length
             double inverse = objects::Single(double(objects::LoadFloat(kRealOne)) / length);
             double out[3] = { objects::Single(x * inverse), objects::Single(y * inverse), objects::Single(z * inverse) };
             for (double value : out)
@@ -237,11 +227,14 @@ H3_REPLACE_STORES(82366A98, object_visible_turn_counter_update, {
                 memory.Store32(v + 4 * i, objects::SingleBits(out[i]));
         }
         result = v;
+        // Only if it moves at all
         if (length > double(objects::LoadFloat(kRealOne)))
         {
+            // Backwards, but it goes forward; or forward, but it goes backwards
             double facing = real(data + 496);
             if (facing < zero)
             {
+                // How much does it move along its own direction? Below 0 means backwards
                 double d = objects::Single(real(data + 104) * real(v + 8));
                 d = objects::Single(real(data + 100) * real(v + 4) + d);
                 d = objects::Single(real(data + 96) * real(v + 0) + d);
@@ -249,6 +242,7 @@ H3_REPLACE_STORES(82366A98, object_visible_turn_counter_update, {
             }
             else if (facing > zero)
             {
+                // The same for the other case
                 double d = objects::Single(real(data + 104) * real(v + 8));
                 d = objects::Single(real(data + 100) * real(v + 4) + d);
                 d = objects::Single(real(v + 0) * real(data + 96) + d);
@@ -256,6 +250,7 @@ H3_REPLACE_STORES(82366A98, object_visible_turn_counter_update, {
             }
         }
     }
+    // Count, or begin anew
     if (set)
     {
         int32_t value = int32_t(memory.Load8(counter)) + 1;

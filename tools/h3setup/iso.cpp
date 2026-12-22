@@ -1,3 +1,5 @@
+// In short: Finds the files in the image of an Xbox 360 disc and copies them out.
+//
 // XDVDFS reader (iso.h). Port of tools/xdvdfs_extract.py.
 //
 // The game partition starts at one of a few fixed offsets depending on the
@@ -62,6 +64,7 @@ namespace h3setup
     // and a plain XISO), checks its magic, and walks the directory tree.
     bool Iso::Open(const std::filesystem::path& path)
     {
+        // Open the image, and see how large it is
         m_entries.clear();
         m_file.open(path, std::ios::binary);
         if (!m_file)
@@ -72,6 +75,8 @@ namespace h3setup
         m_file.seekg(0, std::ios::end);
         m_fileSize = uint64_t(m_file.tellg());
 
+        // The game can begin at different places, depending on how the image was made. Each time there
+        // is a certain mark
         for (uint64_t base : kPartitions)
         {
             uint8_t descriptor[28];
@@ -97,6 +102,7 @@ namespace h3setup
     // could escape the install folder and on files past the image's end.
     bool Iso::Walk(uint32_t sector, uint32_t size, const std::string& path, int depth)
     {
+        // That can't be a real folder
         if (depth > 32 || size > (64u << 20))
         {
             m_error = "damaged directory tree at " + path;
@@ -108,15 +114,19 @@ namespace h3setup
             m_error = "can't read the directory " + (path.empty() ? std::string("/") : path);
             return false;
         }
+        // The entries of a folder are a tree: each one knows one to its left and one to its right. Go
+        // through all of them
         std::vector<uint32_t> stack{ 0 };
         std::set<uint32_t> seen;
         while (!stack.empty())
         {
             uint32_t offset = stack.back();
             stack.pop_back();
+            // Have we been here already? Then the image is damaged, and we would go round in a circle
             if (!seen.insert(offset).second || offset + 14 > size)
                 continue;
             const uint8_t* entry = data.data() + offset;
+            // Take the entry apart
             uint16_t left = Le16(entry), right = Le16(entry + 2);
             if (left == 0xFFFF && right == 0xFFFF)
                 continue;
@@ -129,6 +139,7 @@ namespace h3setup
                 stack.push_back(uint32_t(left) * 4);
             if (right)
                 stack.push_back(uint32_t(right) * 4);
+            // Names like ".." could lead out of the folder
             if (!SafeName(name))
             {
                 m_error = "unsafe file name on the disc: " + name;
@@ -141,6 +152,7 @@ namespace h3setup
                 return false;
             }
             m_entries.push_back(item);
+            // It is a folder itself: look into that, too
             if (item.directory && length && !Walk(start, length, item.path, depth + 1))
                 return false;
         }
@@ -171,6 +183,7 @@ namespace h3setup
         const std::function<void(uint64_t)>& progress)
     {
         std::error_code ec;
+        // Folders only have to be made
         if (entry.directory)
             return std::filesystem::create_directories(destination, ec) || std::filesystem::is_directory(destination);
         std::filesystem::create_directories(destination.parent_path(), ec);
@@ -180,6 +193,7 @@ namespace h3setup
             m_error = "can't write " + h3setup::Utf8(destination);
             return false;
         }
+        // Copy it in pieces of 8 MB
         std::vector<char> buffer(8u << 20);
         uint64_t done = 0;
         m_file.clear();

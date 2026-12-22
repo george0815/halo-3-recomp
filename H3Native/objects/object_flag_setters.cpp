@@ -1,11 +1,8 @@
-// Small object state setters (docs/ROADMAP.md 6.4 simulation, objects;
-// addresses 8234-8239): dropped target handles, a weapon's scaled tick
-// byte, a flag test, device / unit block resets, decompiled as
-// H3_REPLACE_STORES (replace.h). Objects are reached through TLS 168
-// (16-byte headers, the data at +12). None calls anything; all are
-// frameless (8234AC10 converts through the red zone, -16: recorded, and
-// declines when the host is in flush mode). Names are guesses ("name
-// unconfirmed").
+// Small functions that change one or two fields of an object.
+//
+// An object's data begins with fields that every object has. The parts that only some have (such as a biped's
+// movement) come later; a 16-bit number in the first part says where each begins. Block() below adds that number.
+// H3Native/README.md explains how to read these functions; names are guesses.
 
 #include "cseries/ppc_float.h"
 #include "cseries/store_overlay.h"
@@ -34,15 +31,15 @@ namespace
     constexpr uint32_t kTypeBlock = 358;      // object: s16 offset of its type's block
     constexpr uint32_t kAnimationBlock = 336; // object: s16 offset of another block
 
-    // lis -32127 (0x82810000) - 30808 + 3520; lis -32254 (0x82020000) + 11712 (0.5).
-    constexpr uint32_t kTickScale = 0x82809568;
-    constexpr uint32_t kRealHalf = 0x82022DC0;
-    // lis -32134 (0x827A0000) - 11176: three 300-byte records.
-    constexpr uint32_t kRecords300 = 0x8279D458;
+    constexpr uint32_t kTickScale = 0x82809568;  // ticks per second, as a real number
+    constexpr uint32_t kRealHalf = 0x82022DC0;  // 0.5
+    constexpr uint32_t kRecords300 = 0x8279D458;  // the three kinds of animation states, 300 bytes for each: +52 where in the data
 
     // The object's data as the originals read it: header by index, no checks.
     uint32_t ObjectData(const PPCContext& ctx, uint32_t object)
     {
+        // Each object has a header of 16 bytes: << 4 multiplies the index by 16. At +12 it has the address of the
+        // data
         uint32_t headers = Load32(objects::TlsSlot(ctx, tls::kObjects) + kDataOffset);
         return Load32(headers + ((object << 4) & 0x000FFFF0) + 12);
     }
@@ -51,11 +48,13 @@ namespace
     uint32_t Block(uint32_t data, uint32_t field) { return data + uint32_t(int32_t(LoadS16(data + field))); }
 }
 
-// object_forget_target(r3 object, r4 handle) -> r3 as it came: +380 ==
-// the handle -> +380 = NONE and u16 +384 = 0xFFFF; +388 == the handle ->
-// NONE (name unconfirmed; projectiles keep their target there).
+// Makes a projectile forget its target (when that is deleted, for example).
+//   In:  r3 object {+380 target, +384 the bone it aims at, +388 second target}; r4 the target to forget
+//   Out: r3 as it came
+// (name unconfirmed)
 H3_REPLACE_STORES(82340DF0, object_forget_target, {
     uint32_t data = ObjectData(ctx, ctx.r3.u32), handle = ctx.r4.u32;
+    // Only if it is this one
     if (Load32(data + 380) == handle)
     {
         stores.Store32(data + 380, kNone);
@@ -66,17 +65,22 @@ H3_REPLACE_STORES(82340DF0, object_forget_target, {
     return ctx.r3.u32;
 })
 
-// weapon_tick_byte_set(r3 object) -> r3 as it came: when game globals
-// byte +20 is 4, data byte +383 = min(int(single(ticks per second) x
-// [0x82809568] + 0.5), 255), signed (name unconfirmed).
+// Starts a weapon's timer of a fixed length, but only when the byte at +20 of the game globals is 4.
+//   In:  r3 weapon
+//   Out: r3 as it came; the weapon's +383 = the ticks, 255 at most
+// (name unconfirmed: what the timer is for isn't known)
 H3_REPLACE_STORES(8234AC10, weapon_tick_byte_set, {
     if (Load8(objects::TlsSlot(ctx, tls::kGameGlobals) + 20) != 4)
         return ctx.r3.u32;
+    // This version only knows the maths with very small numbers kept: let the original function handle the other
+    // case
     if (ppc::FlushModeOn())
         return std::nullopt;
     int64_t rate = LoadS16(objects::TlsSlot(ctx, tls::kGameTimeGlobals) + 4);
     uint32_t data = ObjectData(ctx, ctx.r3.u32);
+    // The original goes from a whole number to a float by way of the stack
     stores.Store64(ctx.r1.u32 - 16, uint64_t(rate));
+    // Seconds times ticks per second, plus a half to round to the nearest
     double value = Single(Single(double(rate)) * double(LoadFloat(kTickScale)) + double(LoadFloat(kRealHalf)));
     int32_t ticks = objects::TruncateToInt32(value);
     stores.Store32(ctx.r1.u32 - 16, uint32_t(ticks));
@@ -84,8 +88,10 @@ H3_REPLACE_STORES(8234AC10, weapon_tick_byte_set, {
     return ctx.r3.u32;
 })
 
-// object_flag_7_report(r3 object, r5 out byte) -> 1 and the byte = 1 when
-// data flags +352 have 0x80, else (or for NONE) 0 (name unconfirmed).
+// Tells whether flag 0x80 at +352 of an object is on.
+//   In:  r3 object, or NONE; r5 address of a byte
+//   Out: r3 = 1 and the byte = 1 when it is on; else r3 = 0 and the byte stays as it is
+// (name unconfirmed)
 H3_REPLACE_STORES(82358B60, object_flag_7_report, {
     if (ctx.r3.u32 == kNone || (Load32(ObjectData(ctx, ctx.r3.u32) + 352) & 0x80) == 0)
         return 0;
@@ -93,14 +99,19 @@ H3_REPLACE_STORES(82358B60, object_flag_7_report, {
     return 1;
 })
 
-// object_byte_1714_clear(r3 object) -> r3 as it came (name unconfirmed).
+// Sets an object's byte at +1714 to 0. What it means isn't known.
+//   In:  r3 object
+//   Out: r3 as it came
+// (name unconfirmed)
 H3_REPLACE_STORES(82385780, object_byte_1714_clear, {
     stores.Store8(ObjectData(ctx, ctx.r3.u32) + 1714, 0);
     return ctx.r3.u32;
 })
 
-// object_type_block_reset_two(r3 object) -> 1: the type block's u16 +8
-// and +4 = 0 (name unconfirmed).
+// Sets two counters of a biped's movement (+8 and +4 of its own part) to 0.
+//   In:  r3 object
+//   Out: r3 = 1
+// (name unconfirmed)
 H3_REPLACE_STORES(8238A2C8, object_type_block_reset_two, {
     uint32_t block = Block(ObjectData(ctx, ctx.r3.u32), kTypeBlock);
     stores.Store16(block + 8, 0);
@@ -108,20 +119,25 @@ H3_REPLACE_STORES(8238A2C8, object_type_block_reset_two, {
     return 1;
 })
 
-// object_type_block_reset_five(r3 object) -> 1: as above, then bytes +10
-// = 1, +11 = 0, +12 = 0 (name unconfirmed).
+// Sets a biped's movement (its own part) back to the start: two counters and three flags.
+//   In:  r3 object
+//   Out: r3 = 1
+// (name unconfirmed)
 H3_REPLACE_STORES(8238B498, object_type_block_reset_five, {
     uint32_t block = Block(ObjectData(ctx, ctx.r3.u32), kTypeBlock);
     stores.Store16(block + 8, 0);
     stores.Store16(block + 4, 0);
+    // The first of the flags starts as on
     stores.Store8(block + 10, 1);
     stores.Store8(block + 11, 0);
     stores.Store8(block + 12, 0);
     return 1;
 })
 
-// object_type_block_mark_11(r3 object) -> 1: a type block whose first
-// word is 11 gets byte +8 = 1 (name unconfirmed).
+// Notes something for a biped whose state is 11 (what that state is isn't known).
+//   In:  r3 object
+//   Out: r3 = 1; in state 11 the byte at +8 of its own part is 1
+// (name unconfirmed)
 H3_REPLACE_STORES(823911F8, object_type_block_mark_11, {
     uint32_t block = Block(ObjectData(ctx, ctx.r3.u32), kTypeBlock);
     if (Load32(block) == 11)
@@ -129,23 +145,27 @@ H3_REPLACE_STORES(823911F8, object_type_block_mark_11, {
     return 1;
 })
 
-// object_record_flag_3_set(r3 object, r4 bool) -> r3 as it came: the
-// block at s16 +336, its word +116 picks one of three 300-byte records
-// (0x8279D458; above 2: nothing); with a count +56 above 0, byte +91 of
-// block + record +52 + 176 gets or loses bit 3 (name unconfirmed).
-H3_REPLACE_STORES(8235AF70, object_record_flag_3_set, {
+// Sets whether a unit moves only its mouth while it speaks, or its whole face. Only units whose kind of animation has
+// such a part have the flag.
+//   In:  r3 object, or NONE; r4 1 or 0
+//   Out: r3 as it came
+// (name from the script function unit_limit_lipsync_to_mouth_only, which calls it)
+H3_REPLACE_STORES(8235AF70, unit_limit_lipsync_to_mouth_only, {
     if (ctx.r3.u32 == kNone)
         return ctx.r3.u32;
     uint32_t block = Block(ObjectData(ctx, ctx.r3.u32), kAnimationBlock);
+    // There are three kinds; a table (300 bytes each) says where each has what
     uint32_t kind = Load32(block + 116);
     if (kind > 2)
         return ctx.r3.u32;
     uint32_t record = kRecords300 + kind * 300;
+    // This kind doesn't have the part
     if (int32_t(Load32(record + 56)) <= 0)
         return ctx.r3.u32;
     uint32_t target = Load32(record + 52) + block + 176;
     if (target == 0)
         return ctx.r3.u32;
+    // `| 8` turns the flag on, `& 0xF7` turns it off
     uint8_t flags = Load8(target + 91);
     stores.Store8(target + 91, (ctx.r4.u32 & 0xFF) != 0 ? uint8_t(flags | 8) : uint8_t(flags & 0xF7));
     return ctx.r3.u32;

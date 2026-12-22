@@ -1,3 +1,6 @@
+// In short: The game wants to know how much of a light can be seen, to make its glow stronger or
+// weaker. This counts it.
+//
 // Occlusion queries (EVENT_WRITE_ZPD). The game asks how many samples of a
 // draw pass the depth test: D3D writes a sample count report before and
 // after the draw (EVENT_WRITE_ZPD to RB_SAMPLE_COUNT_ADDR) and the game
@@ -123,6 +126,8 @@ void main()
         {
             if (g_ids && g_counts && g_zeros && g_countPipeline)
                 return true;
+            // A picture that will say for each dot which question ("how much of this can be seen?") it
+            // belongs to
             if (!g_ids)
             {
                 SDL_GPUTextureCreateInfo info{};
@@ -135,6 +140,7 @@ void main()
                 info.num_levels = 1;
                 g_ids = SDL_CreateGPUTexture(g_device, &info);
             }
+            // One counter for each question, and a block of zeros for setting them back
             if (!g_counts || !g_zeros)
             {
                 SDL_GPUBufferCreateInfo info{};
@@ -157,6 +163,7 @@ void main()
                 SDL_EndGPUCopyPass(copy);
                 SDL_ReleaseGPUTransferBuffer(g_device, upload);
             }
+            // The little program that counts, on the graphics card
             if (!g_countPipeline)
             {
                 std::vector<uint8_t> spirv = CompileSpirv(ShaderStage::Compute, kCountComputeShader, InternalCacheName("query_count", kCountComputeShader));
@@ -278,11 +285,13 @@ void main()
             Flush();
             SDL_GPUCommandBuffer* commands = Commands();
             // Zero the counters, count, then download.
+            // Set all counters to zero
             SDL_GPUCopyPass* copy = SDL_BeginGPUCopyPass(commands);
             SDL_GPUBufferLocation zeros{ g_zeros, 0 };
             SDL_GPUBufferLocation counts{ g_counts, 0 };
             SDL_CopyGPUBufferToBuffer(copy, &zeros, &counts, kCountBytes, false);
             SDL_EndGPUCopyPass(copy);
+            // Count: the picture is divided into squares, and many of them are done at the same time
             SDL_GPUStorageBufferReadWriteBinding writable{ g_counts, false };
             SDL_GPUComputePass* pass = SDL_BeginGPUComputePass(commands, nullptr, 0, &writable, 1);
             SDL_BindGPUComputePipeline(pass, g_countPipeline);
@@ -291,6 +300,7 @@ void main()
             SDL_DispatchGPUCompute(pass, (TargetWidth() + kCountGroupSize - 1) / kCountGroupSize,
                 (TargetHeight() + kCountGroupSize - 1) / kCountGroupSize, 1);
             SDL_EndGPUComputePass(pass);
+            // Fetch the results. They come a little later, so note where they will be
             Readback readback;
             SDL_GPUTransferBufferCreateInfo transfer{ SDL_GPU_TRANSFERBUFFERUSAGE_DOWNLOAD, kCountBytes, 0 };
             readback.download = SDL_CreateGPUTransferBuffer(g_device, &transfer);

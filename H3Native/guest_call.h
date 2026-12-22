@@ -1,20 +1,16 @@
-// Calling recompiled code from decompiled code (docs/ROADMAP.md 6, stage
-// "decompiled in place"): a replacement is a PPC_FUNC that does its work in
-// C++ and calls whatever is still recompiled with the guest calling
-// convention.
+// Calling the game's own functions from ours.
 //
-//   Call(ctx, base, sub_XXXXXXXX, a, b, ...)  integer arguments in r3-r10;
-//                                             returns r3
-//   CallIndirect(ctx, base, address, a, ...)  the same through a guest
-//                                             function pointer
-//   GuestFrame frame(ctx, bytes)              stack space for buffers a
-//                                             callee writes through a
-//                                             pointer (frame.Address(off))
+// Most of the game still runs as code that a program has made from the original ("recompiled"). It works with the
+// console's registers, which are in ctx. By the console's rules the first eight values for a function go into r3 to
+// r10, and what it returns comes back in r3.
 //
-// Callees preserve r14-r31 as the ABI says and the replacement doesn't
-// touch them, so the replacement's own callers see them preserved too.
-// Volatile registers (r0, r3-r12, cr) come back clobbered, as from the
-// original.
+//   Call(ctx, base, sub_XXXXXXXX, a, b, ...)  calls such a function, and gives r3
+//   CallIndirect(ctx, base, address, a, ...)  the same for a function whose address is in the game's memory
+//   GuestFrame frame(ctx, base, bytes)        room on the game's stack, for functions that store a result where they are
+//                                             told to: frame.Address(0) is where it begins
+//
+// A called function gives r14 to r31 back as they were. All others can have changed afterwards: get what you need
+// from ctx before the first call.
 
 #pragma once
 
@@ -28,14 +24,14 @@ namespace h3::native
 
     namespace detail
     {
-        // The PowerPC ABI's integer argument registers, r3-r10.
+        // The register for the first, second... value: r3 to r10
         inline PPCRegister& ArgumentRegister(PPCContext& ctx, int index)
         {
             PPCRegister* registers[] = { &ctx.r3, &ctx.r4, &ctx.r5, &ctx.r6, &ctx.r7, &ctx.r8, &ctx.r9, &ctx.r10 };
             return *registers[index];
         }
 
-        // Puts integer arguments in r3, r4, ... in order (as the ABI passes them).
+        // Puts the values into r3, r4 and so on
         template <typename... Args>
         void SetArguments(PPCContext& ctx, Args... args)
         {
@@ -45,8 +41,7 @@ namespace h3::native
         }
     }
 
-    // Calls a recompiled function with 32-bit integer (or guest pointer)
-    // arguments; returns its r3.
+    // Calls one of the game's functions with whole numbers or addresses, and gives its r3
     template <typename... Args>
     uint32_t Call(PPCContext& ctx, uint8_t* base, GuestFunction function, Args... args)
     {
@@ -55,7 +50,7 @@ namespace h3::native
         return ctx.r3.u32;
     }
 
-    // The same through a guest function pointer (a vtable or callback entry).
+    // The same for a function whose address is only known when the game runs
     template <typename... Args>
     uint32_t CallIndirect(PPCContext& ctx, uint8_t* base, uint32_t address, Args... args)
     {
@@ -64,9 +59,8 @@ namespace h3::native
         return ctx.r3.u32;
     }
 
-    // Guest stack space for the replacement's lifetime: r1 moves down by
-    // bytes (16-byte aligned, plus the ABI's back chain word at the new
-    // r1) and back on destruction.
+    // Makes room on the game's own stack, as long as this object exists. Functions that are called can store
+    // their results there. At the new top it notes where the old one was, as the console's rules want it
     class GuestFrame
     {
     public:
@@ -78,12 +72,12 @@ namespace h3::native
             PPC_STORE_U32(m_ctx.r1.u32, m_saved);  // back chain
             m_buffers = m_ctx.r1.u32 + kLinkArea;
         }
-        // Gives the stack space back.
+        // Gives the room back
         ~GuestFrame() { m_ctx.r1.u64 = m_saved; }
         GuestFrame(const GuestFrame&) = delete;
         GuestFrame& operator=(const GuestFrame&) = delete;
 
-        // Guest address of byte offset within the frame's buffer space.
+        // Where a place in this room is, for the called function
         uint32_t Address(uint32_t offset) const { return m_buffers + offset; }
 
     private:

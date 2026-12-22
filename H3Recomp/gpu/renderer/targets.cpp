@@ -1,3 +1,6 @@
+// In short: Keeps the pictures that are being drawn into. The console has a small, very fast memory
+// (EDRAM) for them, in which one place can be used in several ways.
+//
 // EDRAM render targets. Xenos renders into 10 MB of embedded memory (EDRAM)
 // addressed by a tile base; the same EDRAM can be viewed in different
 // formats and sample counts. Here each (base, format) pair gets its own host
@@ -106,6 +109,7 @@ namespace h3::gpu::renderer::internal
             GpuTimedScope timed{ "carry over" };  // H3_GPU_TIMING
             // 8_8_8_8_GAMMA keeps linear values on the host (as 16-bit
             // floats), other 8-bit formats the stored (encoded) ones.
+            // Do both store their colors in the same way?
             bool fromGamma = from.xenosFormat == kColorFormat8888Gamma, toGamma = to.xenosFormat == kColorFormat8888Gamma;
             SDL_GPUTextureFormat encodedFormat = fromGamma ? to.format : from.format;
             auto convert = [&](CopyMode mode) {
@@ -116,6 +120,7 @@ namespace h3::gpu::renderer::internal
                 convert(CopyMode::FloatTo7e3);
             else if (fromGamma != toGamma && !IsFloatHostFormat(encodedFormat))
                 convert(fromGamma ? CopyMode::LinearToGamma : CopyMode::GammaToLinear);
+            // They do: a plain copy is enough
             else
             {
                 SDL_GPUBlitInfo blit{};
@@ -135,6 +140,7 @@ namespace h3::gpu::renderer::internal
     // (base, format, color/depth), made on first use at the render scale.
     RenderTarget* GetRenderTarget(uint32_t base, uint32_t xenosFormat, bool depth)
     {
+        // Do we have it already? Then only note that it is still in use
         uint64_t key = (uint64_t(base) << 8) | (uint64_t(xenosFormat) << 1) | (depth ? 1 : 0);
         auto it = g_renderTargets.find(key);
         if (it != g_renderTargets.end())
@@ -143,6 +149,7 @@ namespace h3::gpu::renderer::internal
             return &it->second;
         }
 
+        // If not, make one
         RenderTarget target;
         target.format = depth ? g_depthFormat : ColorTargetFormat(xenosFormat);
         target.xenosFormat = xenosFormat;
@@ -241,9 +248,11 @@ namespace h3::gpu::renderer::internal
     {
         constexpr uint32_t kTrimInterval = 600;
         constexpr uint32_t kTargetIdleFrames = 1800;
+        // Only look now and then
         if (g_swaps % kTrimInterval != 0)
             return;
         bool flushed = false;
+        // Give back those that haven't been used for a long time
         for (auto it = g_renderTargets.begin(); it != g_renderTargets.end();)
         {
             RenderTarget& target = it->second;
@@ -313,10 +322,12 @@ namespace h3::gpu::renderer::internal
                 static const bool keepAliased = EnvFlag("H3_KEEP_ALIASED_TARGETS");
                 // H3_ALIAS_KEEP_HIGHER=<ps hash high 32 bits, hex> (experiment):
                 // the higher index wins for that pixel shader.
+                // For looking for errors: for one shader, turn the rule below around
                 static const char* keepHigherSpec = EnvString("H3_ALIAS_KEEP_HIGHER");
                 static const uint32_t keepHigherHash = keepHigherSpec ? uint32_t(strtoul(keepHigherSpec, nullptr, 16)) : 0;
                 bool keepHigher = keepHigherSpec && uint32_t(ps.captureHash >> 32) == keepHigherHash;
                 bool aliased = false;
+                // Two pictures at the same place in memory: only the first one is drawn to
                 for (uint32_t j = 0; j < i && !keepAliased; j++)
                     if (targets.color[j] && EdramBase(ReadRegister(kRegColorInfo[j])) == EdramBase(info))
                     {
@@ -331,6 +342,7 @@ namespace h3::gpu::renderer::internal
                     }
                 if (aliased)
                     continue;
+                // This one is drawn to
                 RenderTarget* target = GetColorTarget(EdramBase(info), ColorFormat(info));
                 if (!target)
                     continue;

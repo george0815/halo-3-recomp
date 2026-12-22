@@ -1,3 +1,6 @@
+// In short: A setting that puts the crosshair into the middle of the screen. (Halo 3 has it a bit
+// lower.)
+//
 // Centered crosshair ([video] centered_crosshair).
 //
 // sub_82205690 (MCC FUN_1404e1c80) finishes an observer result (a view):

@@ -1,6 +1,16 @@
-// AI queries: actors, props and characters, combining the AI game state
-// (guest memory) with definitions (host tag cache), decompiled
-// (docs/ROADMAP.md 6.3 milestone A; replace.h for the mechanism).
+// What an actor (a character the computer plays) is like and what it can do: how well it sees and hears, how scary others
+// are to it, how far it dares to jump down, how it changes its form (the flood), how long its way is.
+//
+// Much of it comes from the definition of its character. That is a chain: a "grunt major" can leave things out, and then its
+// parent, the plain grunt, says them. Some values exist several times, one for each attitude (careful, daring, ...); the
+// actor's style says which attitude it has.
+//
+// Some of these functions read the definitions (“tags”) from the copy that this project has unpacked into C++ structures.
+// When our copy can't answer, they let the original function handle it.
+//
+// What the numbers in the names "kActor..." mean: how many bytes from the actor's start a value is. "Cover" was an early
+// guess for +1196: it is the actor's target.
+// H3Native/README.md explains how to read these functions; names are guesses.
 
 #ifdef H3_HAVE_TAG_LAYOUTS
 
@@ -59,46 +69,54 @@ namespace
     constexpr int kMaxChain = 256;  // longer object/character chains are loops
 }
 
-// actor_get_cover_destroyable_state(r3 actor) -> 3 if the actor has cover
-// (+1196 not NONE) whose object (+1208) has AI properties with flag bit 0
-// (destroyable cover, probably) and a real at +248 above 0 (its vitality,
-// probably); else 0. (3 is presumably an enum value; name a guess.)
-H3_REPLACE_INT(82542338, actor_get_cover_destroyable_state, {
+// Whether the actor's target is a thing that can be shot to pieces, and still has some health.
+//   In:  r3 actor {+1196 its target, +1208 the target's object}
+//   Out: r3 = 3 (yes) or 0
+// (name unconfirmed)
+H3_REPLACE_INT(82542338, actor_target_is_destroyable, {
     uint32_t actor = objects::DataArrayElement(ctx, tls::kActors, ctx.r3.u32, kActorBytes);
     if (objects::Load32(actor + kActorCover) == kNone)
         return 0u;
+    // What does it hide behind?
     uint32_t object = objects::Load32(actor + kActorCoverObject);
     if (object == kNone)
         return 0u;
+    // Can that be destroyed? Its definition knows
     uint32_t data = objects::ObjectData(ctx, object);
     const host::object_struct_definition* part = ObjectPart(objects::Load32(data));
     if (!part)
         return std::nullopt;
+    // The definition can say how the AI should treat such an object
     const auto& properties = part->ai_properties;
     if (properties.storedCount <= 0)
         return 0u;
+    // Our copy doesn't have them
     if (properties.count <= 0)
         return std::nullopt;
     if ((properties[0].ai_flags & 1) == 0)
         return 0u;
+    // +248 is its health
     return objects::LoadFloat(data + 248) > objects::LoadFloat(kRealZero) ? 3u : 0u;
 })
 
-// actor_unit_has_equipment_with_ai_type(r3 actor) -> bool: one of the
-// actor's unit's children is equipment whose first AI properties element
-// has AI Type Name string id 143.
+// Whether an actor carries a certain kind of equipment.
+//   In:  r3 actor
+//   Out: r3 = 1 or 0
+// (name unconfirmed)
 H3_REPLACE_INT(820C21D8, actor_unit_has_equipment_with_ai_type, {
     uint32_t actor = objects::DataArrayElement(ctx, tls::kActors, ctx.r3.u32, kActorBytes);
     uint32_t unit = objects::ObjectData(ctx, objects::Load32(actor + kActorUnit));
     uint32_t child = objects::Load32(unit + kObjectFirstChild);
+    // Go through all that is attached to its body; each knows the next one
     for (int i = 0; i < 65536 && child != kNone; i++)
     {
         uint32_t data = objects::ObjectData(ctx, child);
-        if (objects::Load8(data + kObjectType) == 3)  // equipment (lbz, unsigned)
+        if (objects::Load8(data + kObjectType) == 3)  // equipment
         {
             const host::object_struct_definition* part = ObjectPart(objects::Load32(data));
             if (!part)
                 return std::nullopt;
+            // The definition can say how the AI should treat it
             const auto& properties = part->ai_properties;
             if (properties.storedCount > 0)
             {
@@ -110,18 +128,19 @@ H3_REPLACE_INT(820C21D8, actor_unit_has_equipment_with_ai_type, {
         }
         child = objects::Load32(data + kObjectNextSibling);
     }
+    // Looked at all of them, or there are too many: they must be going round in a circle
     return child == kNone ? std::optional<uint32_t>(0u) : std::nullopt;
 })
 
 namespace
 {
-    // The datum of the style tag actor_get_style returns: its command
-    // script's style if it sets one whose tag table entry isn't empty, else
-    // its squad's; NONE when actor_get_style returns 0.
+    // The datum of the style tag actor_get_style returns: its command script's style if it sets one whose tag table
+    // entry isn't empty, else its squad's; NONE when actor_get_style returns 0.
     uint32_t ActorStyleDatum(const PPCContext& ctx, uint32_t actorIndex)
     {
         uint32_t actor = objects::DataArrayElement(ctx, tls::kActors, actorIndex, kActorBytes);
         uint32_t script = objects::Load32(actor + kActorCommandScript);
+        // A script that commands the actor can give it a style
         if (script != kNone)
         {
             uint32_t element = objects::DataArrayElement(ctx, tls::kCommandScripts, script, kCommandScriptBytes);
@@ -132,6 +151,7 @@ namespace
                     return style;
             }
         }
+        // Otherwise its squad has one
         uint32_t squad = objects::Load32(actor + kActorSquad);
         if (squad == kNone)
             return kNone;
@@ -142,23 +162,25 @@ namespace
     }
 }
 
-// actor_get_style(r3 actor) -> guest address of the actor's style tag
-// ('styl'): its command script's style if it sets one, else its squad's;
-// 0 if neither. Guest memory only (the tag table by slot, as the original).
+// Gives an actor's style: which behaviors it may use, and how daring it is.
+//   In:  r3 actor
+//   Out: r3 = the style's address, or 0
+// (name unconfirmed)
 H3_REPLACE_INT(820B4710, actor_get_style, {
     uint32_t style = ActorStyleDatum(ctx, ctx.r3.u32);
     return style == kNone ? 0u : objects::RawTagAddress(style);
 })
 
-// actor_can_guardian_surge(r3 actor) -> bool: true unless the actor's
-// character (or the first parent character with guardian properties)
-// has Guardian Properties and the actor surged (+760) no longer than
-// Surge Delay Time ago. True with no guardian properties or no surge yet.
+// Whether an actor may dash forward again (a "surge"). It has to rest between two of them.
+//   In:  r3 actor {+92 character, +760 when it last did it, or -1}
+//   Out: r3 = 1 or 0
+// (name unconfirmed)
 H3_REPLACE_INT(82571390, actor_can_guardian_surge, {
     uint32_t actor = objects::DataArrayElement(ctx, tls::kActors, ctx.r3.u32, kActorBytes);
     uint32_t character = objects::Load32(actor + kActorCharacter);
     const host::character_guardian_block* guardian = nullptr;
     uint32_t guardianAddress = 0;
+    // Look for the values in its character, then in the parent, and so on
     for (int depth = 0; depth < kMaxChain && character != kNone; depth++)
     {
         const host::character_tag* tag = h3::native::tags::TagBySlotOf<host::character_tag>(character & 0xFFFF);
@@ -167,34 +189,41 @@ H3_REPLACE_INT(82571390, actor_can_guardian_surge, {
         const auto& properties = tag->character.guardian_properties;
         if (properties.storedCount > 0)
         {
+            // (Our copy of the level doesn't have this list: let the original function handle it)
             if (properties.count <= 0)
                 return std::nullopt;
             guardian = &properties[0];
             guardianAddress = properties.address;
             break;
         }
+        // No values here: go on with the parent
         character = tag->character.parent_character.datum;
     }
+    // Too many parents: they must be going round in a circle
     if (!guardian && character != kNone)
         return std::nullopt;  // a loop
+    // Nothing says how long it has to rest
     if (guardianAddress == 0)
         return 1u;
     int32_t lastSurge = int32_t(objects::Load32(actor + kActorLastGuardianSurge));
     if (lastSurge == -1)
         return 1u;
     uint32_t gameTime = objects::TlsSlot(ctx, tls::kGameTimeGlobals);
+    // How long ago was it? Ticks times seconds per tick
     int32_t ticks = int32_t(objects::Load32(gameTime + h3::native::game::game_time::kElapsedTicks) - uint32_t(lastSurge));
     float seconds = float(double(int64_t(ticks))) * objects::LoadFloat(gameTime + h3::native::game::game_time::kSecondsPerTick);
     return seconds > guardian->surge_delay_time ? 1u : 0u;
 })
 
-// character_get_grenade_properties(r3 character datum, r4 s16 grenade
-// type) -> guest address of the first Grenades Properties element for
-// that grenade type, looking through parent characters; 0 if none.
+// Gives how a character throws one kind of grenade.
+//   In:  r3 character; r4 kind of grenade
+//   Out: r3 = the address of its values, or 0
+// (name unconfirmed)
 H3_REPLACE_INT(820BF010, character_get_grenade_properties, {
     constexpr uint32_t kGrenadeBytes = 0x3C;
     uint32_t character = ctx.r3.u32;
     int16_t type = int16_t(uint16_t(ctx.r4.u32));
+    // Look in the character, then in its parent, and so on
     for (int depth = 0; depth < kMaxChain && character != kNone; depth++)
     {
         const host::character_tag* tag = h3::native::tags::TagBySlotOf<host::character_tag>(character & 0xFFFF);
@@ -204,6 +233,7 @@ H3_REPLACE_INT(820BF010, character_get_grenade_properties, {
         if (grenades.storedCount > grenades.count)
             return std::nullopt;
         // The original counts with a 16-bit index: fine for any real block.
+        // One entry for each kind it knows
         for (int32_t i = 0; i < grenades.count; i++)
             if (grenades[i].grenade_type == type)
                 return grenades.address + uint32_t(i) * kGrenadeBytes;
@@ -212,18 +242,22 @@ H3_REPLACE_INT(820BF010, character_get_grenade_properties, {
     return character == kNone ? std::optional<uint32_t>(0u) : std::nullopt;
 })
 
-// prop_get_object(r3 prop) -> the prop's object (+8) if it's a biped in a
-// Boarding Seat of its parent unit, else the root of its parent chain
-// (NONE for NONE). Name a guess.
+// Gives the object to look at for something an actor knows. For the driver of a vehicle that is the vehicle; but
+// somebody who hangs on to it to board it counts for themselves.
+//   In:  r3 what it knows (a "prop"; +8 the object)
+//   Out: r3 = object, or NONE
+// (name unconfirmed)
 H3_REPLACE_INT(820C00C0, prop_get_object, {
     uint32_t prop = objects::DataArrayElement(ctx, tls::kProps, ctx.r3.u32, kPropBytes);
     uint32_t object = objects::Load32(prop + kPropObject);
     uint32_t header = objects::ObjectHeader(ctx, object);
     uint32_t data = objects::Load32(header + objects::kObjectHeaderData);
+    // A biped (type 0)
     if (objects::Load8(data + kObjectType) == 0 && (objects::ShiftBit(objects::Load8(header + 3)) & 0x1003) != 0)
     {
         uint32_t parent = objects::Load32(data + kObjectParent);
         int32_t seat = objects::LoadS16(data + kUnitParentSeat);
+        // In a seat of something: is it one for boarding?
         if (parent != kNone && seat != -1)
         {
             uint32_t definition = objects::ObjectDefinition(ctx, parent);
@@ -239,6 +273,7 @@ H3_REPLACE_INT(820C00C0, prop_get_object, {
     }
     if (object == kNone)
         return kNone;
+    // Otherwise go up to the object that is attached to nothing
     for (int depth = 0; depth < kMaxChain; depth++)
     {
         uint32_t parent = objects::Load32(objects::ObjectData(ctx, object) + kObjectParent);
@@ -249,11 +284,10 @@ H3_REPLACE_INT(820C00C0, prop_get_object, {
     return std::nullopt;
 })
 
-// prop_reference_can_be_reanimated(r3 prop reference) -> bool: a prop
-// reference in state 1 or 2 (+28) of kind 6 or 7 (+2) whose object is a
-// biped with object flag +276 bit 2 (dead, probably), whose definition has
-// a Reanimation Character, and whose +21 byte doesn't have both bits 0
-// and 1. Name a guess (the flood reanimating bodies).
+// Whether something an actor knows is a dead body that the flood can bring back to life.
+//   In:  r3 prop reference {+2 kind, +16 object, +28 state}
+//   Out: r3 = 1 or 0
+// (name unconfirmed)
 H3_REPLACE_INT(82570BE0, prop_reference_can_be_reanimated, {
     uint32_t reference = objects::DataArrayElement(ctx, kTlsPropReferences, ctx.r3.u32, kPropReferenceBytes);
     int32_t state = objects::LoadS8(reference + 28);
@@ -262,44 +296,46 @@ H3_REPLACE_INT(82570BE0, prop_reference_can_be_reanimated, {
     int32_t kind = objects::LoadS8(reference + 2);
     if (kind != 7 && kind != 6)
         return 0u;
+    // Dead?
     uint32_t data = objects::ObjectData(ctx, objects::Load32(reference + 16));
     if (((objects::Load32(data + 276) >> 2) & 1) == 0)
         return 0u;
-    if (objects::Load8(data + kObjectType) != 0)  // biped (lbz, unsigned)
+    if (objects::Load8(data + kObjectType) != 0)  // not a biped
         return 0u;
     const host::biped_tag* biped = h3::native::tags::TagBySlotOf<host::biped_tag>(objects::Load32(data) & 0xFFFF);
     if (!biped)
         return std::nullopt;
+    // The definition has to say what it will become
     if (biped->biped.reanimation_character.datum == kNone)
         return 0u;
+    // Both flags together mean that it can't be used
     uint8_t flags = objects::Load8(data + 21);
     return ((flags & 1) && (flags & 2)) ? 0u : 1u;
 })
 
-// Actor property lookups: a character properties block (one element per
-// mode or attitude) on the actor's character, or the first parent
-// character that has elements.
-PPC_EXTERN_FUNC(sub_820AE510);  // actor_get_weapon (guest memory only)
+// Actor property lookups: a character properties block (one element per mode or attitude) on the actor's character,
+// or the first parent character that has elements.
+PPC_EXTERN_FUNC(sub_820AE510);  // actor_get_current_weapon: actor_get_weapon (guest memory only)
 
 namespace
 {
-    // Guest address of element index of the first character up the actor's
-    // character's parent chain whose block (member) has elements: that
-    // block's first element when index is past its end (the index is
-    // compared signed, as the originals do: a negative one gives an address
-    // before the elements); 0 if no character in the chain has any.
+    // Guest address of element index of the first character up the actor's character's parent chain whose block
+    // (member) has elements: that block's first element when index is past its end (the index is compared signed, as
+    // the originals do: a negative one gives an address before the elements); 0 if no character in the chain has any.
     template <typename Element>
     std::optional<uint32_t> CharacterPropertiesElement(const PPCContext& ctx, uint32_t actorIndex,
         host::Block<Element> host::character_struct_definition::*member, uint32_t elementBytes, int32_t index)
     {
         uint32_t actor = objects::DataArrayElement(ctx, tls::kActors, actorIndex, kActorBytes);
         uint32_t character = objects::Load32(actor + kActorCharacter);
+        // Look in the character, then in its parent, and so on
         for (int depth = 0; depth < kMaxChain && character != kNone; depth++)
         {
             const host::character_tag* tag = h3::native::tags::TagBySlotOf<host::character_tag>(character & 0xFFFF);
             if (!tag)
                 return std::nullopt;
             const host::Block<Element>& block = tag->character.*member;
+            // It has some: take the wanted one, or the first when there aren't so many
             if (block.storedCount > 0)
             {
                 if (index < block.storedCount)
@@ -308,14 +344,16 @@ namespace
             }
             character = tag->character.parent_character.datum;
         }
+        // No one in the chain has any; or too many parents, so they must be going round in a circle
         return character == kNone ? std::optional<uint32_t>(0u) : std::nullopt;
     }
 
-    // The attitude of the actor's style (actor_get_style; 0 without one),
-    // the index of the attitude-dependent character properties.
+    // The attitude of the actor's style (actor_get_style; 0 without one), the index of the attitude-dependent
+    // character properties.
     std::optional<int32_t> ActorStyleAttitude(const PPCContext& ctx, uint32_t actorIndex)
     {
         uint32_t style = ActorStyleDatum(ctx, actorIndex);
+        // Without a style, the first
         if (style == kNone)
             return 0;
         const host::style_tag* tag = h3::native::tags::TagBySlotOf<host::style_tag>(style & 0xFFFF);
@@ -336,64 +374,109 @@ namespace
     }
 }
 
-// actor_get_<kind>_properties(r3 actor) -> guest address of the character
-// properties element for the actor's style attitude (the first element if
-// the block has fewer), from its character or the first parent character
-// with any; 0 if none has.
+// Gives how this actor behaves in a swarm.
+//   In:  r3 actor
+//   Out: r3 = the address of its character's values for the attitude it has, or 0 when it has none
+// (name unconfirmed)
 H3_REPLACE_INT(82518F20, actor_get_swarm_properties, {
     return ActorAttitudeProperties(ctx, &host::character_struct_definition::swarm_properties, 56);
 })
+
+// Gives how this actor runs at an enemy to hit it (a "charge").
+//   In:  r3 actor
+//   Out: r3 = the address of its character's values for the attitude it has, or 0 when it has none
+// (name unconfirmed)
 H3_REPLACE_INT(820B4630, actor_get_charge_properties, {
     return ActorAttitudeProperties(ctx, &host::character_struct_definition::charge_properties, 124);
 })
+
+// Gives how this actor dodges.
+//   In:  r3 actor
+//   Out: r3 = the address of its character's values for the attitude it has, or 0 when it has none
+// (name unconfirmed)
 H3_REPLACE_INT(820C3490, actor_get_evasion_properties, {
     return ActorAttitudeProperties(ctx, &host::character_struct_definition::evasion_properties, 20);
 })
+
+// Gives how this actor takes cover.
+//   In:  r3 actor
+//   Out: r3 = the address of its character's values for the attitude it has, or 0 when it has none
+// (name unconfirmed)
 H3_REPLACE_INT(820C3870, actor_get_cover_properties, {
     return ActorAttitudeProperties(ctx, &host::character_struct_definition::cover_properties, 84);
 })
+
+// Gives how this actor flees.
+//   In:  r3 actor
+//   Out: r3 = the address of its character's values for the attitude it has, or 0 when it has none
+// (name unconfirmed)
 H3_REPLACE_INT(820C8F30, actor_get_retreat_properties, {
     return ActorAttitudeProperties(ctx, &host::character_struct_definition::retreat_properties, 88);
 })
+
+// Gives how this actor searches for an enemy it has lost.
+//   In:  r3 actor
+//   Out: r3 = the address of its character's values for the attitude it has, or 0 when it has none
+// (name unconfirmed)
 H3_REPLACE_INT(820D2588, actor_get_search_properties, {
     return ActorAttitudeProperties(ctx, &host::character_struct_definition::search_properties, 32);
 })
+
+// Gives how this actor waits, and shoots at where the enemy was, before it begins to search.
+//   In:  r3 actor
+//   Out: r3 = the address of its character's values for the attitude it has, or 0 when it has none
+// (name unconfirmed)
 H3_REPLACE_INT(820CB3C0, actor_get_presearch_properties, {
     return ActorAttitudeProperties(ctx, &host::character_struct_definition::pre_search_properties, 40);
 })
+
+// Gives the values that only the flood's combat forms have.
+//   In:  r3 actor
+//   Out: r3 = the address of its character's values for the attitude it has, or 0 when it has none
+// (name unconfirmed)
 H3_REPLACE_INT(825190E0, actor_get_combatform_properties, {
     return ActorAttitudeProperties(ctx, &host::character_struct_definition::combatform_properties, 8);
 })
+
+// Gives how this actor fights.
+//   In:  r3 actor
+//   Out: r3 = the address of its character's values for the attitude it has, or 0 when it has none
+// (name unconfirmed)
 H3_REPLACE_INT(820BF098, actor_get_engage_properties, {
     return ActorAttitudeProperties(ctx, &host::character_struct_definition::engage_properties, 40);
 })
+
+// Gives what this actor does when nothing happens.
+//   In:  r3 actor
+//   Out: r3 = the address of its character's values for the attitude it has, or 0 when it has none
+// (name unconfirmed)
 H3_REPLACE_INT(820BBFF0, actor_get_idle_properties, {
     return ActorAttitudeProperties(ctx, &host::character_struct_definition::idle_properties, 12);
 })
 
-// actor_get_perception_properties(r3 actor) -> guest address of the
-// Perception Properties element for the actor's perception mode
-// (sub_820AFED8: 1 in a vehicle (+904 not NONE), else by the s16 at +770:
-// up to 1 gives 3, 4 or more gives 2, 2-3 give 0), the first element if
-// the block has fewer, from the character or the first parent character
-// with any; 0 if none has.
+// Gives how well an actor sees and hears. That depends on what it is doing: there are four sets.
+//   In:  r3 actor {+92 character, +770 how alert it is, +904 vehicle}
+//   Out: r3 = address of the set, or 0
+// (name unconfirmed)
 H3_REPLACE_INT(820AFE20, actor_get_perception_properties, {
     uint32_t actor = objects::DataArrayElement(ctx, tls::kActors, ctx.r3.u32, kActorBytes);
     int32_t mode;
+    // In a vehicle: set 1
     if (objects::Load32(actor + 904) != kNone)
         mode = 1;
     else
     {
+        // Otherwise by how alert it is: 0 and 1 give set 3, 2 and 3 set 0, more set 2
         int32_t state = objects::LoadS16(actor + 770);
-        mode = state <= 1 ? 3 : (state >= 4 ? 2 : 0);  // bgelr with r3 = 2 for >= 4
+        mode = state <= 1 ? 3 : (state >= 4 ? 2 : 0);
     }
     return CharacterPropertiesElement(ctx, ctx.r3.u32, &host::character_struct_definition::perception_properties, 44, mode);
 })
 
-// actor_get_firing_pattern_properties(r3 actor) -> guest address of the
-// Firing Pattern Properties element for the actor's weapon's definition,
-// from its character or the first parent character that has one; 0 if
-// none has or the actor has no weapon.
+// Gives how an actor shoots with the weapon it holds: long or short bursts, for example.
+//   In:  r3 actor
+//   Out: r3 = the address of the values, or 0
+// (name unconfirmed)
 H3_REPLACE_INT(820C1CD0, actor_get_firing_pattern_properties, {
     constexpr uint32_t kFiringPatternBytes = 28;
     uint32_t actorIndex = ctx.r3.u32;
@@ -403,6 +486,7 @@ H3_REPLACE_INT(820C1CD0, actor_get_firing_pattern_properties, {
     uint32_t weaponDefinition = objects::ObjectDefinition(ctx, weapon);
     uint32_t actor = objects::DataArrayElement(ctx, tls::kActors, actorIndex, kActorBytes);
     uint32_t character = objects::Load32(actor + kActorCharacter);
+    // Look in the character, then in its parent, and so on
     for (int depth = 0; depth < kMaxChain && character != kNone; depth++)
     {
         const host::character_tag* tag = h3::native::tags::TagBySlotOf<host::character_tag>(character & 0xFFFF);
@@ -412,6 +496,7 @@ H3_REPLACE_INT(820C1CD0, actor_get_firing_pattern_properties, {
         if (patterns.storedCount > patterns.count || patterns.storedCount > 0x7FFF)
             return std::nullopt;
         for (int32_t i = 0; i < patterns.count; i++)
+            // One entry for each weapon it knows
             if (patterns[i].weapon.datum == weaponDefinition)
                 return patterns.address + uint32_t(i) * kFiringPatternBytes;
         character = tag->character.parent_character.datum;
@@ -419,9 +504,10 @@ H3_REPLACE_INT(820C1CD0, actor_get_firing_pattern_properties, {
     return character == kNone ? std::optional<uint32_t>(0u) : std::nullopt;
 })
 
-// actor_weapon_lacks_flag_24(r3 actor) -> bool: the actor has a weapon
-// whose definition doesn't have weapon flag bit 24, and its unit (if any)
-// doesn't have object flag +21 bit 1 (name unconfirmed).
+// Whether an actor holds a weapon without a certain flag.
+//   In:  r3 actor
+//   Out: r3 = 1 or 0
+// (name unconfirmed; we don't know yet what the flag means)
 H3_REPLACE_INT(820B4560, actor_weapon_lacks_flag_24, {
     constexpr uint32_t kWeaponGroup = 0x77656170;  // 'weap'
     uint32_t actorIndex = ctx.r3.u32;
@@ -432,10 +518,12 @@ H3_REPLACE_INT(820B4560, actor_weapon_lacks_flag_24, {
     const host::weapon* part = h3::native::tags::TagPartBySlot<host::weapon>(definition & 0xFFFF, kWeaponGroup);
     if (!part)
         return std::nullopt;
+    // It has it
     if (part->flags & (1u << 24))
         return 0u;
     uint32_t actor = objects::DataArrayElement(ctx, tls::kActors, actorIndex, kActorBytes);
     uint32_t unit = objects::Load32(actor + kActorUnit);
+    // Its body has flag 2 of +21
     if (unit != kNone && (objects::Load8(objects::ObjectData(ctx, unit) + 21) & 2))
         return 0u;
     return 1u;
@@ -446,14 +534,15 @@ PPC_EXTERN_FUNC(sub_820AE150);  // character_get_movement_properties
 
 namespace
 {
-    // The game globals' AI Globals element (guest address), or 0 when the
-    // block is empty; nullopt without host globals.
+    // The game's values for the AI, or 0 when there are none; no value when our copy of the game's globals isn't
+    // there
     std::optional<uint32_t> AiGlobalsAddress()
     {
         const host::globals_tag* globals = h3::native::tags::GlobalGameGlobals();
         if (!globals)
             return std::nullopt;
         const auto& ai = globals->globals.ai_globals;
+        // One set for the whole game
         return ai.storedCount > 0 ? ai.address : 0u;
     }
     constexpr uint32_t kAiGlobalsScaryTargetThreshold = 368;  // real
@@ -462,9 +551,10 @@ namespace
     constexpr uint32_t kMovementPropertiesJumpHeight = 26;    // s16 enum
 }
 
-// actor_is_scary(r3 actor) -> bool: the actor's character has General
-// Properties and their scariness (+20) is at least the AI Globals' Scary
-// Target Threshold (false with no AI Globals) (name unconfirmed).
+// Whether an actor is one that others are afraid of.
+//   In:  r3 actor
+//   Out: r3 = 1 or 0
+// (name unconfirmed)
 H3_REPLACE_INT(82564098, actor_is_scary, {
     std::optional<uint32_t> ai = AiGlobalsAddress();
     if (!ai)
@@ -473,19 +563,19 @@ H3_REPLACE_INT(82564098, actor_is_scary, {
     uint32_t properties = h3::native::Call(ctx, base, sub_820ADCF0, objects::Load32(actor + kActorCharacter));
     if (properties == 0 || *ai == 0)
         return 0u;
+    // Its character says how scary it is, the game's globals from where on that counts
     float scariness = objects::LoadFloat(properties + kGeneralPropertiesScariness);
-    return scariness < objects::LoadFloat(*ai + kAiGlobalsScaryTargetThreshold) ? 0u : 1u;  // bge keeps 1: NaN is scary
+    return scariness < objects::LoadFloat(*ai + kAiGlobalsScaryTargetThreshold) ? 0u : 1u;  // "Not a number" (NaN) has to go the same way here as on the console
 })
 
-// actor_get_jump_down_speed(r3 actor) -> real: for the character's
-// Movement Properties jump height (+26; 7 gives the constant at
-// 0x82024078, above 6 counts as 6) the AI Globals' Maximum Jump Down
-// Height of that index - 1 (0 out of range or with no AI Globals) times
-// two constants, square-rooted (name unconfirmed).
+// Gives how fast an actor may fall when it jumps down: from the height it dares.
+//   In:  r3 actor
+//   Out: f1 = speed
+// (name unconfirmed)
 H3_REPLACE_FLOAT(825015F0, actor_get_jump_down_speed, {
-    constexpr uint32_t kRealSeven = 0x82024078;    // lis -32254, +17112 -608
-    constexpr uint32_t kRealScale1 = 0x820242D8;   // lis -32254, +17112
-    constexpr uint32_t kRealScale2 = 0x82058750;   // lis -32250, -30896
+    constexpr uint32_t kRealAnyHeight = 0x82024078;  // 100000.0
+    constexpr uint32_t kRealTwo = 0x820242D8;  // 2.0
+    constexpr uint32_t kRealGravity = 0x82058750;  // 6.417323
     const host::globals_tag* globals = h3::native::tags::GlobalGameGlobals();
     if (!globals)
         return std::nullopt;
@@ -493,55 +583,62 @@ H3_REPLACE_FLOAT(825015F0, actor_get_jump_down_speed, {
     uint32_t properties = h3::native::Call(ctx, base, sub_820AE150, objects::Load32(actor + kActorCharacter));
     if (properties == 0)
         return std::nullopt;  // the original reads through null
+    // The character says it as one of eight words, from "none" to "any height"
     int32_t height = objects::LoadS16(properties + kMovementPropertiesJumpHeight);
+    // Any height
     if (height == 7)
-        return objects::LoadFloat(kRealSeven);
+        return objects::LoadFloat(kRealAnyHeight);
     if (height >= 6)
         height = 6;
     int32_t index = int16_t(uint16_t(uint32_t(height - 1)));
     float value = objects::LoadFloat(kRealZero);
     const auto& ai = globals->globals.ai_globals;
+    // The game's globals say how high each one is
     if (index >= 0 && index < 6 && ai.storedCount > 0)
         value = objects::LoadFloat(ai.address + kAiGlobalsJumpDownHeights + uint32_t(index) * 4);
-    value = float(double(value) * double(objects::LoadFloat(kRealScale1)));
-    value = float(double(value) * double(objects::LoadFloat(kRealScale2)));
+    // Physics: falling from a height gives a speed of the square root of 2 * gravity * height
+    value = float(double(value) * double(objects::LoadFloat(kRealTwo)));
+    value = float(double(value) * double(objects::LoadFloat(kRealGravity)));
     return float(std::sqrt(double(value)));
 })
 
-// actor_get_current_grenade_properties(r3 actor) -> the character's
-// grenade properties (character_get_grenade_properties) for the grenade
-// type of the actor's unit (s8 +650); 0 without a unit or with type NONE
-// (name unconfirmed).
+// Gives how an actor throws the kind of grenade it has now.
+//   In:  r3 actor
+//   Out: r3 = the address of the values, or 0 when it has none
+// (name unconfirmed)
 H3_REPLACE_INT(820BEFB0, actor_get_current_grenade_properties, {
     uint32_t actor = objects::DataArrayElement(ctx, tls::kActors, ctx.r3.u32, kActorBytes);
     uint32_t unit = objects::Load32(actor + kActorUnit);
     if (unit == kNone)
         return 0u;
+    // +650 is the kind of grenade
     int32_t type = objects::LoadS8(objects::ObjectData(ctx, unit) + 650);
     if (type == -1)
         return 0u;
     return h3::native::Call(ctx, base, sub_820BF010, objects::Load32(actor + kActorCharacter), uint32_t(type));
 })
 
-// actor_get_general_properties_word_6(r3 actor) -> the u16 at +6 of the
-// character's General Properties (character_get_general_properties), 0
-// without any (name unconfirmed).
+// Gives a number of an actor's character: probably its rank. See actor_get_squad_leader_relation.
+//   In:  r3 actor
+//   Out: r3 = the number, or 0
+// (name unconfirmed)
 H3_REPLACE_INT(820CB8A8, actor_get_general_properties_word_6, {
     uint32_t actor = objects::DataArrayElement(ctx, tls::kActors, ctx.r3.u32, kActorBytes);
     uint32_t properties = h3::native::Call(ctx, base, sub_820ADCF0, objects::Load32(actor + kActorCharacter));
     return properties == 0 ? 0u : uint32_t(objects::Load16(properties + 6));
 })
 
-// actor_object_get_hoist_type(r3 object, f1 height) -> 1 or 2 when the AI
-// Globals' hoist bounds (+196, 3 pairs of reals) whose midpoint is
-// nearest f1 are pair 1 or 2, else 0; for a biped, vehicle or giant with
-// an actor only the pairs whose bit is set in the character's Movement
-// Properties +28 >> 10 count (name unconfirmed).
+// Gives which way of climbing up an edge fits a height best.
+//   In:  r3 object that climbs; f1 height
+//   Out: r3 = 0, 1 or 2
+// (name unconfirmed)
 H3_REPLACE_INT(82528F90, actor_object_get_hoist_type, {
-    constexpr uint32_t kRealHalf = 0x82022DC0;     // lis -32254 (0x82020000) + 11712
+    constexpr uint32_t kRealHalf = 0x82022DC0;  // 0.5
     constexpr uint32_t kRealStart = 0x82021694;    // 0x82022DC0 - 5932
     uint32_t data = objects::ObjectData(ctx, ctx.r3.u32);
+    // Which ones can it do? All, unless its character says something else
     uint32_t types = 0xFFFF;
+    // 4099 is the bits of all unit types; only they have an actor
     if ((objects::ShiftBit(uint32_t(int32_t(objects::LoadS8(data + kObjectType)))) & 4099) != 0)
     {
         uint32_t actorIndex = objects::Load32(data + 364);
@@ -560,15 +657,18 @@ H3_REPLACE_INT(82528F90, actor_object_get_hoist_type, {
     if (*ai != 0)
     {
         double height = ctx.f1.f64;
+        // A very large number, so that the first one fits better
         double best = objects::LoadFloat(kRealStart);
         double half = objects::LoadFloat(kRealHalf);
         for (uint32_t i = 0; i < 3; i++)
         {
             if ((types & (1u << i)) == 0)
                 continue;
+            // Each has a least and a most height. The middle of the two is what counts
             double sum = double(float(double(objects::LoadFloat(*ai + 200 + i * 8)) + double(objects::LoadFloat(*ai + 196 + i * 8))));
             double distance = std::fabs(double(float(sum * half - height)));
-            if (!(distance < best))  // bge skip: NaN keeps the old best
+            // Not nearer than the best so far
+            if (!(distance < best))  // "Not a number" (NaN) has to go the same way here as on the console
                 continue;
             best = distance;
             nearest = int32_t(i);
@@ -577,35 +677,34 @@ H3_REPLACE_INT(82528F90, actor_object_get_hoist_type, {
     return nearest == 1 ? 1u : (nearest == 2 ? 2u : 0u);
 })
 
-PPC_EXTERN_FUNC(sub_820C0430);  // character_get_weapon_properties (native)
+PPC_EXTERN_FUNC(sub_820C0430);  // character_get_weapon_properties
 
-// actor_get_current_weapon_properties(r3 actor) -> guest address of the
-// character's weapon properties for the actor's weapon's definition
-// (character_get_weapon_properties), or 0 with no weapon (name
-// unconfirmed).
+// Gives how an actor uses the weapon it holds: from how far away, how exactly, and so on.
+//   In:  r3 actor
+//   Out: r3 = the address of the values, or 0
+// (name unconfirmed)
 H3_REPLACE_INT(820AFB40, actor_get_current_weapon_properties, {
     uint32_t actorIndex = ctx.r3.u32;
+    // Which weapon does it hold? (sub_820AE510 finds that out)
     uint32_t weapon = h3::native::Call(ctx, base, sub_820AE510, actorIndex);
     if (weapon == kNone)
         return 0u;
+    // A character's definition has such values for each kind of weapon: look for this one's
     uint32_t actor = objects::DataArrayElement(ctx, tls::kActors, actorIndex, kActorBytes);
     uint32_t definition = objects::ObjectDefinition(ctx, weapon);
     return h3::native::Call(ctx, base, sub_820C0430, objects::Load32(actor + kActorCharacter), definition);
 })
 
-PPC_EXTERN_FUNC(sub_820B6668);  // actor_get_vehicle_properties (native)
+PPC_EXTERN_FUNC(sub_820B6668);  // actor_get_vehicle_properties
 
-// actor_get_destination_radius(r3 actor) -> real: the actor's own radius
-// (+1760) when it isn't 0, else the AI Destination Radius of the
-// character's vehicle properties for the vehicle it's in (+904 object,
-// else its unit when the byte at +825 is set) or, without one, the
-// Movement Properties' Destination Radius; one of those that isn't above
-// 0 gives 0.5 (vehicle at +904) or 0.3. The radius found is at least 0.2
-// (name unconfirmed).
+// Gives how near an actor has to come to a place to have reached it. Vehicles need more room.
+//   In:  r3 actor {+825 whether its own body is a vehicle, +904 vehicle, +1760 its own value, or 0}
+//   Out: f1 = distance, at least 0.2
+// (name unconfirmed)
 H3_REPLACE_FLOAT(820B7EB8, actor_get_destination_radius, {
-    constexpr uint32_t kRealPoint3 = 0x82022518;   // lis -32254 (0x82020000) + 9496
+    constexpr uint32_t kRealPoint3 = 0x82022518;  // 0.3
     constexpr uint32_t kRealHalf = 0x82022DC0;     // kRealPoint3 + 2216
-    constexpr uint32_t kRealPoint2 = 0x8203385C;   // lis -32253 (0x82030000) + 14428
+    constexpr uint32_t kRealPoint2 = 0x8203385C;  // 0.2
     constexpr uint32_t kActorRadius = 1760;        // real
     constexpr uint32_t kActorVehicle = 904;        // object datum
     constexpr uint32_t kActorUseUnitVehicle = 825; // u8
@@ -615,19 +714,23 @@ H3_REPLACE_FLOAT(820B7EB8, actor_get_destination_radius, {
     uint32_t actor = objects::DataArrayElement(ctx, tls::kActors, actorIndex, kActorBytes);
     float radius = objects::LoadFloat(actor + kActorRadius);
     float zero = objects::LoadFloat(kRealZero);
+    // Never less than 0.2, or it would never get there
     auto atLeast = [&](float value) -> float {
         float minimum = objects::LoadFloat(kRealPoint2);
-        return value > minimum ? value : minimum;  // ble: NaN gives the minimum
+        return value > minimum ? value : minimum;  // "Not a number" (NaN) has to go the same way here as on the console
     };
-    if (radius != zero)  // bne (NaN too)
+    // Somebody has set it for this actor
+    if (radius != zero)  // "Not a number" (NaN) has to go the same way here as on the console
         return atLeast(radius);
     uint32_t vehicle = objects::Load32(actor + kActorVehicle);
+    // It drives: by the vehicle, or 0.5
     if (vehicle != kNone)
     {
         uint32_t properties = h3::native::Call(ctx, base, sub_820B6668, actorIndex, objects::ObjectDefinition(ctx, vehicle));
         float value = properties ? objects::LoadFloat(properties + kVehicleDestinationRadius) : radius;
         return value > zero ? atLeast(value) : objects::LoadFloat(kRealHalf);
     }
+    // It is a vehicle itself: by that, or 0.3
     if (objects::Load8(actor + kActorUseUnitVehicle) != 0)
     {
         uint32_t unit = objects::Load32(actor + kActorUnit);
@@ -638,56 +741,60 @@ H3_REPLACE_FLOAT(820B7EB8, actor_get_destination_radius, {
             return value > zero ? atLeast(value) : objects::LoadFloat(kRealPoint3);
         }
     }
+    // On foot: by its character, or 0.3
     uint32_t movement = h3::native::Call(ctx, base, sub_820AE150, objects::Load32(actor + kActorCharacter));
     float value = movement ? objects::LoadFloat(movement + kMovementDestinationRadius) : radius;
     return value > zero ? atLeast(value) : objects::LoadFloat(kRealPoint3);
 })
 
-PPC_EXTERN_FUNC(sub_82518ED8);  // character_get_morph_properties (native)
+PPC_EXTERN_FUNC(sub_82518ED8);  // character_get_morph_properties
 
-// character_get_morph_form(r3 character) -> which of its own Morph
-// Properties' ranged (0), tank (1) or stealth (2) character references
-// names the character itself, or NONE (also without morph properties)
-// (name unconfirmed).
+// Gives which of the three forms of a changing flood creature a character is.
+//   In:  r3 character
+//   Out: r3 = 0 (shoots), 1 (tank), 2 (sneaks), or NONE
+// (name unconfirmed)
 H3_REPLACE_INT(8250B5C8, character_get_morph_form, {
     uint32_t character = ctx.r3.u32;
     uint32_t morph = h3::native::Call(ctx, base, sub_82518ED8, character);
+    // It can't change
     if (morph == 0)
         return kNone;
+    // Its values name the character for each form: which one is itself?
     for (uint32_t form = 0; form < 3; form++)
         if (objects::Load32(morph + form * 16 + 12) == character)  // tag reference datum
             return form;
     return kNone;
 })
 
-PPC_EXTERN_FUNC(sub_820CB800);  // squad_get_task_state_word (native, scenario_queries.cpp)
-PPC_EXTERN_FUNC(sub_820CB8A8);  // actor_get_general_properties_word_6 (native, above)
+PPC_EXTERN_FUNC(sub_820CB800);  // squad_get_task_state_word
+PPC_EXTERN_FUNC(sub_820CB8A8);  // actor_get_general_properties_word_6
 
-// actor_get_squad_leader_relation(r3 actor) -> 0 without a squad or a
-// task leader (squad_get_task_state_word NONE), 3 if the actor is that
-// actor, 2 if both have the same General Properties word 6
-// (actor_get_general_properties_word_6, compared as s16), else 1 (name
-// unconfirmed).
+// Compares an actor with the one who leads its squad.
+//   In:  r3 actor
+//   Out: r3 = 0 (no leader), 1 (another rank), 2 (the same rank), 3 (it is the leader)
+// (name unconfirmed)
 H3_REPLACE_INT(820CB738, actor_get_squad_leader_relation, {
     uint32_t actorIndex = ctx.r3.u32;
     uint32_t actor = objects::DataArrayElement(ctx, tls::kActors, actorIndex, kActorBytes);
     uint32_t squad = objects::Load32(actor + kActorSquad);
     if (squad == kNone)
         return 0u;
+    // Who leads?
     uint32_t leader = h3::native::Call(ctx, base, sub_820CB800, uint32_t(int32_t(int16_t(uint16_t(squad)))));
     if (leader == kNone)
         return 0u;
     if (actorIndex == leader)
         return 3u;
+    // Compare the two ranks
     int16_t theirs = int16_t(uint16_t(h3::native::Call(ctx, base, sub_820CB8A8, leader)));
     int16_t ours = int16_t(uint16_t(h3::native::Call(ctx, base, sub_820CB8A8, actorIndex)));
     return theirs == ours ? 2u : 1u;
 })
 
-// actor_get_squad_role_value(r3 actor) -> 4 when
-// actor_get_squad_leader_relation is 2 or more (as an unsigned s16), else
-// 7 if the actor's byte +1445 is set or its character's Movement
-// Properties have flag bit 12, else 5 (name unconfirmed).
+// Gives how an actor follows its squad's leader.
+//   In:  r3 actor {+1445 whether it can't}
+//   Out: r3 = 4 (leads itself, or has the leader's rank), 5 (follows) or 7 (doesn't follow)
+// (name unconfirmed; the meanings are guesses)
 H3_REPLACE_INT(820CB690, actor_get_squad_role_value, {
     uint32_t actorIndex = ctx.r3.u32;
     uint32_t actor = objects::DataArrayElement(ctx, tls::kActors, actorIndex, kActorBytes);
@@ -696,6 +803,7 @@ H3_REPLACE_INT(820CB690, actor_get_squad_role_value, {
         return 4u;
     if (objects::Load8(actor + 1445) != 0)
         return 7u;
+    // Flag 0x1000: its character never does
     uint32_t movement = h3::native::Call(ctx, base, sub_820AE150, objects::Load32(actor + kActorCharacter));
     if (movement != 0 && (objects::Load32(movement) & 0x1000) != 0)
         return 7u;
@@ -704,16 +812,18 @@ H3_REPLACE_INT(820CB690, actor_get_squad_role_value, {
 
 namespace
 {
-    // Actor types (s16 at +4) 20-22 (slw mask 0x00700000): the morphing
-    // ones (flood).
+    // Actor types (s16 at +4) 20-22 (slw mask 0x00700000): the morphing ones (flood).
     bool ActorCanMorph(uint32_t actor)
     {
+        // 0x00700000 is the bits 20, 21 and 22
         return (objects::ShiftBit(uint32_t(int32_t(objects::LoadS16(actor + 4)))) & 0x00700000) != 0;
     }
 }
 
-// actor_get_morph_form(r3 actor) -> character_get_morph_form of the
-// actor's character for actor types 20-22, else NONE (name unconfirmed).
+// Gives which form a changing flood creature has now.
+//   In:  r3 actor
+//   Out: r3 = 0 (shoots), 1 (tank), 2 (sneaks), or NONE for all others
+// (name unconfirmed)
 H3_REPLACE_INT(820C8898, actor_get_morph_form, {
     uint32_t actor = objects::DataArrayElement(ctx, tls::kActors, ctx.r3.u32, kActorBytes);
     if (!ActorCanMorph(actor))
@@ -721,27 +831,29 @@ H3_REPLACE_INT(820C8898, actor_get_morph_form, {
     return h3::native::Call(ctx, base, sub_8250B5C8, objects::Load32(actor + kActorCharacter));
 })
 
-// actor_get_target_morph_form(r3 actor) -> for actor types 20-22: the s16
-// form at +1168 if it isn't NONE (NONE unless the byte at +1165 is set),
-// else the current form (actor_get_morph_form) if the byte at +1164 is
-// set, else NONE; NONE for other types (name unconfirmed).
+// Gives into which form a flood creature is changing.
+//   In:  r3 actor {+1164, +1165 whether it changes, +1168 into what, or -1}
+//   Out: r3 = 0 to 2, or NONE
+// (name unconfirmed)
 H3_REPLACE_INT(820CB910, actor_get_target_morph_form, {
     uint32_t actorIndex = ctx.r3.u32;
     uint32_t actor = objects::DataArrayElement(ctx, tls::kActors, actorIndex, kActorBytes);
     if (!ActorCanMorph(actor))
         return kNone;
     int32_t form = objects::LoadS16(actor + 1168);
+    // It is known, but counts only while the flag is set
     if (form != -1)
         return objects::Load8(actor + 1165) != 0 ? uint32_t(form) : kNone;
+    // Otherwise the form it has, while the other flag is set
     if (objects::Load8(actor + 1164) == 0)
         return kNone;
     return h3::native::Call(ctx, base, sub_820C8898, actorIndex);
 })
 
-// actor_get_stealth_morph_state(r3 actor) -> -2 for a morphing actor
-// (types 20-22) whose character is its stealth form
-// (character_get_morph_form 2) and that has a target form (+1168 not
-// NONE), else NONE (name unconfirmed).
+// Whether a flood creature that sneaks has decided to become something else.
+//   In:  r3 actor {+1168 into what, or -1}
+//   Out: r3 = -2 (yes) or NONE
+// (name unconfirmed)
 H3_REPLACE_INT(82571C08, actor_get_stealth_morph_state, {
     uint32_t actor = objects::DataArrayElement(ctx, tls::kActors, ctx.r3.u32, kActorBytes);
     if (!ActorCanMorph(actor))
@@ -751,49 +863,54 @@ H3_REPLACE_INT(82571C08, actor_get_stealth_morph_state, {
     return objects::Load16(actor + 1168) == 0xFFFF ? kNone : 0xFFFFFFFEu;
 })
 
-// actor_swarm_threshold_reached(r3 actor) -> 3 when the actor has Swarm
-// Properties (actor_get_swarm_properties) and either the s16 at +28 of
-// its +24 entry in the TLS 292 data array (52 bytes) is above their
-// first s16, or the actor's +816 bit 20 is set; else 0 (name
-// unconfirmed).
+// Whether a swarm is large enough to attack together.
+//   In:  r3 actor {+24 its swarm}
+//   Out: r3 = 3 (yes) or 0
+// (name unconfirmed)
 H3_REPLACE_INT(82570680, actor_swarm_threshold_reached, {
     constexpr uint32_t kTlsSwarms = 292;
     uint32_t actorIndex = ctx.r3.u32;
     uint32_t swarm = h3::native::Call(ctx, base, sub_82518F20, actorIndex);
     if (swarm == 0)
         return 0u;
+    // Its character says how many it needs
     int32_t threshold = objects::LoadS16(swarm);
     uint32_t actor = objects::DataArrayElement(ctx, tls::kActors, actorIndex, kActorBytes);
     uint32_t entry = objects::DataArrayElement(ctx, kTlsSwarms, objects::Load32(actor + 24), 52);
+    // How many are there?
     if (objects::LoadS16(entry + 28) > threshold)
         return 3u;
+    // Or it has been told to anyway (bit 20)
     return ((objects::Load32(actor + 816) >> 20) & 1) ? 3u : 0u;
 })
 
-PPC_EXTERN_FUNC(sub_823463C0);  // biped_get_gravity_scale (native, unit_queries.cpp)
+PPC_EXTERN_FUNC(sub_823463C0);  // biped_get_gravity_scale
 
-// actor_get_gravity_scale(r3 actor) -> real: biped_get_gravity_scale of
-// the actor's unit when it's a biped (header byte 3 type 0), else 1
-// (lis -32254 + 8700 = 0x820221FC) (name unconfirmed).
+// Gives how strongly gravity pulls an actor's body.
+//   In:  r3 actor
+//   Out: f1 = 1 for normal
+// (name unconfirmed)
 H3_REPLACE_FLOAT(825016D0, actor_get_gravity_scale, {
-    constexpr uint32_t kRealOne = 0x820221FC;
+    constexpr uint32_t kRealOne = 0x820221FC;  // 1.0
     uint32_t actor = objects::DataArrayElement(ctx, tls::kActors, ctx.r3.u32, kActorBytes);
     uint32_t unit = objects::Load32(actor + kActorUnit);
     if (unit == kNone)
         return objects::LoadFloat(kRealOne);
+    // Only bipeds (type 0) can differ
     if ((objects::ShiftBit(objects::Load8(objects::ObjectHeader(ctx, unit) + 3)) & 1) == 0)
         return objects::LoadFloat(kRealOne);
     h3::native::Call(ctx, base, sub_823463C0, unit);
+    // The other function leaves its answer in f1
     return float(ctx.f1.f64);
 })
 
-PPC_EXTERN_FUNC(sub_820E8BF0);  // object_animation_graph_has_mode (native, animation_graph_definitions.cpp)
-PPC_EXTERN_FUNC(sub_820B36B8);  // pathfinding_sector_reference_valid (native, structure_bsp_queries.cpp)
+PPC_EXTERN_FUNC(sub_820E8BF0);  // object_animation_graph_has_mode
+PPC_EXTERN_FUNC(sub_820B36B8);  // pathfinding_sector_reference_valid
 
-// object_get_animation_mode_139_or_138(r3 object) -> 139 when the
-// object's animation graph has mode 139 (string id) and its real at +252
-// is above 0 (lis -32254 + 9500 = 0x8202251C), else 138 (name
-// unconfirmed).
+// Gives which set of animations an object uses: 139 while a certain value is above 0 and it has that set, else 138.
+//   In:  r3 object {+252 the value; perhaps its shield}
+//   Out: r3 = the set's name, a string id
+// (name unconfirmed)
 H3_REPLACE_INT(82356178, object_get_animation_mode_139_or_138, {
     uint32_t object = ctx.r3.u32;
     if ((h3::native::Call(ctx, base, sub_820E8BF0, object, 139u) & 0xFF) == 0)
@@ -801,9 +918,10 @@ H3_REPLACE_INT(82356178, object_get_animation_mode_139_or_138, {
     return objects::LoadFloat(objects::ObjectData(ctx, object) + 252) > objects::LoadFloat(kRealZero) ? 139u : 138u;
 })
 
-// actor_get_sector_state(r3 actor) -> 3 when the actor's byte +1140 is set
-// and its pathfinding sector reference at +1120 is valid
-// (pathfinding_sector_reference_valid), else 0 (name unconfirmed).
+// Whether an actor has a place to go to that can be reached on foot.
+//   In:  r3 actor {+1120 which sector of the walkable ground, +1140 whether it has one}
+//   Out: r3 = 3 (yes) or 0
+// (name unconfirmed)
 H3_REPLACE_INT(825740A8, actor_get_sector_state, {
     uint32_t actor = objects::DataArrayElement(ctx, tls::kActors, ctx.r3.u32, kActorBytes);
     if (objects::Load8(actor + 1140) == 0)
@@ -811,36 +929,35 @@ H3_REPLACE_INT(825740A8, actor_get_sector_state, {
     return (h3::native::Call(ctx, base, sub_820B36B8, actor + 1120) & 0xFF) != 0 ? 3u : 0u;
 })
 
+PPC_EXTERN_FUNC(sub_820AE5E0);  // actor_find_behavior_depth: actor_find_?(r3 actor, r4 s16 value) -> s16 slot or NONE; reads only
+PPC_EXTERN_FUNC(sub_820EBA28);  // object_get_timer_fraction_remaining
 
-PPC_EXTERN_FUNC(sub_820AE5E0);  // actor_find_?(r3 actor, r4 s16 value) -> s16 slot or NONE; reads only
-PPC_EXTERN_FUNC(sub_820EBA28);  // object_get_timer_fraction_remaining (native, object_queries.cpp)
-
-// object_get_scariness(r3 object) -> real: 0 for NONE, a flagged object
-// (+276 bit 2) or one that isn't a biped, vehicle or giant; else the
-// actor's character scariness (General Properties +20) or, without an
-// actor, the AI Globals' player scariness (+376, for a player object:
-// +380 not NONE), plus the parent vehicle seat's (+676 block of 228-byte
-// entries, +60) and both weapons' (+900 of their definitions) scariness
-// and, from the AI Globals, the berserking (+380, actor +834) and actor
-// state 18 (+384) bonuses and, when the player's +640 object is past the
-// definition's thresholds (+428, +448, +536), +388 (name unconfirmed;
-// object definitions are read from guest memory).
+// Works out how scary somebody is: by who they are, in what they sit, what they carry, and what they do. An actor
+// flees when an enemy is much scarier than itself.
+//   In:  r3 object
+//   Out: f1 = how scary, 0 for things and the dead
+// (name unconfirmed)
 H3_REPLACE_FLOAT(820AE250, object_get_scariness, {
-    constexpr uint32_t kRealOne = 0x820221FC;   // lis -32254, +8700
-    constexpr uint32_t kRealZero2 = 0x8202251C; // +8700 +800
+    constexpr uint32_t kRealOne = 0x820221FC;  // 1.0
+    constexpr uint32_t kRealZero2 = 0x8202251C;  // 0.0
     uint32_t objectIndex = ctx.r3.u32;
+    // Adds as the Xbox does: with the exactness of a float
     auto sum = [](double a, double b) { return double(float(a + b)); };
     double zero = objects::LoadFloat(kRealZero2);
     double scariness = zero;
+    // Nothing there: nothing to be afraid of
     if (objectIndex == kNone)
         return float(scariness);
     std::optional<uint32_t> aiAddress = AiGlobalsAddress();
     if (!aiAddress)
         return std::nullopt;
     uint32_t ai = *aiAddress;
+    // The object's data, and what the AI's settings say
     uint32_t object = objects::ObjectData(ctx, objectIndex);
+    // Dead
     if ((objects::Load32(object + 276) >> 2) & 1)
         return float(zero);
+    // 4099 is the bits of all unit types
     if ((objects::ShiftBit(uint32_t(int32_t(objects::LoadS8(object + 154)))) & 4099) == 0)
         return float(zero);
     uint32_t actorIndex = objects::Load32(object + 364);
@@ -848,6 +965,7 @@ H3_REPLACE_FLOAT(820AE250, object_get_scariness, {
     if (actorIndex != kNone)
         actor = objects::DataArrayElement(ctx, tls::kActors, actorIndex, kActorBytes);
     uint32_t weapon;
+    // An actor: its character says it
     if (actor != 0)
     {
         uint32_t properties = h3::native::Call(ctx, base, sub_820ADCF0, objects::Load32(actor + kActorCharacter));
@@ -858,14 +976,18 @@ H3_REPLACE_FLOAT(820AE250, object_get_scariness, {
     }
     else
     {
+        // A player: which weapon is in the hand? (+608 is where the four weapons are, that is 152 words)
         int32_t slot = objects::LoadS8(object + 602);
         weapon = slot == -1 ? kNone : objects::Load32(object + uint32_t(slot + 152) * 4);
+        // All players are equally scary
         if (objects::Load32(object + 380) != kNone && ai != 0)
             scariness = objects::LoadFloat(ai + 376);
     }
+    // The weapon in the left hand
     int32_t slot2 = objects::LoadS8(object + 603);
     uint32_t weapon2 = slot2 == -1 ? kNone : objects::Load32(object + uint32_t(slot2 + 152) * 4);
     uint32_t parent = objects::Load32(object + 16);
+    // In a vehicle (type 1): the seat adds something, since some have a gun
     if (parent != kNone)
     {
         uint32_t vehicle = objects::ObjectData(ctx, parent);
@@ -877,6 +999,7 @@ H3_REPLACE_FLOAT(820AE250, object_get_scariness, {
             scariness = sum(objects::LoadFloat(entry + 60), scariness);
         }
     }
+    // Each weapon adds something
     if (weapon != kNone)
         scariness = sum(objects::LoadFloat(objects::RawTagAddress(objects::ObjectDefinition(ctx, weapon)) + 900), scariness);
     if (weapon2 != kNone)
@@ -885,50 +1008,52 @@ H3_REPLACE_FLOAT(820AE250, object_get_scariness, {
     {
         if (ai == 0)
             return float(scariness);
+        // It is raging
         if (objects::Load8(actor + 834) != 0)
             scariness = sum(objects::LoadFloat(ai + 380), scariness);
+        // Or it is doing behavior 18
         if (int16_t(uint16_t(h3::native::Call(ctx, base, sub_820AE5E0, actorIndex, 18u))) != -1)
             scariness = sum(objects::LoadFloat(ai + 384), scariness);
     }
     if (ai == 0 || objects::Load32(object + 380) == kNone)
         return float(scariness);
+    // A player with a piece of equipment at work, perhaps
     uint32_t target = objects::Load32(object + 640);
     if (target == kNone)
         return float(scariness);
     h3::native::Call(ctx, base, sub_820EBA28, target);
     double value = ctx.f1.f64;
     uint32_t definition = objects::RawTagAddress(objects::ObjectDefinition(ctx, target));
-    if (!(value > zero))  // ble: NaN returns here
+    // Its time is over
+    if (!(value > zero))  // "Not a number" (NaN) has to go the same way here as on the console
         return float(scariness);
+    // How long has it been at work, in seconds? Long enough?
     double scaled = double(float(double(objects::LoadFloat(kRealOne)) - value));
     scaled = double(float(scaled * double(objects::LoadFloat(definition + 428))));
-    if (!(scaled > double(objects::LoadFloat(definition + 448))))  // ble: NaN returns here
+    if (!(scaled > double(objects::LoadFloat(definition + 448))))  // "Not a number" (NaN) has to go the same way here as on the console
         return float(scariness);
     if (objects::Load32(definition + 536) == 0)
         return float(scariness);
     return float(sum(objects::LoadFloat(ai + 388), scariness));
 })
 
-// actor_morph_trigger_state(r3 actor) -> 3 when the actor's s16 +1172
-// isn't above 0 and either its +816 bit 19 is set or its real +1012 is
-// above the morph threshold (Morph Properties +204 when above 0, else 0.2
-// at 0x8203385C), unless its cover prop reference (+1196, TLS 104) has a
-// real +52 below the other threshold (+220 when above 0, else 1 at
-// 0x820221FC) plus 0.5 (0x82022DC0); else 0. Comparisons as the
-// original's branches: a NaN value is not "above" (keeps the default
-// threshold, no state 3) and not "below" the cover threshold (keeps the
-// state) (name unconfirmed).
+// Whether a flood creature should change into another form now.
+//   In:  r3 actor {+816 bit 19 it has to, +1012 how much it is under fire, +1172 ticks to wait, +1196 its target}
+//   Out: r3 = 3 (yes) or 0
+// (name unconfirmed)
 H3_REPLACE_INT(825733E0, actor_morph_trigger_state, {
-    constexpr uint32_t kRealPoint2 = 0x8203385C;  // lis -32253 (0x82030000) + 14428
-    constexpr uint32_t kRealHalf = 0x82022DC0;    // lis -32254 (0x82020000) + 11712
+    constexpr uint32_t kRealPoint2 = 0x8203385C;  // 0.2
+    constexpr uint32_t kRealHalf = 0x82022DC0;  // 0.5
     constexpr uint32_t kRealOne = 0x820221FC;     // kRealHalf - 3012
     uint32_t actor = objects::DataArrayElement(ctx, tls::kActors, ctx.r3.u32, kActorBytes);
     uint32_t morph = h3::native::Call(ctx, base, sub_82518ED8, objects::Load32(actor + kActorCharacter));
+    // From how much fire on, and how far away the enemy has to be; the character can say something else
     float threshold = objects::LoadFloat(kRealPoint2);
     float coverThreshold = objects::LoadFloat(kRealOne);
     float zero = objects::LoadFloat(kRealZero);
     if (morph != 0)
     {
+        // Only numbers above 0 count: 0 means "not said"
         float value = objects::LoadFloat(morph + 204);
         if (value > zero)
             threshold = value;
@@ -937,6 +1062,7 @@ H3_REPLACE_INT(825733E0, actor_morph_trigger_state, {
             coverThreshold = value;
     }
     uint32_t state = 0;
+    // Not so soon after the last time
     if (objects::LoadS16(actor + 1172) <= 0)
     {
         if (((objects::Load32(actor + 816) >> 19) & 1) != 0 || objects::LoadFloat(actor + 1012) > threshold)
@@ -944,6 +1070,7 @@ H3_REPLACE_INT(825733E0, actor_morph_trigger_state, {
     }
     if (state == 0)
         return 0u;
+    // The enemy is too near: it couldn't defend itself while it changes
     uint32_t cover = objects::Load32(actor + kActorCover);
     if (cover == kNone)
         return state;
@@ -952,23 +1079,21 @@ H3_REPLACE_INT(825733E0, actor_morph_trigger_state, {
     return objects::LoadFloat(reference + 52) < limit ? 0u : state;
 })
 
-PPC_EXTERN_FUNC(sub_820C82C0);  // actor's tracked-prop iterator: next (writes its iterator only); entry or 0
+PPC_EXTERN_FUNC(sub_820C82C0);  // actor_slot_iterator_next: actor's tracked-prop iterator: next (writes its iterator only); entry or 0
 
-// actor_cover_prop_search_state(r3 actor) -> 3 when the actor (bytes +834
-// and +832 clear) has a cover prop reference (+1196, TLS 104) whose +20
-// names an entry of the TLS 360 array (256 bytes) whose +116 u16 lacks
-// bit 3, the actor has Pre-search Properties, and either that entry's u16
-// +118 is 6 or one of the actor's props (iterator sub_820C82C0 from
-// {actor, -1, 46, 0}; each entry's +8 into the TLS 180 array (204 bytes),
-// +152 a prop reference) has the cover reference's +16; else 0 (name
-// unconfirmed).
+// Whether an actor that has lost sight of its enemy should wait and shoot at the place, before it searches there.
+//   In:  r3 actor {+832, +834 it does something else, +1196 its target}
+//   Out: r3 = 3 (yes) or 0
+// (name unconfirmed)
 H3_REPLACE_INT(820CB250, actor_cover_prop_search_state, {
     constexpr uint32_t kTls360 = 360;
     constexpr uint32_t kTls180 = 180;
     uint32_t actorIndex = ctx.r3.u32;
     uint32_t actor = objects::DataArrayElement(ctx, tls::kActors, actorIndex, kActorBytes);
+    // Two reasons why there is nothing to look for
     if (objects::Load8(actor + 834) != 0 || objects::Load8(actor + 832) != 0)
         return 0u;
+    // Whom does it fight? Without a target there is nobody to wait for
     uint32_t cover = objects::Load32(actor + kActorCover);
     if (cover == kNone)
         return 0u;
@@ -976,16 +1101,20 @@ H3_REPLACE_INT(820CB250, actor_cover_prop_search_state, {
     uint32_t index = objects::Load32(reference + 20);
     if (index == kNone)
         return 0u;
+    // What is known about where the enemy went (TLS 360). << 8 multiplies by 256, the size of an entry
     uint32_t entry = objects::Load32(objects::TlsSlot(ctx, kTls360) + 68) + ((index & 0xFFFF) << 8);
     if (entry == 0 || entry + 116 == 0)
         return 0u;
     uint32_t state = entry + 116;
     if (objects::Load16(state) & 8)
         return 0u;
+    // Its character has to know how
     if (h3::native::Call(ctx, base, sub_820CB3C0, actorIndex) == 0)
         return 0u;
     if (objects::Load16(state + 2) == 6)
         return 3u;
+    // Or does another actor nearby already do that, for the same enemy? Set up a cursor over its behaviors number
+    // 46, on the stack
     uint32_t target = objects::Load32(reference + 16);
     h3::native::GuestFrame frame(ctx, base, 16);
     uint32_t iterator = frame.Address(0);
@@ -993,6 +1122,7 @@ H3_REPLACE_INT(820CB250, actor_cover_prop_search_state, {
     h3::GuestRef<uint16_t>(iterator + 4) = uint16_t(0xFFFF);
     h3::GuestRef<uint16_t>(iterator + 6) = uint16_t(46);
     h3::GuestRef<uint8_t>(iterator + 8) = uint8_t(0);
+    // Go from one to the next, until one is about the same target
     for (int step = 0; step < 65536; step++)
     {
         uint32_t found = h3::native::Call(ctx, base, sub_820C82C0, iterator);
@@ -1002,37 +1132,36 @@ H3_REPLACE_INT(820CB250, actor_cover_prop_search_state, {
         uint32_t prop = objects::Load32(element + 152);
         if (prop == kNone)
             continue;
+        // The same enemy
         if (objects::Load32(objects::DataArrayElement(ctx, kTlsPropReferences, prop, kPropReferenceBytes) + 16) == target)
             return 3u;
     }
     return std::nullopt;
 })
 
-PPC_EXTERN_FUNC(sub_820A1AD0);  // object_is_upended (native, game/game_globals_queries.cpp)
-PPC_EXTERN_FUNC(sub_8209A080);  // object_get_origin (r3 object, r4 point out) (recompiled; writes the point only)
+PPC_EXTERN_FUNC(sub_820A1AD0);  // object_is_upended
+PPC_EXTERN_FUNC(sub_8209A080);  // object_get_origin (r3 object, r4 point out)
 
-// actor_object_reachable(r3 actor, r4 object, f1 radius, r6 check) ->
-// bool: false when the object is upended (object_is_upended); true when
-// r6's low byte is clear; else whether the object's origin
-// (sub_8209A080, into a stack buffer) is within f1 of the actor's
-// position (+856) and its velocity (object data +120) squared is at most
-// the constant at 0x82033BC0 (lis -32253 = 0x82030000, + 15296). Float
-// ops as the recompiled code's; NaN passes the distance test (name
-// unconfirmed).
+// Whether an actor can use an object, a vehicle say: it doesn't lie upside down, is near, and almost stands still.
+//   In:  r3 actor; r4 object; r6 0 to leave out the last two; f1 how near
+//   Out: r3 = 1 or 0
+// (name unconfirmed)
 H3_REPLACE_INT(820B5870, actor_object_reachable, {
-    constexpr uint32_t kRealMaximumSpeedSquared = 0x82033BC0;
+    constexpr uint32_t kRealMaximumSpeedSquared = 0x82033BC0;  // 0.25
     uint32_t actor = objects::DataArrayElement(ctx, tls::kActors, ctx.r3.u32, kActorBytes);
     uint32_t object = ctx.r4.u32;
     double radius = ctx.f1.f64;
     uint32_t check = ctx.r6.u32;
     if ((h3::native::Call(ctx, base, sub_820A1AD0, object) & 0xFF) != 0)
         return 0u;
+    // That was all that is wanted
     if ((check & 0xFF) == 0)
         return 1u;
     h3::native::GuestFrame frame(ctx, base, 16);
     uint32_t point = frame.Address(0);
     h3::native::Call(ctx, base, sub_8209A080, object, point);
     auto real = [](uint32_t address) { return double(objects::LoadFloat(address)); };
+    // By Pythagoras. Compare the squares: that saves a square root
     double dx = double(float(real(point) - real(actor + 856)));
     double dz = double(float(real(point + 8) - real(actor + 864)));
     double dy = double(float(real(point + 4) - real(actor + 860)));
@@ -1042,44 +1171,35 @@ H3_REPLACE_INT(820B5870, actor_object_reachable, {
     d = double(float(dy * dy + d));
     if (d > limit)
         return 0u;
+    // It is near enough. Now look at the object itself
     uint32_t data = objects::ObjectData(ctx, object);
+    // The same for its speed
     double v = double(float(real(data + 124) * real(data + 124)));
     v = double(float(real(data + 120) * real(data + 120) + v));
     v = double(float(real(data + 128) * real(data + 128) + v));
     return v > real(kRealMaximumSpeedSquared) ? 0u : 1u;
 })
 
-PPC_EXTERN_FUNC(sub_820FBA48);  // cluster reference flag test (pure leaf)
-PPC_EXTERN_FUNC(sub_820FB3F8);  // sound propagation lookup: fills r3 (132 bytes), stores r4 in its parameter area
-PPC_EXTERN_FUNC(sub_820FB4D0);  // (lookup, cluster ref, cluster ref) -> bool; pure but for its parameter area
-PPC_EXTERN_FUNC(sub_820FB5B0);  // (lookup, cluster ref, cluster ref) -> real distance; the same
+PPC_EXTERN_FUNC(sub_820FBA48);  // cluster_has_weather: cluster reference flag test
+PPC_EXTERN_FUNC(sub_820FB3F8);  // game_audibility_lookup_new: sound propagation lookup: fills r3 (132 bytes), stores r4 in its parameter area
+PPC_EXTERN_FUNC(sub_820FB4D0);  // game_audibility_rooms_door_bit: (lookup, cluster ref, cluster ref) -> bool; pure but for its parameter area
+PPC_EXTERN_FUNC(sub_820FB5B0);  // game_audibility_get_room_distance: (lookup, cluster ref, cluster ref) -> real distance; the same
 
-// actor_can_hear_sound(r3 actor, r4 listener {+0 position, +24 facing,
-// +36 u16 cluster reference}, r5 sound position, r6 sound cluster
-// reference (u16), r7 s16 volume, r9 s16) -> 0, or 2 / 3 (volume below /
-// at least 3): the sound is heard when its squared distance is below the
-// square of the perception properties' hearing distance (+24) scaled
-// down (behind the listener 0.8; actor +768 s16 3: 0.7, 1: 0.4; volume 4:
-// 0.2, 1: 0.45, 3: 0.7; either cluster flagged by sub_820FBA48 0.25; r9
-// other than 0 and 1: 0.7), the clusters are connected (sub_820FB4D0
-// false) and the propagation distance (sub_820FB5B0 times 4/3, or the
-// straight distance when not greater) is below it (name unconfirmed).
-// Constants: lis -32254 = 0x82020000 + 29112 = 0x820271B8 (0.45); - 19612
-// = 0x8202251C (0), - 19624 = 0x82022510 (0.8), - 19180 = 0x820226CC
-// (0.7), - 17408 = 0x82022DB8 (0.4); lis -32253 = 0x82030000 + 15296 =
-// 0x82033BC0 (0.25), - 868 = 0x8203385C (0.2); 0x82020000 + 22664 =
-// 0x82025888 (4/3); lis -32139 = 0x82750000 - 18540 = 0x8274B794, - 18532
-// = 0x8274B79C (the lookup's arguments).
+// Whether an actor hears a sound: by how loud it is, how far away, and whether there are walls between.
+//   In:  r3 actor; r4 the actor's ears {+0 where, +24 where it looks, +36 in which area}; r5 where the sound is; r6
+//        in which area; r7 how loud, 0 to 4; r9 kind of sound
+//   Out: r3 = 0 (no), 2 (yes) or 3 (yes, and it is loud)
+// (name unconfirmed)
 H3_REPLACE_INT(820B17B8, actor_can_hear_sound, {
-    constexpr uint32_t kRealBehind = 0x82022510;
-    constexpr uint32_t kRealSeventy = 0x820226CC;
-    constexpr uint32_t kRealForty = 0x82022DB8;
-    constexpr uint32_t kRealFortyFive = 0x820271B8;
-    constexpr uint32_t kRealTwenty = 0x8203385C;
-    constexpr uint32_t kRealQuarter = 0x82033BC0;
-    constexpr uint32_t kRealFourThirds = 0x82025888;
-    constexpr uint32_t kPropagationTag = 0x8274B794;
-    constexpr uint32_t kPropagationIndex = 0x8274B79C;
+    constexpr uint32_t kRealBehind = 0x82022510;  // 0.8
+    constexpr uint32_t kRealSeventy = 0x820226CC;  // 0.7
+    constexpr uint32_t kRealForty = 0x82022DB8;  // 0.4
+    constexpr uint32_t kRealFortyFive = 0x820271B8;  // 0.45
+    constexpr uint32_t kRealTwenty = 0x8203385C;  // 0.2
+    constexpr uint32_t kRealQuarter = 0x82033BC0;  // 0.25
+    constexpr uint32_t kRealFourThirds = 0x82025888;  // 1.333333
+    constexpr uint32_t kPropagationTag = 0x8274B794;  // number of the level's file in the tag table
+    constexpr uint32_t kPropagationIndex = 0x8274B79C;  // which set of the level's parts is loaded
     constexpr uint32_t kActorMode768 = 768;  // s16 (meaning unknown)
     auto f = [](uint32_t address) { return double(objects::LoadFloat(address)); };
     auto mul = [](double a, double b) { return double(float(a * b)); };
@@ -1088,53 +1208,67 @@ H3_REPLACE_INT(820B17B8, actor_can_hear_sound, {
     int32_t volume = int16_t(uint16_t(ctx.r7.u32));
     int32_t r9 = int16_t(uint16_t(ctx.r9.u32));
     uint32_t actor = objects::DataArrayElement(ctx, tls::kActors, actorIndex, kActorBytes);
+    // How well does this character hear? One that can't, or a sound without volume: no
     uint32_t properties = h3::native::Call(ctx, base, sub_820AFE20, actorIndex);
     if (properties == 0 || volume == 0)
         return 0u;
     uint32_t listenerCluster = listener + 36;
+    // One of them is outside of the level
     if (objects::Load8(listenerCluster) == 255 || objects::Load8(soundCluster) == 255)
         return 0u;
+    // From the ears to the sound
     double dy = double(float(f(sound + 4) - f(listener + 4)));
     double dz = double(float(f(sound + 8) - f(listener + 8)));
     double dx = double(float(f(sound + 0) - f(listener + 0)));
+    // How much do the two directions agree? Below 0 it is behind
     double t = mul(f(listener + 28), dy);
     double zz = mul(dz, dz);
     double dot = double(float(f(listener + 32) * dz + t));
     double xx = double(float(dx * dx + zz));
     dot = double(float(f(listener + 24) * dx + dot));
+    // By Pythagoras, without the root
     double distanceSquared = double(float(dy * dy + xx));
+    // Begin with the distance its character says, and make it smaller for each reason
     double range = f(properties + 24);
+    // Behind: 0.8
     if (dot < f(kRealZero))
         range = mul(range, f(kRealBehind));
     int32_t mode = objects::LoadS16(actor + kActorMode768);
+    // It isn't paying attention
     if (mode == 3)
         range = mul(range, f(kRealSeventy));
     else if (mode == 1)
         range = mul(range, f(kRealForty));
+    // By how loud it is
     if (volume == 4)
         range = mul(range, f(kRealTwenty));
     else if (volume == 1)
         range = mul(range, f(kRealFortyFive));
     else if (volume == 3)
         range = mul(range, f(kRealSeventy));
+    // In a storm one hears only a quarter as far
     if (h3::native::Call(ctx, base, sub_820FBA48, listenerCluster) & 0xFF ||
         h3::native::Call(ctx, base, sub_820FBA48, soundCluster) & 0xFF)
         range = mul(range, f(kRealQuarter));
     if (r9 != 0 && r9 != 1)
         range = mul(range, f(kRealSeventy));
+    // Compare the squares: too far even without walls
     if (!(distanceSquared < mul(range, range)))
         return 0u;
     uint32_t a = objects::Load16(listenerCluster), b = objects::Load16(soundCluster);
     double propagation;
     {
         h3::native::GuestFrame frame(ctx, base, 144);
+        // How far is it along the rooms and corridors? A table that was made with the level knows
         uint32_t lookup = frame.Address(0);
         h3::native::Call(ctx, base, sub_820FB3F8, lookup, objects::Load32(kPropagationTag), objects::Load32(kPropagationIndex));
+        // A closed door is between
         if (h3::native::Call(ctx, base, sub_820FB4D0, lookup, a, b) & 0xFF)
             return 0u;
         h3::native::Call(ctx, base, sub_820FB5B0, lookup, a, b);
         propagation = ctx.f1.f64;
     }
+    // Sound that goes around corners counts 4/3 of that way
     double distance = double(float(std::sqrt(distanceSquared)));
     double heard = mul(propagation, f(kRealFourThirds));
     if (!(heard > distance))
@@ -1144,23 +1278,21 @@ H3_REPLACE_INT(820B17B8, actor_can_hear_sound, {
     return volume >= 3 ? 3u : 2u;
 })
 
-// actor_get_pathfinding_settings(r3 actor, r4 out 28 bytes) -> 1: out +0
-// = a mask (the character's +64 tag's first +68/+72 element << 1, 2047
-// without that tag, 0 with an empty block; anded with a command script's
-// style the same way) | 0x301; +4..+20 from the character's movement
-// properties (sub_820AE150: +28 word, u16 +20, +22, +16, +18; +8 = (1 <<
-// min(s16 +26, 6)) - 1, +12 set with flags bit 5 or s16 +26 >= 7), or,
-// while the actor's +899 is set and its +904 object isn't its unit, +8 =
-// 1 and +14 the vehicle properties' (sub_820B6668) u16 +200; +24 = actor
-// + 1028 (name unconfirmed).
+// Says how an actor may walk: which ground it can use, how high it can jump and climb. Finding a way starts with
+// this.
+//   In:  r3 actor; r4 where to put it (28 bytes)
+//   Out: r3 = 1
+// (name unconfirmed)
 H3_REPLACE_STORES(820C7AA0, actor_get_pathfinding_settings, {
     uint32_t actorIndex = ctx.r3.u32, out = ctx.r4.u32;
     uint32_t actor = objects::Load32(objects::TlsSlot(ctx, tls::kActors) + objects::kDataArrayElements) +
         (actorIndex & 0xFFFF) * kActorBytes;
+    // The first word of a list in a definition, moved up by one bit
     auto firstWordTimesTwo = [](uint32_t tag) { return objects::Load32(objects::Load32(tag + 72)) << 1; };
     if (run == h3::native::Run::Check && out >= 0x10000)
         stores.Watch(out, 28);
     uint32_t mask;
+    // Its character's style says what it may do; without one, everything (2047 is 11 bits, all set)
     uint32_t movementDatum = objects::Load32(objects::RawTagAddress(objects::Load32(actor + kActorCharacter)) + 64);
     uint32_t movementTag = movementDatum == kNone ? 0 : objects::RawTagAddress(movementDatum);
     if (movementTag == 0)
@@ -1170,6 +1302,7 @@ H3_REPLACE_STORES(820C7AA0, actor_get_pathfinding_settings, {
     else
         mask = firstWordTimesTwo(movementTag);
     stores.Store32(out, mask);
+    // A script that commands it can forbid more
     uint32_t script = objects::Load32(actor + kActorCommandScript);
     if (script != kNone)
     {
@@ -1185,14 +1318,17 @@ H3_REPLACE_STORES(820C7AA0, actor_get_pathfinding_settings, {
             }
         }
     }
+    // These three are always allowed (bits 0, 8 and 9)
     stores.Store32(out, mask | 769);
     uint32_t movement = h3::native::Call(ctx, base, sub_820AE150, objects::Load32(actor + kActorCharacter));
+    // Begin with nothing
     stores.Store8(out + 12, 0);
     stores.Store32(out + 8, 0);
     stores.Store32(out + 4, 0);
     for (uint32_t offset : { 14u, 16u, 18u, 20u })
         stores.Store16(out + offset, 0);
     uint32_t vehicle = objects::Load32(actor + 904);
+    // It drives a vehicle: that can't climb, and needs its own width
     if (objects::Load8(actor + 899) != 0 && objects::Load32(actor + kActorUnit) != vehicle)
     {
         uint32_t properties = h3::native::Call(ctx, base, sub_820B6668, actorIndex, objects::ObjectDefinition(ctx, vehicle));
@@ -1200,12 +1336,14 @@ H3_REPLACE_STORES(820C7AA0, actor_get_pathfinding_settings, {
             stores.Store16(out + 14, objects::Load16(properties + 200));
         stores.Store32(out + 8, 1);
     }
+    // On foot: by its character
     else if (movement != 0)
     {
         if (objects::Load32(movement) & 0x20)
             stores.Store8(out + 12, 1);
         else
         {
+            // It can do all up to this height. (1 << count) - 1 sets so many bits. 7 is "any height"
             int32_t count = objects::LoadS16(movement + 26);
             if (count > 0)
             {
@@ -1214,6 +1352,7 @@ H3_REPLACE_STORES(820C7AA0, actor_get_pathfinding_settings, {
                     stores.Store8(out + 12, 1);
             }
         }
+        // And the rest, just as the character says it
         stores.Store32(out + 4, objects::Load32(movement + 28));
         stores.Store16(out + 14, objects::Load16(movement + 20));
         stores.Store16(out + 16, objects::Load16(movement + 22));
@@ -1224,12 +1363,12 @@ H3_REPLACE_STORES(820C7AA0, actor_get_pathfinding_settings, {
     return 1u;
 })
 
-PPC_EXTERN_FUNC(sub_820C51D0);  // ai_point_get_world_position (r3 point, r4 out) (recompiled; writes the out only)
+PPC_EXTERN_FUNC(sub_820C51D0);  // ai_point_get_world_position (r3 point, r4 out)
 
 namespace
 {
-    // sub_820C51D0 into a stack buffer: an AI point's (12 bytes + u16 +12
-    // reference frame) world position, as three reals.
+    // Works out where a point for the AI is in the level. It can be stored relative to something that moves (a
+    // lift, a Scarab)
     struct WorldPosition
     {
         double x, y, z;
@@ -1237,20 +1376,22 @@ namespace
     WorldPosition AiPointWorldPosition(PPCContext& ctx, uint8_t* base, uint32_t point)
     {
         h3::native::GuestFrame frame(ctx, base, 16);
+        // A point can belong to something that moves (a ship); this gives where it is now
         h3::native::Call(ctx, base, sub_820C51D0, point, frame.Address(0));
         return { double(objects::LoadFloat(frame.Address(0))), double(objects::LoadFloat(frame.Address(4))),
             double(objects::LoadFloat(frame.Address(8))) };
     }
 }
 
-// ai_point_distance_squared(r3 point, r4 point) -> the squared distance
-// between two AI points (positions + u16 +12 reference frame), in their
-// own frame when both have the same one, else between their world
-// positions (sub_820C51D0) (name unconfirmed).
+// Gives how far two points of the AI are apart, as a square: that is enough for comparing, and saves a square root.
+//   In:  r3 and r4 points {position, +12 what they move along with, or NONE}
+//   Out: f1
+// (name unconfirmed)
 H3_REPLACE_FLOAT(820CD828, ai_point_distance_squared, {
     using objects::Single;
     uint32_t a = ctx.r3.u32, b = ctx.r4.u32;
     double f0, f12, f13;
+    // Both move along with the same thing: compare them directly
     if (objects::Load16(a + 12) == objects::Load16(b + 12))
     {
         auto real = [](uint32_t address) { return double(objects::LoadFloat(address)); };
@@ -1260,25 +1401,29 @@ H3_REPLACE_FLOAT(820CD828, ai_point_distance_squared, {
     }
     else
     {
+        // Else both have to be turned into places in the world first
         WorldPosition pa = AiPointWorldPosition(ctx, base, a);
         WorldPosition pb = AiPointWorldPosition(ctx, base, b);
         f0 = Single(pb.z - pa.z);
         f13 = Single(pb.x - pa.x);
         f12 = Single(pb.y - pa.y);
     }
+    // By Pythagoras: the sum of the three squares
     f13 = Single(f13 * f13);
     f0 = Single(f0 * f0 + f13);
     return float(Single(f12 * f12 + f0));
 })
 
-// ai_point_distance_squared_to_position(r3 point, r4 position) -> the
-// squared distance from the AI point (its world position unless its u16
-// +12 reference frame is NONE) to the position (name unconfirmed).
+// The same for a point of the AI and a plain position.
+//   In:  r3 point {position, +12 what it moves along with, or NONE}; r4 position
+//   Out: f1 = the distance as a square
+// (name unconfirmed)
 H3_REPLACE_FLOAT(820B7FD8, ai_point_distance_squared_to_position, {
     using objects::Single;
     uint32_t a = ctx.r3.u32, b = ctx.r4.u32;
     auto real = [](uint32_t address) { return double(objects::LoadFloat(address)); };
     double f0, f11;
+    // It doesn't move
     if (objects::Load16(a + 12) == 0xFFFF)
     {
         double dx = Single(real(b) - real(a));
@@ -1288,37 +1433,42 @@ H3_REPLACE_FLOAT(820B7FD8, ai_point_distance_squared_to_position, {
     }
     else
     {
+        // It moves with something: where is that point in the world now?
         WorldPosition pa = AiPointWorldPosition(ctx, base, a);
         double dx = Single(real(b) - pa.x);
         double dz = Single(real(b + 8) - pa.z);
         f11 = pa.y;
         f0 = Single(dz * dz + Single(dx * dx));
     }
+    // The sums are done in the original's order: another order could change the last digit
     double dy = Single(real(b + 4) - f11);
     return float(Single(dy * dy + f0));
 })
 
-// actor_path_get_length(r3 actor, r4 s16 last point or -1) -> the length
-// of the actor's path (+1836, valid with that byte set and u16 +1828 = 1)
-// from its position (+856) through points s8 +63 (current) up to r4 (s8
-// +62 for -1), 28-byte points at +76 (AI points, sub_820C51D0); 0 without
-// one (name unconfirmed).
+// Gives how long the rest of an actor's way is, up to one of its points.
+//   In:  r3 actor {+856 where it is, +1836 whether it has a path}; r4 which point, or -1 for the last
+//   Out: f1 = length, 0 without a path
+// (name unconfirmed)
 H3_REPLACE_FLOAT(82518400, actor_path_get_length, {
     using objects::Single;
     uint32_t actor = objects::Load32(objects::TlsSlot(ctx, tls::kActors) + objects::kDataArrayElements) +
         (ctx.r3.u32 & 0xFFFF) * kActorBytes;
     double length = double(objects::LoadFloat(kRealZero));
+    // It has no way, or that isn't ready: 0
     if (objects::Load8(actor + 1836) == 0 || objects::Load16(actor + 1828) != 1)
         return float(length);
     uint32_t path = actor + 1836;
+    // Up to which point? -1 is "to the end"
     int32_t last = int16_t(uint16_t(ctx.r4.u32));
     if (last == -1)
         last = objects::LoadS8(path + 62);
+    // Begin where the actor is
     WorldPosition previous = { double(objects::LoadFloat(actor + 856)), double(objects::LoadFloat(actor + 860)),
         double(objects::LoadFloat(actor + 864)) };
     for (int32_t i = objects::LoadS8(path + 63); i < last; i = int16_t(uint16_t(i + 1)))
     {
         WorldPosition point = AiPointWorldPosition(ctx, base, path + uint32_t(i) * 28 + 76);
+        // Add the distance from point to point, by Pythagoras
         double dx = Single(previous.x - point.x);
         double dz = Single(previous.z - point.z);
         double dy = Single(previous.y - point.y);
@@ -1330,15 +1480,12 @@ H3_REPLACE_FLOAT(82518400, actor_path_get_length, {
     return float(length);
 })
 
-PPC_EXTERN_FUNC(sub_82081428);  // cosine (f1 -> f1, pure)
+PPC_EXTERN_FUNC(sub_82081428);  // cosine
 
-// actor_get_vision_cosines(r3 actor, r4, r5, r6, r7 out reals) -> 1 for
-// an actor whose character (or a parent, +16) has a +156/+160 block (its
-// first element p): r5 = p +16, or the cosine of the vehicle properties'
-// +136 (riding, +899) or of max(-seat +180, seat +184) for the unit's
-// seat (+900); r4 = p +24; r6 / r7 = cosines of p +40 / +44 in mode
-// (u16 +768) 4, else +32 / +36. 0 (nothing stored) without one (name
-// unconfirmed; perception angles probably).
+// Gives how wide an actor's field of view is, as cosines: so one can compare directions without knowing the angles.
+//   In:  r3 actor; r4 to r7 where to put the four numbers
+//   Out: r3 = 1, or 0 when its character has no such values
+// (name unconfirmed)
 H3_REPLACE_STORES(820BCF00, actor_get_vision_cosines, {
     using objects::Single;
     uint32_t actorIndex = ctx.r3.u32;
@@ -1347,11 +1494,13 @@ H3_REPLACE_STORES(820BCF00, actor_get_vision_cosines, {
         (actorIndex & 0xFFFF) * kActorBytes;
     uint32_t datum = objects::Load32(actor + kActorCharacter);
     uint32_t properties = 0;
+    // Look in the character, then in its parent, and so on
     for (int chain = 0; datum != kNone; chain++)
     {
         if (chain == kMaxChain)
             return std::nullopt;  // a parent loop (stale state): the original hangs too
         uint32_t tag = objects::RawTagAddress(datum);
+        // Does this character say it itself?
         if (int32_t(objects::Load32(tag + 156)) > 0)
         {
             properties = objects::Load32(tag + 160);
@@ -1359,14 +1508,17 @@ H3_REPLACE_STORES(820BCF00, actor_get_vision_cosines, {
                 return 0u;
             break;
         }
+        // No: look at the character that this one is built on
         datum = objects::Load32(tag + 16);
     }
     if (properties == 0)
         return 0u;
+    // Only for the tests: say which memory may change
     if (run == h3::native::Run::Check)
         for (uint32_t out : outs)
             if (out >= 0x10000)
                 stores.Watch(out, 4);
+    // Another function of the game; it leaves the answer in f1
     auto cosine = [&](double angle) {
         ctx.f1.f64 = angle;
         h3::native::Call(ctx, base, sub_82081428);
@@ -1374,6 +1526,7 @@ H3_REPLACE_STORES(820BCF00, actor_get_vision_cosines, {
     };
     auto real = [](uint32_t address) { return double(objects::LoadFloat(address)); };
     stores.Store32(outs[1], objects::FloatRegisterBits(objects::Load32(properties + 16)));
+    // It drives: by the vehicle
     if (objects::Load8(actor + 899) != 0)
     {
         uint32_t vehicle = h3::native::Call(ctx, base, sub_820B6668, actorIndex,
@@ -1381,6 +1534,7 @@ H3_REPLACE_STORES(820BCF00, actor_get_vision_cosines, {
         if (vehicle != 0)
             stores.Store32(outs[1], cosine(real(vehicle + 136)));
     }
+    // It sits in a seat: as far as it can turn there
     else if (objects::Load8(actor + 900) != 0)
     {
         uint32_t unitData = objects::ObjectData(ctx, objects::Load32(actor + kActorUnit));
@@ -1394,6 +1548,7 @@ H3_REPLACE_STORES(820BCF00, actor_get_vision_cosines, {
         }
     }
     stores.Store32(outs[0], objects::FloatRegisterBits(objects::Load32(properties + 24)));
+    // When it fights, it sees more than otherwise
     bool mode4 = objects::Load16(actor + 768) == 4;
     uint32_t first = mode4 ? 40 : 32;
     double second = real(properties + first + 4);
@@ -1402,22 +1557,21 @@ H3_REPLACE_STORES(820BCF00, actor_get_vision_cosines, {
     return 1u;
 })
 
-// actor_object_delay_ticks(r3 actor, r4 object) -> ticks: game ticks per
-// second (TLS 188 s16 +4) x seconds + 0.5, truncated (fctiwz). Seconds:
-// units 2 when AI-controlled (+364 actor set), else 4 with +380 set, else
-// 1; type 5 3; type 10 1.5; else 1; halved when the actor's (TLS 92,
-// 2700 bytes) s16 +770 is 3 or more (constants 0x82022DC0 0.5,
-// 0x820221FC 1, 0x820242D8 2, 0x8202A1A4 4, 0x820242D4 3, 0x82026484
-// 1.5). Neither handle is checked (name unconfirmed).
+// Gives how long an actor waits because of an object: longer for a player than for a thing.
+//   In:  r3 actor {+770 how alert it is}; r4 object
+//   Out: r3 = ticks
+// (name unconfirmed)
 H3_REPLACE_INT(820D1370, actor_object_delay_ticks, {
     constexpr uint32_t kHalf = 0x82022DC0, kOne = 0x820221FC, kTwo = 0x820242D8, kFour = 0x8202A1A4;
     constexpr uint32_t kThree = 0x820242D4, kOneAndHalf = 0x82026484;
     constexpr uint32_t kTlsActors = 92, kActorBytes = 2700, kTlsGameTime = 188;
     uint32_t actor = objects::Load32(objects::TlsSlot(ctx, kTlsActors) + 68) + (ctx.r3.u32 & 0xFFFF) * kActorBytes;
     uint32_t header = objects::Load32(objects::TlsSlot(ctx, objects::kTlsObjects) + 68) + (ctx.r4.u32 & 0xFFFF) * 16;
+    // The object's type as a bit
     uint32_t shift = objects::Load8(header + 3) & 63u;  // slw: 32-63 give 0
     uint32_t bit = shift < 32 ? 1u << shift : 0u;
     uint32_t seconds = kOne;
+    // A unit: 2 seconds when an actor controls it, 4 for a player, else 1
     if (bit & 4099)
     {
         uint32_t data = objects::Load32(header + 12);
@@ -1426,14 +1580,17 @@ H3_REPLACE_INT(820D1370, actor_object_delay_ticks, {
         else if (objects::Load32(data + 380) != objects::kNone)
             seconds = kFour;
     }
+    // A projectile (type 5): 3 seconds; a machine such as a door (type 10): 1.5
     else if (bit & 0x20)
         seconds = kThree;
     else if (bit & 0x400)
         seconds = kOneAndHalf;
     double value = double(objects::LoadFloat(seconds));
     double half = double(objects::LoadFloat(kHalf));
+    // It is alert: half of that
     if (objects::LoadS16(actor + 770) >= 3)
         value = objects::Single(value * half);
+    // Seconds times ticks per second, plus a half to round to the nearest
     double ticks = objects::Single(double(objects::LoadS16(objects::TlsSlot(ctx, kTlsGameTime) + 4)));
     return uint32_t(objects::TruncateToInt32(objects::Single(ticks * value + half)));
 })

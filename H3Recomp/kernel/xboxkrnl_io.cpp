@@ -1,3 +1,5 @@
+// In short: Opening, reading and writing files, and asking for what is in a folder.
+//
 // xboxkrnl I/O manager exports: devices, files, symbolic links. Reference:
 // Xenia's xboxkrnl_io.cc and xboxkrnl_ob.cc.
 
@@ -77,6 +79,7 @@ PPC_FUNC(__imp__IoCreateDevice)
 
 namespace
 {
+    // What the console answers when something doesn't work
     constexpr uint32_t kStatusBufferOverflow = 0x80000005;
     constexpr uint32_t kStatusNoMoreFiles = 0x80000006;
     constexpr uint32_t kStatusInvalidInfoClass = 0xC0000003;
@@ -174,16 +177,19 @@ namespace
     uint32_t AcquireShareAccess(File* file, const std::filesystem::path& path, uint32_t access, uint32_t share,
         ShareGrant& grant)
     {
+        // Somebody is just deleting it
         std::lock_guard lock(g_shareMutex);
         ShareAccess& state = g_shareAccess[ShareKey(path)];
         if (state.deletePending)
             return kStatusDeletePending;
+        // What this one wants to do, and what others may do at the same time
         grant.read = (access & kReadAccess) != 0;
         grant.write = (access & kDataWriteAccess) != 0;
         grant.del = (access & kDeleteAccess) != 0;
         grant.shareRead = (share & kShareRead) != 0;
         grant.shareWrite = (share & kShareWrite) != 0;
         grant.shareDelete = (share & kShareDelete) != 0;
+        // Does that fit to those who have it open already? Each of them has said what others may do
         if (grant.read || grant.write || grant.del)
         {
             if ((grant.read && state.sharedRead < state.openCount)
@@ -194,6 +200,7 @@ namespace
                 || (state.deleters && !grant.shareDelete))
                 return kStatusSharingViolation;
         }
+        // It fits: count this one, too
         state.handles.push_back(file);
         state.openCount++;
         state.readers += grant.read;
@@ -209,6 +216,7 @@ namespace
     // last handle and it is to be deleted.
     bool ReleaseShareAccess(File* file, const std::filesystem::path& path, const ShareGrant& grant, bool deleteOnClose)
     {
+        // The reverse of the above: this one doesn't count any more
         std::lock_guard lock(g_shareMutex);
         auto it = g_shareAccess.find(ShareKey(path));
         if (it == g_shareAccess.end())
@@ -223,6 +231,7 @@ namespace
         state.sharedWrite -= grant.shareWrite;
         state.sharedDelete -= grant.shareDelete;
         state.deletePending |= deleteOnClose;
+        // Somebody else still has it open. When the last one closes it, it may have to be deleted
         if (state.openCount != 0)
             return false;
         bool remove = state.deletePending;
@@ -285,6 +294,7 @@ namespace
     void RenameShareAccess(File& renamed, const std::filesystem::path& to, const std::string& guestPath)
     {
         std::lock_guard lock(g_shareMutex);
+        // Nobody else has it open: only this one gets the new name
         auto it = g_shareAccess.find(ShareKey(renamed.hostPath));
         if (it == g_shareAccess.end())
         {
@@ -292,6 +302,7 @@ namespace
             renamed.guestPath = guestPath;
             return;
         }
+        // Everybody who has it open gets the new name
         ShareAccess state = std::move(it->second);
         g_shareAccess.erase(it);
         for (File* file : state.handles)
@@ -416,9 +427,11 @@ namespace
     uint32_t OpenFile(uint32_t handlePtr, uint32_t access, uint32_t attributes, uint32_t iosb,
         uint32_t share, uint32_t disposition, uint32_t options)
     {
+        // Which file is it? The path is in the game's memory
         std::string guestPath = GuestPath(attributes);
         auto mapped = MapGuestPath(guestPath);
 
+        // However it ends, the answer goes back in the same way
         auto finish = [&](uint32_t status, uint32_t information)
         {
             if (g_logFiles || (status != kStatusSuccess && status != kStatusObjectNameNotFound))
@@ -431,6 +444,7 @@ namespace
         if (!mapped)
             return finish(kStatusObjectPathNotFound, 0);
 
+        // What is there now, and does that fit to what the game wants?
         std::error_code error;
         bool exists = mapped->exists;
         bool isDirectory = exists && std::filesystem::is_directory(mapped->path, error);
@@ -445,6 +459,7 @@ namespace
         if (exists && !isDirectory && (options & kDirectoryFile))
             return finish(kStatusNotADirectory, 0);
 
+        // Shall it be made, or emptied? Not on the disc: one can't write there
         bool create = !exists;
         bool truncate = exists && !isDirectory && (disposition == kSupersede || disposition == kOverwrite || disposition == kOverwriteIf);
         if ((create || truncate || wantsWrite) && !mapped->writable)
@@ -468,6 +483,7 @@ namespace
             file->shared = true;
         }
 
+        // Make the folder, or open the file
         if (create && file->directory)
         {
             if (!std::filesystem::create_directory(file->hostPath, error))
@@ -481,6 +497,7 @@ namespace
                 return finish(kStatusAccessDenied, 0);
         }
 
+        // Tell the game whether it was there already
         uint32_t information = create ? kCreated
             : truncate ? (disposition == kSupersede ? kSuperseded : kOverwritten)
             : kOpened;
@@ -493,6 +510,7 @@ namespace
     {
         if (pattern.empty())
             return name.empty();
+        // * stands for any number of letters: try all
         if (pattern.front() == '*')
         {
             for (size_t i = 0; i <= name.size(); i++)
@@ -504,6 +522,7 @@ namespace
         }
         if (name.empty())
             return false;
+        // ? stands for exactly one letter; otherwise it has to be the same one, large or small
         bool same = pattern.front() == '?'
             || std::tolower(static_cast<unsigned char>(pattern.front())) == std::tolower(static_cast<unsigned char>(name.front()));
         return same && MatchPattern(pattern.substr(1), name.substr(1));
@@ -552,6 +571,7 @@ PPC_FUNC(__imp__NtReadFile)
     uint32_t length = ctx.r9.u32;
     uint32_t offsetPtr = ctx.r10.u32;
 
+    // Read from the given place, or go on where the last one ended
     size_t read;
     {
         std::lock_guard lock(file->mutex);
@@ -563,6 +583,7 @@ PPC_FUNC(__imp__NtReadFile)
         file->position = offset + read;
     }
 
+    // When there was nothing left to read, say that this is the end
     uint32_t status = (read == 0 && length != 0) ? kStatusEndOfFile : kStatusSuccess;
     if (g_logReads)
         fprintf(stderr, "[io] tick %u read %s @0x%llX len 0x%X -> 0x%08X (%zu bytes)\n", h3::hooks::CurrentGameTick(),
@@ -570,6 +591,8 @@ PPC_FUNC(__imp__NtReadFile)
     if (g_logFiles && read != length)
         fprintf(stderr, "[io] short read of %s: %zu of %u bytes at 0x%llX\n", file->guestPath.c_str(), read, length,
             (unsigned long long)(file->position - read));
+    // There are several ways in which a game can wait for the end of reading. We have already read
+    // everything, so tell all of them at once
     CompleteIo(ctx.r7.u32, status, uint32_t(read), ctx.r4.u32);
     PostFileCompletion(*file, ctx.r6.u32, status, uint32_t(read));
     QueueIoApc(ctx.r5.u32, ctx.r6.u32, ctx.r7.u32);
@@ -594,6 +617,7 @@ PPC_FUNC(__imp__NtReadFileScatter)
     uint32_t length = ctx.r9.u32;
     uint32_t offsetPtr = ctx.r10.u32;
 
+    // Like NtReadFile, but the bytes are spread over many pages: go from one to the next
     size_t total = 0;
     {
         std::lock_guard lock(file->mutex);
@@ -643,6 +667,7 @@ PPC_FUNC(__imp__NtWriteFile)
     uint32_t length = ctx.r9.u32;
     uint32_t offsetPtr = ctx.r10.u32;
 
+    // Write to the given place, or go on where the last one ended. Or to the very end
     size_t written;
     {
         std::lock_guard lock(file->mutex);
@@ -659,6 +684,7 @@ PPC_FUNC(__imp__NtWriteFile)
         file->position = offset + written;
     }
 
+    // Tell everybody who could be waiting for it
     CompleteIo(ctx.r7.u32, kStatusSuccess, uint32_t(written), ctx.r4.u32);
     PostFileCompletion(*file, ctx.r6.u32, kStatusSuccess, uint32_t(written));
     QueueIoApc(ctx.r5.u32, ctx.r6.u32, ctx.r7.u32);
@@ -698,6 +724,7 @@ PPC_FUNC(__imp__NtQueryInformationFile)
     uint32_t length = ctx.r6.u32;
     uint32_t infoClass = ctx.r7.u32;
 
+    // What we have written so far must be on the disk, or else the size is wrong
     {
         std::lock_guard lock(file->mutex);
         if (file->stream != nullptr)
@@ -705,6 +732,7 @@ PPC_FUNC(__imp__NtQueryInformationFile)
     }
     FileInfo info = QueryFileInfo(file->hostPath, file->writable);
 
+    // How large is the answer to this question?
     uint32_t size;
     switch (infoClass)
     {
@@ -726,12 +754,14 @@ PPC_FUNC(__imp__NtQueryInformationFile)
 
     switch (infoClass)
     {
+    // Times, and what kind of file it is
     case 4:
         for (uint32_t i = 0; i < 4; i++)
             GuestRef<uint64_t>(out + i * 8) = info.time;
         GuestRef<uint32_t>(out + 0x20) = info.attributes;
         GuestRef<uint32_t>(out + 0x24) = 0;
         break;
+    // How large it is, and whether it is a folder
     case 5:
         GuestRef<uint64_t>(out + 0x00) = AlignUp64(info.size, kPageSize4K);
         GuestRef<uint64_t>(out + 0x08) = info.size;
@@ -792,6 +822,7 @@ PPC_FUNC(__imp__NtSetInformationFile)
         bool replace = GuestRef<uint32_t>(in) != 0;
         uint32_t root = GuestRef<uint32_t>(in + 4);
         std::string name = AnsiString(in + 8);
+        // The new name can be meant relative to an open folder
         if (root != 0)
         {
             if (auto directory = LookupHandleAs<File>(root))
@@ -815,6 +846,7 @@ PPC_FUNC(__imp__NtSetInformationFile)
             ctx.r3.u64 = kStatusObjectNameCollision;
             return;
         }
+        // Rename the real file, then tell everybody who has it open
         std::error_code error;
         std::filesystem::rename(file->hostPath, mapped->path, error);
         if (error)
@@ -898,6 +930,7 @@ PPC_FUNC(__imp__NtQueryDirectoryFile)
     std::string pattern = AnsiString(ctx.r10.u32);
     bool restart = (StackArgument(ctx, 8) & 0xFF) != 0;
 
+    // The first time: make a list of everything in the folder that fits
     std::lock_guard lock(file->mutex);
     bool first = !file->listed || restart;
     if (first)
@@ -916,6 +949,7 @@ PPC_FUNC(__imp__NtQueryDirectoryFile)
         file->listed = true;
     }
 
+    // All have been given
     if (file->nextEntry >= file->entries.size())
     {
         uint32_t status = first ? kStatusNoSuchFile : kStatusNoMoreFiles;
@@ -924,6 +958,7 @@ PPC_FUNC(__imp__NtQueryDirectoryFile)
         return;
     }
 
+    // Give one more. Its name comes at the end, so the answer can have any length
     const auto& entry = file->entries[file->nextEntry];
     std::string name = entry.path().filename().string();
     uint32_t size = 0x40 + uint32_t(name.size());

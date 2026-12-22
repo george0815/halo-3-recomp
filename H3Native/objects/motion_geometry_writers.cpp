@@ -1,16 +1,8 @@
-// Motion geometry writers (docs/ROADMAP.md 6.4 simulation): the tangent
-// directions from a point to a circle, a direction toward a point scaled
-// by time and clamped to a speed, and a keyframe position / delta pair,
-// decompiled as H3_REPLACE_STORES (replace.h). Float steps follow the
-// listings one single-precision rounding at a time (fmadds / fnmsubs as
-// the recompiler writes them: the double expression, then rounded); NaN
-// per `fcmpu` + branch sense; operand order kept. None of them calls
-// anything. Float natives with arithmetic decline when the host is in
-// flush mode (ppc::FlushModeOn) and for non-finite inputs (two NaN
-// operands propagate in host order). Reads that follow a store go through
-// a StoreOverlay. 822FCF70 saves r29-r31 and LR (__savegprlr_29):
-// recorded; the others are frameless and stack-free. Names are guesses
-// ("name unconfirmed").
+// Geometry for moving about: the way around something round, and a velocity that isn't too fast.
+//
+// These versions keep what they want to change in "stores", and it is written at the end. They round after each step like
+// the original, so that the results are the same to the last bit.
+// H3Native/README.md explains how to read these functions; names are guesses.
 
 #include "cseries/ppc_float.h"
 #include "cseries/store_overlay.h"
@@ -31,17 +23,14 @@ namespace
     using objects::Single;
     using objects::SingleBits;
 
-    // lis -32254 (0x82020000) + 9500: 0.0; + 9200 more: 1e-4; 0x8202251C
-    // - 800: 1.0. lis -32256 (0x82000000) + 2684: 0.00390625. lis -32253
-    // (0x82030000) + 10552: -1.0. lis -32252 (0x82040000) - 21872: (0, 0,
-    // 0).
-    constexpr uint32_t kRealZero = 0x8202251C;
-    constexpr uint32_t kRealEpsilon = 0x8202490C;
-    constexpr uint32_t kRealOne = 0x820221FC;
-    constexpr uint32_t kRealMargin = 0x82000A7C;
-    constexpr uint32_t kRealMinusOne = 0x82032938;
-    constexpr uint32_t kZeroVector = 0x8203AA90;
+    constexpr uint32_t kRealZero = 0x8202251C;  // 0.0
+    constexpr uint32_t kRealEpsilon = 0x8202490C;  // 0.0001
+    constexpr uint32_t kRealOne = 0x820221FC;  // 1.0
+    constexpr uint32_t kRealMargin = 0x82000A7C;  // 0.0039 (1 / 256)
+    constexpr uint32_t kRealMinusOne = 0x82032938;  // -1.0
+    constexpr uint32_t kZeroVector = 0x8203AA90;  // (0, 0, 0)
 
+    // Reads a float from the game's memory
     double Real(uint32_t address) { return double(objects::LoadFloat(address)); }
     double Real(const StoreOverlay& memory, uint32_t address) { return double(memory.LoadFloat(address)); }
     bool Finite(std::initializer_list<double> values)
@@ -52,12 +41,13 @@ namespace
         return true;
     }
 
-    // At most one NaN and every other value finite with |x| <= 1e4.
+    // Whether at most one of the numbers isn't one (NaN), and all others are of an ordinary size
     bool Bounded(std::initializer_list<double> values)
     {
         int nans = 0;
         for (double v : values)
         {
+            // NaN: "not a number"
             if (std::isnan(v))
                 nans++;
             else if (!(ppc::Abs(v) <= 1e4))
@@ -66,8 +56,7 @@ namespace
         return nans <= 1;
     }
 
-    // __savegprlr_N: rN .. r31 at -8 x (33 - N) .. -16 from the caller's
-    // r1, LR (r12) at -8.
+    // What the original function leaves on the stack: its registers from "first" on, and the return address
     void SaveGprLr(GuestStores& stores, const PPCContext& ctx, int first)
     {
         const PPCRegister* registers[] = { &ctx.r14, &ctx.r15, &ctx.r16, &ctx.r17, &ctx.r18, &ctx.r19, &ctx.r20, &ctx.r21,
@@ -78,15 +67,11 @@ namespace
     }
 }
 
-// circle_tangent_directions(r3 circles, r4 index (s16), r5 point, f1
-// extra radius, r7 / r8 out 2d directions, r9 out distance) -> r3 as it
-// came. Circle = r3 + 20 index + 12 (+8 / +12 center x / y, +16 radius);
-// d = center - point (2d), l = single(sqrt(dx^2 + dy^2)). |l| below 1e-4
-// (0x8202490C) or l not above 0.0 (NaN included): *r7 = (0, -1), *r8 =
-// (0, 1), *r9 = 0.0. Else u = d / l (x single(1 / l)), s = single(single(
-// radius + f1) + 0.00390625) / l capped at 1.0 (`ble`: NaN not capped), c
-// = sqrt(1 - s^2): *r9 = c l, *r7 = (c ux + s uy, c uy - s ux), *r8 = (c ux
-// - s uy, c uy + s ux) as fnmsubs / fmadds (name unconfirmed).
+// Gives the two directions from a point that just touch a circle: to go past it on the left or on the right.
+//   In:  r3 record {+12 circles of 20 bytes: +8 center, +16 radius}; r4 which; r5 point; f1 how much larger; r7 and
+//        r8 where to put the directions (x, y); r9 where to put how far it is to where they touch
+//   Out: r3 as it came
+// (name unconfirmed)
 H3_REPLACE_STORES(820D0980, circle_tangent_directions, {
     if (ppc::FlushModeOn())
         return std::nullopt;
@@ -97,6 +82,7 @@ H3_REPLACE_STORES(820D0980, circle_tangent_directions, {
     double cx = Real(circle + 8), cy = Real(circle + 12), radius = Real(circle + 16);
     if (!Finite({ px, py, cx, cy, radius, ctx.f1.f64 }))
         return std::nullopt;
+    // The vector from the point to the center, and by Pythagoras how long it is
     double f10 = Single(cy - py);
     double f11 = Single(cx - px);
     double zero = Real(kRealZero);
@@ -105,6 +91,7 @@ H3_REPLACE_STORES(820D0980, circle_tangent_directions, {
     double f12 = Single(std::sqrt(f0));
     double one = Real(kRealOne);
     bool degenerate = ppc::Abs(f12) < Real(kRealEpsilon);
+    // Make it 1 long
     if (!degenerate)
     {
         f0 = Single(one / f12);
@@ -112,6 +99,7 @@ H3_REPLACE_STORES(820D0980, circle_tangent_directions, {
         f10 = Single(f0 * f10);
         degenerate = !(f12 > zero);
     }
+    // The point is right in the center: straight left and right
     if (degenerate)
     {
         stores.Store32(left + 0, SingleBits(zero));
@@ -121,17 +109,23 @@ H3_REPLACE_STORES(820D0980, circle_tangent_directions, {
         stores.Store32(right + 4, SingleBits(one));
         return ctx.r3.u32;
     }
+    // The radius, a bit larger. Divided by the distance it is the sine of the angle between the center and the
+    // tangent
     double f8 = Single(radius + ctx.f1.f64);
     double f9 = Single(f8 + Real(kRealMargin));
     f0 = Single(f9 * f0);
+    // Inside the circle: at most a right angle
     if (f0 > one)
         f0 = one;
+    // And the cosine: by Pythagoras, as sine and cosine squared make 1
     double f13 = Single(ppc::Fnmsub(f0, f0, one));
     f9 = ppc::Neg(f0);
     f13 = Single(std::sqrt(f13));
+    // Turn the direction to the center by this angle, once to each side
     f8 = Single(f13 * f11);
     double f7 = Single(f13 * f10);
     f13 = Single(f13 * f12);
+    // How far it is to the point where the line touches the circle
     stores.Store32(distance, SingleBits(f13));
     stores.Store32(left + 0, SingleBits(Single(ppc::Fnmsub(f9, f10, f8))));
     stores.Store32(left + 4, SingleBits(Single(f9 * f11 + f7)));
@@ -140,32 +134,32 @@ H3_REPLACE_STORES(820D0980, circle_tangent_directions, {
     return ctx.r3.u32;
 })
 
-// vector_toward_point_clamped(r3 from, r4 to, f1, f2 speed, f3 time, r7
-// out) -> r3 = out: out = (to - from) x single(1 / time). When dot(out,
-// to) is above 1e-4, speed = single(single(single(dot^2 / |out|^2) /
-// |to|^2) x (f1 - speed) + speed). When |out|^2 is above speed^2 (`blelr`:
-// NaN leaves it), out x= single(speed / single(sqrt(|out|^2))) (name
-// unconfirmed).
+// Gives the velocity that brings something from one point to another in a time, but not faster than allowed.
+//   In:  r3 from; r4 to; r7 where to put it; f1 and f2 greatest speed straight ahead, and else; f3 how many seconds
+//   Out: r3 = r7
+// (name unconfirmed)
 H3_REPLACE_STORES(82366700, vector_toward_point_clamped, {
     if (ppc::FlushModeOn())
         return std::nullopt;
     uint32_t from = ctx.r3.u32, to = ctx.r4.u32, out = ctx.r7.u32;
     double f1 = ctx.f1.f64, f2 = ctx.f2.f64, f3 = ctx.f3.f64;
-    // Recorded calls pass a NaN from +8; one NaN input meets only finite
-    // operands (bounded inputs: no overflow, no 0 / 0), so its bits come
-    // out as the original's. Two NaNs or infinities: declined.
+    // The game itself sometimes comes here with a number that isn't one (NaN). One of them comes out just as on
+    // the console. With two of them, or with infinity, that isn't certain: let the original function handle it
     if (!(ppc::Abs(f3) >= 1e-4) || !(ppc::Abs(f3) <= 1e4) || !Bounded({ f1, f2, Real(from + 0), Real(from + 4), Real(from + 8),
                                                                   Real(to + 0), Real(to + 4), Real(to + 8) }))
         return std::nullopt;
     StoreOverlay memory(stores);
     double f12 = Real(memory, from + 0);
+    // Way divided by time
     double f13 = Single(Real(kRealOne) / f3);
+    // From the one place to the other: x, y and z
     for (uint32_t o = 0; o < 12; o += 4)
     {
         if (o != 0)
             f12 = Real(memory, from + o);
         memory.Store32(out + o, SingleBits(Single(Real(memory, to + o) - f12)));
     }
+    // Divided by the time, that is a speed. The order of the steps is the original's
     double f0 = Real(memory, out + 0);
     double f11 = Real(memory, out + 4);
     f12 = Single(f0 * f13);
@@ -175,28 +169,36 @@ H3_REPLACE_STORES(82366700, vector_toward_point_clamped, {
     f13 = Single(f10 * f13);
     memory.Store32(out + 4, SingleBits(f0));
     memory.Store32(out + 8, SingleBits(f13));
+    // How much do the two go the same way?
     f11 = Real(memory, to + 0);
     f10 = Real(memory, to + 4);
     double f9 = Real(memory, to + 8);
     double f8 = Single(f12 * f11);
     f10 = Single(f10 * f0 + f8);
     f10 = Single(f9 * f13 + f10);
+    // The square of the cosine between the two, 0 to 1: that part of the way from one greatest speed to the other
     if (f10 > Real(kRealEpsilon))
     {
+        // The dot product squared, divided by both lengths squared. That needs no square root
         double f7 = Single(f0 * f0);
         f8 = Real(memory, to + 8);
         f10 = Single(f10 * f10);
         f9 = Real(memory, to + 4);
         double f6 = Single(f1 - f2);
+        // The speed's length squared
         f7 = Single(f13 * f13 + f7);
         f12 = Single(f12 * f12 + f7);
+        // The dot product squared divided by it
         f12 = Single(f10 / f12);
+        // The other direction's length squared, and divide by that as well
         f10 = Single(f8 * f8);
         f10 = Single(f9 * f9 + f10);
         f11 = Single(f11 * f11 + f10);
         f12 = Single(f12 / f11);
+        // Mix the two greatest speeds by that
         f2 = Single(f12 * f6 + f2);
     }
+    // Compare the squares: that saves a square root
     f12 = Single(f0 * f0);
     f11 = Real(memory, out + 0);
     f10 = Single(f2 * f2);
@@ -204,6 +206,7 @@ H3_REPLACE_STORES(82366700, vector_toward_point_clamped, {
     f12 = Single(f11 * f11 + f12);
     if (!(f12 > f10))
         return out;
+    // Too fast: make it shorter, in the same direction
     f12 = Single(std::sqrt(f12));
     f12 = Single(f2 / f12);
     memory.Store32(out + 4, SingleBits(Single(f0 * f12)));
@@ -212,12 +215,10 @@ H3_REPLACE_STORES(82366700, vector_toward_point_clamped, {
     return out;
 })
 
-// keyframe_position_and_delta(r3 track, r4 index, r5 out position, r6
-// out delta) -> r3 as it came: both outputs = (0, 0, 0) (0x8203AA90).
-// Header = track +4; its u16 +4 zero -> done. Else key = track +0 +
-// header +12 + s16 +2 + s16 +6 + s8 +1 + s8 +0 + 12 index: position = its
-// three words; when index + 1 is below the track's s16 +10, delta = next
-// key - key (fsubs each). __savegprlr_29: recorded (name unconfirmed).
+// Gives a point from a list in an animation's data, and how far it is from there to the next one.
+//   In:  r3 {+0 data, +4 header, +10 how many}; r4 which; r5 where to put the point; r6 where to put how far
+//   Out: r3 as it came
+// (name unconfirmed)
 H3_REPLACE_STORES(822FCF70, keyframe_position_and_delta, {
     if (ppc::FlushModeOn())
         return std::nullopt;
@@ -225,6 +226,7 @@ H3_REPLACE_STORES(822FCF70, keyframe_position_and_delta, {
     int32_t index = ctx.r4.s32;
     SaveGprLr(stores, ctx, 29);
     StoreOverlay memory(stores);
+    // Without data both are 0
     for (uint32_t o = 0; o < 12; o += 4)
         memory.Store32(position + o, memory.Load32(kZeroVector + o));
     for (uint32_t o = 0; o < 12; o += 4)
@@ -232,6 +234,7 @@ H3_REPLACE_STORES(822FCF70, keyframe_position_and_delta, {
     uint32_t header = memory.Load32(track + 4);
     if (memory.Load16(header + 4) == 0)
         return track;
+    // Where does the list begin? The parts of the data follow each other: add up how long those before it are
     uint32_t key = uint32_t(int32_t(int16_t(memory.Load16(header + 6)))) + uint32_t(int32_t(int16_t(memory.Load16(header + 2))));
     key += uint32_t(int32_t(int8_t(memory.Load8(header + 1))));
     key += memory.Load32(header + 12);
@@ -240,6 +243,7 @@ H3_REPLACE_STORES(822FCF70, keyframe_position_and_delta, {
     key += uint32_t(index) * 12;
     for (uint32_t o = 0; o < 12; o += 4)
         memory.Store32(position + o, memory.Load32(key + o));
+    // The last one: there is no next
     if (!(int32_t(uint32_t(index) + 1) < int32_t(int16_t(memory.Load16(track + 10)))))
         return track;
     double values[6];
@@ -247,6 +251,7 @@ H3_REPLACE_STORES(822FCF70, keyframe_position_and_delta, {
         values[i] = Real(memory, key + 4 * uint32_t(i));
     if (!Finite({ values[0], values[1], values[2], values[3], values[4], values[5] }))
         return std::nullopt;
+    // Next minus this. The keys have 12 bytes each: x, y and z
     double f13 = Real(memory, key + 0);
     double f0 = Real(memory, key + 12);
     memory.Store32(delta + 0, SingleBits(Single(f0 - f13)));

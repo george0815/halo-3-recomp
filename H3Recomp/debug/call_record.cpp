@@ -1,3 +1,6 @@
+// In short: Records what some of the game's functions were given and what they did, so that our own
+// versions can be tested with that in seconds, without playing.
+//
 // Function-level call recording and replay (call_record.h).
 
 #include "debug/call_record.h"
@@ -26,6 +29,8 @@ std::atomic<bool> g_h3RecordCallsOpen{ false };
 #include <fcntl.h>
 #include <mutex>
 #include <signal.h>
+#include <sys/resource.h>
+#include <sys/time.h>
 #include <sys/wait.h>
 #include <unistd.h>
 #include <unordered_map>
@@ -98,6 +103,7 @@ namespace h3::debug
 
         Recorder* GetRecorder()
         {
+            // The switches are read once, when somebody first asks
             static Recorder* recorder = [] () -> Recorder* {
                 const char* directory = EnvString("H3_RECORD_CALLS");
                 if (!directory || !*directory)
@@ -105,6 +111,7 @@ namespace h3::debug
                 auto* r = new Recorder;
                 r->directory = directory;
                 std::string list = EnvString("H3_RECORD_TICKS") ? EnvString("H3_RECORD_TICKS") : "";
+                // The ticks are a list with commas between them
                 for (size_t start = 0; start < list.size();)
                 {
                     size_t end = list.find(',', start);
@@ -115,6 +122,7 @@ namespace h3::debug
                     start = end + 1;
                 }
                 std::sort(r->ticks.begin(), r->ticks.end());
+                // How many ticks in a row to record
                 if (const char* window = EnvString("H3_RECORD_WINDOW"); window && *window)
                     r->windowTicks = std::max<uint32_t>(1, uint32_t(std::stoul(window)));
                 std::filesystem::create_directories(r->directory);
@@ -124,8 +132,10 @@ namespace h3::debug
             return recorder;
         }
 
+        // Whether there is nothing but zeros
         bool AllZero(const uint8_t* bytes, size_t size)
         {
+            // Look at 8 bytes at a time
             const uint64_t* words = reinterpret_cast<const uint64_t*>(bytes);
             for (size_t i = 0; i < size / 8; i++)
                 if (words[i])
@@ -143,6 +153,8 @@ namespace h3::debug
         // through its 0xA0000000 view) at its guest address in a sparse file.
         bool WriteSnapshot(const std::string& path, uint64_t& written)
         {
+            // The file is as large as the whole memory, but it only takes space where something is
+            // written
             int out = open(path.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0644);
             if (out < 0)
                 return false;
@@ -151,6 +163,7 @@ namespace h3::debug
             int pagemap = open("/proc/self/pagemap", O_RDONLY);
             std::vector<uint64_t> entries(4096);
             written = 0;
+            // Ask Linux which pages (pieces of 4096 bytes) the game has used at all
             for (uint64_t address = 0x10000; address < kEnd; address += entries.size() * kPageSize4K)
             {
                 size_t count = std::min<uint64_t>(entries.size(), (kEnd - address) / kPageSize4K);
@@ -171,6 +184,7 @@ namespace h3::debug
                     if (!physical && !(entries[i] >> 62))
                         continue;
                     const uint8_t* bytes = g_base + page;
+                    // Pages that are all zero needn't be stored
                     if (AllZero(bytes, kPageSize4K))
                         continue;
                     if (pwrite(out, bytes, kPageSize4K, off_t(page)) != ssize_t(kPageSize4K))
@@ -189,6 +203,7 @@ namespace h3::debug
 
         void FlushWindow(Recorder& r)
         {
+            // All calls of this tick go into one file, next to the copy of the memory
             std::string path = r.directory + "/tick_" + std::to_string(r.windowTick) + ".calls";
             if (FILE* file = fopen(path.c_str(), "wb"))
             {
@@ -198,6 +213,7 @@ namespace h3::debug
             }
             fprintf(stderr, "[calls] tick %u: %zu calls of %zu functions\n", r.windowTick, r.calls.size(),
                 r.perFunction.size());
+            // Ready for the next tick
             r.calls.clear();
             r.seen.clear();
             r.perFunction.clear();
@@ -212,6 +228,7 @@ namespace h3::debug
         std::lock_guard lock(r->mutex);
         // A window stays open for windowTicks ticks (or until the level
         // time goes back: a revert or a new level).
+        // We are recording just now
         if (g_h3RecordCallsOpen.load())
         {
             if (levelTime >= r->windowTick && levelTime < r->windowTick + r->windowTicks)
@@ -219,8 +236,10 @@ namespace h3::debug
             g_h3RecordCallsOpen.store(false);
             FlushWindow(*r);
         }
+        // Is this one of the ticks that were asked for?
         if (!std::binary_search(r->ticks.begin(), r->ticks.end(), levelTime))
             return;
+        // First copy the memory, then record all calls from now on
         auto start = std::chrono::steady_clock::now();
         uint64_t written = 0;
         std::string path = r->directory + "/tick_" + std::to_string(levelTime) + ".mem";
@@ -252,10 +271,14 @@ extern "C" void h3RecordCall(uint32_t* address, const char* name, const void* co
     Recorder* r = GetRecorder();
     if (!r)
         return;
+    // What the function was given: its registers
     CallRecord record{};
     record.address = *address;
     Capture(*static_cast<const PPCContext*>(context), record);
+    // The same function with the same values is only recorded once, and each function only so many
+    // times
     uint64_t key = CallKey(record);
+    // Several threads call functions at the same time: one after the other
     std::lock_guard lock(r->mutex);
     if (!g_h3RecordCallsOpen.load(std::memory_order_relaxed))
         return;
@@ -279,6 +302,7 @@ namespace h3::debug
             int in = open(path.c_str(), O_RDONLY);
             if (in < 0)
                 return false;
+            // Most of the file is empty: jump from one part with something in it to the next
             off_t end = lseek(in, 0, SEEK_END);
             for (off_t data = lseek(in, 0, SEEK_DATA); data >= 0 && data < end;)
             {
@@ -307,6 +331,7 @@ namespace h3::debug
             if (!file)
                 return calls;
             char magic[8];
+            // The first 8 bytes say that it is one of our files
             if (fread(magic, 1, 8, file) == 8 && memcmp(magic, kMemoryMagic, 8) == 0)
             {
                 CallRecord record;
@@ -319,10 +344,51 @@ namespace h3::debug
 
         PPCFunc* HostFunction(uint32_t address)
         {
+            // Which function of our program belongs to this address?
             for (PPCFuncMapping* mapping = PPCFuncMappings; mapping->host; mapping++)
                 if (mapping->guest == address)
                     return mapping->host;
             return nullptr;
+        }
+
+        // How much memory this process really uses now, in pages. 0 when Linux doesn't say. Only uses functions
+        // that are allowed while a signal is handled
+        uint64_t ResidentPages()
+        {
+            int file = open("/proc/self/statm", O_RDONLY);
+            if (file < 0)
+                return 0;
+            char text[128];
+            ssize_t length = read(file, text, sizeof(text));
+            close(file);
+            // The file has several numbers; the second one is it
+            uint64_t pages = 0;
+            int spaces = 0;
+            for (ssize_t i = 0; i < length && spaces < 2; i++)
+            {
+                if (text[i] == ' ')
+                    spaces++;
+                else if (spaces == 1)
+                    pages = pages * 10 + uint64_t(text[i] - '0');
+            }
+            return pages;
+        }
+
+        constexpr int kExitMemory = 4;  // a child's answer for "it used too much memory"
+        uint64_t g_mostPages;  // a child that uses more than this is ended
+
+        // Ends this process when it uses "bytes" more memory than it does now. A limit of Linux (setrlimit) doesn't
+        // help: the game's 4 GB of addresses are already ours, and only take memory once something is written there
+        void EndWhenMemoryGrows(uint64_t bytes)
+        {
+            g_mostPages = ResidentPages() + bytes / uint64_t(sysconf(_SC_PAGESIZE));
+            // Look every 20 thousandths of a second that the process works
+            signal(SIGPROF, [](int) {
+                if (ResidentPages() > g_mostPages)
+                    _exit(kExitMemory);
+            });
+            itimerval every{ { 0, 20000 }, { 0, 20000 } };
+            setitimer(ITIMER_PROF, &every, nullptr);
         }
 
         // Totals per replacement over all snapshots.
@@ -331,7 +397,8 @@ namespace h3::debug
             uint64_t recorded = 0;  // calls replayed
             uint64_t calls = 0, differed = 0;  // of them, answered natively (not nullopt) and compared
             bool hung = false, crashed = false;
-        uint32_t originalCrashed = 0;  // and where it alone crashes too
+            uint32_t originalCrashed = 0;  // and where it alone crashes too
+            uint32_t full = 0;  // snapshots whose calls needed too much memory to be compared
             uint32_t originalHung = 0;  // snapshots where the original alone hangs too
         };
 
@@ -344,8 +411,10 @@ namespace h3::debug
 
     int ReplayCalls(const std::filesystem::path& directory, const std::string& only)
     {
+        // From now on each of our versions is compared with its original
         setenv("H3_CHECK_NATIVE", "1", 1);
         const std::vector<native::Replacement>& replacements = native::Replacements();
+        // Has somebody asked only for certain functions? By their names or addresses
         auto wanted = [&](const native::Replacement& r) {
             if (only.empty())
                 return true;
@@ -356,6 +425,7 @@ namespace h3::debug
                    list.find("," + std::string(hex) + ",") != std::string::npos;
         };
 
+        // All copies of the memory in that folder
         std::vector<std::filesystem::path> snapshots;
         for (const auto& entry : std::filesystem::directory_iterator(directory))
             if (entry.path().extension() == ".mem")
@@ -369,6 +439,7 @@ namespace h3::debug
 
         std::unordered_map<uint32_t, Totals> totals;
         auto start = std::chrono::steady_clock::now();
+        // One after the other: which calls were recorded with it, sorted by function
         for (const auto& snapshot : snapshots)
         {
             std::vector<CallRecord> calls = LoadCalls(std::filesystem::path(snapshot).replace_extension(".calls"));
@@ -380,12 +451,14 @@ namespace h3::debug
                 any |= wanted(r) && byFunction.count(r.address);
             if (!any)
                 continue;
+            // Put the memory back to how it was
             if (!LoadSnapshot(snapshot))
             {
                 fprintf(stderr, "[replay] couldn't load %s\n", snapshot.string().c_str());
                 return 1;
             }
             native::tags::OnTagsLoaded();
+            // Then try each function that we have rewritten, and that was called here
             for (const native::Replacement& r : replacements)
             {
                 auto found = byFunction.find(r.address);
@@ -396,11 +469,11 @@ namespace h3::debug
                     continue;
                 // Runs every recorded call in a child (stores and hangs stay
                 // contained); originalOnly runs the originals alone.
-                struct Outcome { bool ok; ChildResult result; bool hung; };
+                struct Outcome { bool ok; ChildResult result; bool hung; bool full; };
                 auto runChild = [&](bool originalOnly) -> Outcome {
                 int fds[2];
                 if (pipe(fds) != 0)
-                    return { false, { 0, 0 }, false };
+                    return { false, { 0, 0 }, false, false };
                 fflush(stdout);
                 fflush(stderr);
                 pid_t child = fork();
@@ -421,6 +494,16 @@ namespace h3::debug
                     // stale wide-window state) costs this twice.
                     const char* limit = getenv("H3_REPLAY_SECONDS");
                     alarm(limit ? unsigned(atoi(limit)) : 10);
+                    // A function that never ends can also fill the computer's memory before the alarm
+                    // rings: with what it writes, and with the notes about that. Then Linux would end the
+                    // whole replay, not only this child. So the child ends itself at 1 GB more than now
+                    // (H3_REPLAY_MEMORY_MB: another number)
+                    const char* most = getenv("H3_REPLAY_MEMORY_MB");
+                    EndWhenMemoryGrows((most ? uint64_t(atoi(most)) : 1024) << 20);
+                    // And no picture of its memory (a "core dump") when it crashes: some are expected to, and
+                    // writing one takes seconds. To Linux the odd size 1 means "none"
+                    rlimit noDump{ 1, 1 };
+                    setrlimit(RLIMIT_CORE, &noDump);
                     for (const CallRecord* call : found->second)
                     {
                         alignas(0x40) PPCContext ctx{};
@@ -428,9 +511,11 @@ namespace h3::debug
                         // A zeroed csr makes enableFlushMode() write MXCSR with every
                         // exception unmasked (SIGFPE on the next inexact op): seed it
                         // from the host, as a guest thread's context is.
+                        // Call it. The check inside compares it with the original
                         ctx.fpscr.csr = ctx.fpscr.getcsr();
                         function(ctx, g_base);
                     }
+                    // We are in a child process: tell the parent how it went, and end
                     ChildResult result{ 0, 0 };
                     std::lock_guard lock(native::NativeCheck::ListMutex());
                     for (const native::NativeCheck* check : native::NativeCheck::List())
@@ -443,6 +528,7 @@ namespace h3::debug
                     fflush(stderr);
                     _exit(0);
                 }
+                // The parent: wait for the result. A child that hangs is ended by its alarm
                 close(fds[1]);
                 ChildResult result{ 0, 0 };
                 ssize_t got = read(fds[0], &result, sizeof(result));
@@ -450,8 +536,11 @@ namespace h3::debug
                 int status = 0;
                 waitpid(child, &status, 0);
                 bool hung = WIFSIGNALED(status) && WTERMSIG(status) == SIGALRM;
-                return { got == ssize_t(sizeof(result)), result, hung };
+                bool full = WIFEXITED(status) && WEXITSTATUS(status) == kExitMemory;
+                return { got == ssize_t(sizeof(result)), result, hung, full };
                 };
+                // The result of this child: add it to those of the function's other copies of the
+                // memory
                 Outcome outcome = runChild(false);
                 Totals& t = totals[r.address];
                 t.recorded += found->second.size();
@@ -474,6 +563,9 @@ namespace h3::debug
                     else
                         t.hung = true;
                 }
+                else if (outcome.full)
+                    // It needed too much memory. That says nothing about right or wrong
+                    t.full++;
                 else
                 {
                     // Or the original crashes too: recordings don't hold
@@ -486,6 +578,7 @@ namespace h3::debug
             }
         }
 
+        // At the end: one line for each function
         double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
         int failed = 0;
         for (const native::Replacement& r : replacements)
@@ -509,12 +602,14 @@ namespace h3::debug
                                               : "ok";
             printf("  %-48s %6llu calls, %llu differed  %s", r.name, (unsigned long long)t.calls,
                 (unsigned long long)t.differed, verdict);
-            if (t.recorded > t.calls && !t.originalHung && !t.originalCrashed)
+            if (t.recorded > t.calls && !t.originalHung && !t.originalCrashed && !t.full)
                 printf(" (%llu fell back)", (unsigned long long)(t.recorded - t.calls));
             if (t.originalHung)
                 printf(" (original hangs on %u snapshot(s): stale state, not compared)", t.originalHung);
             if (t.originalCrashed)
                 printf(" (original crashes on %u snapshot(s): not compared)", t.originalCrashed);
+            if (t.full)
+                printf(" (too much memory on %u snapshot(s): not compared)", t.full);
             printf("\n");
             failed += t.hung || t.crashed || t.differed;
         }

@@ -1,3 +1,6 @@
+// In short: Falling leaves take random numbers while the picture is drawn. This makes them
+// independent of the PC's speed, so that a film is the same each time.
+//
 // The leaf systems (TLS 380, "leaf system": falling leaves) live in the
 // game state but are updated on the render side: a callback table at
 // 0x8273E3D4 has the render thread's frame callbacks (from sub_8246969C)
@@ -39,11 +42,13 @@ void h3::hooks::WaitForLeafUpdate()
     static uint64_t seen = 0;
     if (!film)
         return;
+    // No leaves for a second: this level has none, so don't wait
     if (NowMs() - g_leafLastMs.load() > 1000)
     {
         seen = g_leafFrames.load();
         return;
     }
+    // Wait until the leaves have moved once more, but not longer than 0.1 seconds
     auto end = std::chrono::steady_clock::now() + std::chrono::milliseconds(100);
     while (g_leafFrames.load() <= seen && std::chrono::steady_clock::now() < end)
         std::this_thread::yield();

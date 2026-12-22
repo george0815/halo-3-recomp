@@ -1,3 +1,5 @@
+// In short: Small everyday functions of the system: texts, comparing and filling memory.
+//
 // xboxkrnl Rtl exports: strings, memory helpers, XEX headers. Reference:
 // Xenia's xboxkrnl_rtl.cc.
 
@@ -87,12 +89,14 @@ PPC_FUNC(__imp__RtlImageXexHeaderField)
     uint32_t key = ctx.r4.u32;
     uint32_t count = GuestRef<uint32_t>(header + 0x14);
     ctx.r3.u64 = 0;
+    // Look at one entry after the other: 8 bytes each, a key and a value
     for (uint32_t i = 0; i < count; i++)
     {
         uint32_t entry = header + 0x18 + i * 8;
         if (GuestRef<uint32_t>(entry) != key)
             continue;
         uint32_t value = GuestRef<uint32_t>(entry + 4);
+        // The end of the key says what the value is: itself, or where to find it
         switch (key & 0xFF)
         {
         case 0x00: ctx.r3.u64 = value; break;
@@ -146,6 +150,8 @@ namespace
 // void RtlTimeToTimeFields(PLARGE_INTEGER time, PTIME_FIELDS fields)
 PPC_FUNC(__imp__RtlTimeToTimeFields)
 {
+    // The time is one number: how many ten-millionths of a second have passed since 1601. First the
+    // days, then the rest of the day
     int64_t ticks = int64_t(uint64_t(GuestRef<uint64_t>(ctx.r3.u32)));
     uint32_t fields = ctx.r4.u32;
     int64_t days = ticks / kTicksPerDay;
@@ -171,12 +177,14 @@ PPC_FUNC(__imp__RtlTimeFieldsToTime)
     unsigned month = GuestRef<uint16_t>(fields + 2), day = GuestRef<uint16_t>(fields + 4);
     unsigned hour = GuestRef<uint16_t>(fields + 6), minute = GuestRef<uint16_t>(fields + 8);
     unsigned second = GuestRef<uint16_t>(fields + 10), millisecond = GuestRef<uint16_t>(fields + 12);
+    // Is there such a date at all?
     if (year < 1601 || month < 1 || month > 12 || day < 1 || day > 31 || hour > 23 || minute > 59 || second > 59 ||
         millisecond > 999)
     {
         ctx.r3.u64 = 0;
         return;
     }
+    // Count the days, then the milliseconds of the day, and put both together
     int64_t days = DaysFromCivil(year, month, day) + kDaysTo1970;
     int64_t ms = ((int64_t(hour) * 60 + minute) * 60 + second) * 1000 + millisecond;
     GuestRef<uint64_t>(ctx.r4.u32) = uint64_t(days * kTicksPerDay + ms * kTicksPerMillisecond);

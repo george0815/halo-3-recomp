@@ -1,3 +1,5 @@
+// In short: A setting that unlocks all missions of the campaign.
+//
 // "Unlock all missions" (settings.ini [debug] unlock_all_levels): marks every
 // campaign mission as unlocked in the game's in-memory player profiles, so
 // the campaign lobby's mission list offers all of them.

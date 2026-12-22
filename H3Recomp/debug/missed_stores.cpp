@@ -56,6 +56,7 @@ namespace h3::native
                 mprotect(g_base, kGuestMemorySize, PROT_READ | PROT_WRITE);
                 return;
             }
+            // Keep a copy of the page before it is changed, then allow the change
             Page& page = g_pages[g_count++];
             page.address = address;
             page.watched = g_active;
@@ -66,6 +67,7 @@ namespace h3::native
 
         void BeginPhase()
         {
+            // Everything that was opened is locked again
             if (g_overflow)
                 mprotect(g_base, kGuestMemorySize, PROT_READ);
             else
@@ -83,6 +85,7 @@ namespace h3::native
         {
             for (uint32_t i = 0; i < g_count; i++)
             {
+                // Compare each page with its copy
                 const Page& page = g_pages[i];
                 const uint8_t* now = g_base + page.address;
                 if (!page.watched || memcmp(now, page.bytes, kPage) == 0)
@@ -90,6 +93,8 @@ namespace h3::native
                 for (uint32_t offset = 0; offset < kPage; offset++)
                 {
                     uint32_t address = page.address + offset;
+                    // Leave out the function's own piece of the stack: what is there doesn't matter to
+                    // anybody else
                     bool own = address < stackPointer && address >= stackPointer - kStackBelow;
                     bool home = address - stackPointer >= kHomeStart && address - stackPointer < kHomeEnd;
                     if (now[offset] != page.bytes[offset] && !own && !home)
@@ -101,10 +106,12 @@ namespace h3::native
 
     void EnableMissedStores()
     {
+        // Room for the copies. Without it, the check stays off
         void* pages = mmap(nullptr, sizeof(Page) * kMaxPages, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
         if (pages == MAP_FAILED || sysconf(_SC_PAGESIZE) != kPage)
             return;
         g_pages = static_cast<Page*>(pages);
+        // From now on, OnFault is called whenever somebody writes to a locked page
         struct sigaction action{};
         action.sa_flags = SA_SIGINFO;
         action.sa_sigaction = OnFault;
@@ -124,6 +131,8 @@ namespace h3::native
 
     void EndBody(uint32_t stackPointer)
     {
+        // What our version has stored directly was done by the functions that it calls. Note it, then
+        // undo it all
         g_active = false;
         g_busy = false;
         g_skip = g_overflow;
@@ -147,10 +156,12 @@ namespace h3::native
     {
         g_active = false;
         g_busy = false;
+        // Too much has changed to keep up with it: say nothing
         if (g_overflow || g_skip)
             return true;
         bool same = true;
         auto isCovered = [&](uint32_t address) { return covered && covered(stores, address); };
+        // The original has changed something that we have neither noted nor done
         EachChange(stackPointer, [&](uint32_t address, uint8_t before, uint8_t now) {
             if (isCovered(address) || g_callees.count(address))
                 return;
@@ -159,6 +170,7 @@ namespace h3::native
                     stackPointer, before, now);
             same = false;
         });
+        // And the other way round: something that our version has done isn't as the original leaves it
         for (const auto& [address, value] : g_callees)
         {
             if (isCovered(address) || g_base[address] == value)

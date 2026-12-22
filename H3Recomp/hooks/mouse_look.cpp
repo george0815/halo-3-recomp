@@ -1,3 +1,6 @@
+// In short: Looking around with the mouse. Its movement goes straight into the view, instead of
+// pretending to be the stick of a controller.
+//
 // Native mouse look (private/re/mouse_look.md). The look function,
 // sub_82211EA8 (MCC FUN_140448a70), turns a player's right stick into this
 // tick's change of view through a response curve and an acceleration ramp,
@@ -78,6 +81,7 @@ namespace
     bool Seated(const PPCContext& ctx, uint32_t user)
     {
         using h3::GuestRef;
+        // From the player to their character: the list of players' controls (236 bytes each) names it
         uint32_t globals = GuestRef<uint32_t>(ctx.r13.u32);
         if (globals == 0)
             return false;
@@ -88,6 +92,7 @@ namespace
         uint32_t unit = GuestRef<uint32_t>(controls + user * 236 + 16);
         if (unit == 0xFFFFFFFF)
             return false;
+        // Where the character's data is
         uint32_t data = GuestRef<uint32_t>(objects + 68);
         uint32_t object = data ? uint32_t(GuestRef<uint32_t>(data + (unit & 0xFFFF) * 16 + 12)) : 0;
         if (object == 0)
@@ -97,6 +102,7 @@ namespace
         if (log && logged++ % 120 == 0)
             fprintf(stderr, "[mouse] player %u unit %08X object %08X parent %08X seat %d\n", user, unit, object,
                 uint32_t(GuestRef<uint32_t>(object + 16)), int(int16_t(GuestRef<uint16_t>(object + 582))));
+                // It sits when it is on another object (+16) and has a seat there (+582)
                 return GuestRef<uint32_t>(object + 16) != 0xFFFFFFFF && int16_t(GuestRef<uint16_t>(object + 582)) != -1;
     }
 
@@ -234,6 +240,7 @@ PPC_FUNC(sub_82211EA8)
     static const char* list = h3::EnvString("H3_LOG_LOOK");
     static std::vector<uint32_t> calls;
     static bool parsed = false;
+    // For the log: which calls to write down (numbers with commas between them)
     if (!parsed)
     {
         parsed = true;
@@ -280,6 +287,7 @@ PPC_FUNC(sub_82211EA8)
         // Research: the look function's output halfword +32 (zoom level?).
         static int lastOut32 = 99;
         int out32 = args[2] ? int(int16_t(h3::GuestRef<uint16_t>(args[2] + 32))) : 99;
+        // For the log: write a line whenever one of these three changes
         if (logRate && out32 != lastOut32)
         {
             fprintf(stderr, "[weapon] call %u output +32 = %d\n", calls, out32);
@@ -299,6 +307,8 @@ PPC_FUNC(sub_82211EA8)
     }
     // The zoom's share of the mouse scale (1 unzoomed): the field of view
     // now over the last one seen unzoomed.
+    // A weapon's sight makes the picture larger. So the mouse has to turn the view less, by as much as
+    // the picture is larger
     static float unzoomedFov = 0;
     float zoomScale = 1.0f;
     if (user == 0)
@@ -312,9 +322,12 @@ PPC_FUNC(sub_82211EA8)
     if (mouse)
     {
         float yaw, pitch;
+        // How far has the mouse moved since the last time? Already in radians
         h3::input::TakeMouseLook(yaw, pitch);
         if (yaw != 0 || pitch != 0)
         {
+            // In a vehicle there is a setting of its own. And some weapons don't let one turn fast:
+            // that holds for the mouse, too
             float vehicle = Seated(ctx, user) ? h3::config::Active().controls.vehicleMouseSensitivity : 1.0f;
             float yawScale = std::min({ 1.0f, 2 * t_weaponRate / kDefaultYawRate, zoomScale }) * vehicle;
             float pitchScale = std::min({ 1.0f, t_weaponRate / kDefaultPitchRate, zoomScale }) * vehicle;
@@ -323,10 +336,12 @@ PPC_FUNC(sub_82211EA8)
                 fprintf(stderr, "[mouse] yaw %.5f pitch %.5f, weapon rate %.4f, zoom %.3f (fov %.4f of %.4f%s)%s -> scale %.3f / %.3f\n", yaw,
                     pitch, t_weaponRate, zoomScale, Player1Fov(ctx), unzoomedFov, g_player1Zoomed.load() ? ", zoomed" : "",
                     vehicle != 1.0f ? " (seated)" : "", yawScale, pitchScale);
+            // Add it to what the original has worked out for the controller's stick
             h3::GuestRef<float>(args[2] + kOutputYaw) = float(h3::GuestRef<float>(args[2] + kOutputYaw)) + yaw * yawScale;
             h3::GuestRef<float>(args[2] + kOutputPitch) = float(h3::GuestRef<float>(args[2] + kOutputPitch)) + pitch * pitchScale;
         }
     }
+    // The rest is only for the log: compare what the function was given with the time before
     if (calls.empty() || user != 0)
         return;
     static uint32_t count = 0;

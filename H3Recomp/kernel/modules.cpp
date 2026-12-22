@@ -1,3 +1,5 @@
+// In short: Loads the game's program and the libraries that belong to it into its memory.
+//
 // Title module loader: the executable and the DLLs it loads with
 // XexLoadImage. Reference: Xenia's user_module.cc, xex_module.cc and
 // kernel_state.cc (LoadUserModule).
@@ -160,6 +162,7 @@ namespace h3::kernel
             if (header == nullptr)
                 return true;
 
+            // The names of the libraries that it needs. Each fills a multiple of four bytes
             std::vector<std::string_view> names;
             auto* strings = reinterpret_cast<const char*>(header + 1);
             for (size_t offset = 0; names.size() < header->numImports;)
@@ -168,6 +171,7 @@ namespace h3::kernel
                 offset += (names.back().size() + 1 + 3) & ~size_t(3);
             }
 
+            // Is this address in a part with code?
             auto inCode = [&](uint32_t address)
             {
                 return std::ranges::any_of(image.sections, [&](const auto& section)
@@ -177,12 +181,14 @@ namespace h3::kernel
             };
 
             auto* library = reinterpret_cast<const Xex2ImportLibrary*>(strings + header->sizeOfStringTable);
+            // Look at one library after the other. The first two are the console's system, which is us
             for (std::string_view name : names)
             {
                 auto* descriptors = reinterpret_cast<const Xex2ImportDescriptor*>(library + 1);
                 bool kernel = name == "xboxkrnl.exe";
                 bool xam = name == "xam.xex";
                 Module* dependency = nullptr;
+                // Any other one is a file of the game: load it first
                 if (!kernel && !xam)
                 {
                     dependency = LoadDependency(name, ctx);
@@ -290,6 +296,7 @@ namespace h3::kernel
     {
         std::lock_guard lock(g_mutex);
 
+        // Is it loaded already? Then only count
         std::string_view name = guestPath.substr(guestPath.find_last_of("\\:") + 1);
         if (Module* module = FindModule(name))
         {
@@ -297,6 +304,7 @@ namespace h3::kernel
             return module;
         }
 
+        // Read the file
         auto path = ResolveGuestPath(guestPath);
         if (!path)
         {
@@ -312,6 +320,7 @@ namespace h3::kernel
             return nullptr;
         }
 
+        // Its code must have been translated beforehand: we can't do that while the game runs
         const RecompiledModule* recompiled = FindRecompiledModule(image);
         if (recompiled == nullptr)
         {

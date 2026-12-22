@@ -1,8 +1,11 @@
-// Cinematic tag lookups, decompiled to read the host tag cache
-// (docs/ROADMAP.md 6.3 milestone A; replace.h for the mechanism).
+// Scenes that are played like a film (cinematics): their music, and where they are.
 //
-// The scenario lists its cinematics ('cine'); each has scenes ('cisc'),
-// each scene shots (0xA4 bytes), each shot music/foley cues (0x18 bytes).
+// The level's file has a list of its films. Each has scenes, each scene has shots (from one cut to the next), and each
+// shot has a list of music that begins in it.
+//
+// These functions read the definitions ("tags") from the copy that this project has unpacked into C++ structures, not from
+// the game's own memory. When our copy can't answer, they let the original function handle it.
+// H3Native/README.md explains how to read these functions; names are guesses.
 
 #ifdef H3_HAVE_TAG_LAYOUTS
 
@@ -15,15 +18,16 @@ namespace
     constexpr uint32_t kNone = 0xFFFFFFFF;
 }
 
-// cinematic_get_shot_music(r3 cinematic index, r4 scene, r5 shot, r6 cue)
-// -> the datum of that cue's music/foley sound, or NONE if an index is out
-// of range or a reference is NONE. The original doesn't range-check the
-// cinematic index.
+// Gives a piece of music that begins in a shot.
+//   In:  r3 film; r4 scene; r5 shot; r6 which one
+//   Out: r3 = sound, or NONE
+// (name unconfirmed)
 H3_REPLACE_INT(82240F28, cinematic_get_shot_music, {
     const host::scenario_tag* scenario = h3::native::tags::GlobalScenario();
     if (!scenario)
         return std::nullopt;
     const auto& cinematics = scenario->scenario.cinematics;
+    // The film
     uint32_t cinematicIndex = ctx.r3.u32;
     if (cinematicIndex >= uint32_t(cinematics.count))
         return std::nullopt;
@@ -34,12 +38,14 @@ H3_REPLACE_INT(82240F28, cinematic_get_shot_music, {
     if (!cinematic)
         return std::nullopt;
 
+    // The scene
     int32_t sceneIndex = int32_t(ctx.r4.u32);
     const auto& scenes = cinematic->cinematic.scenes;
     if (sceneIndex < 0 || sceneIndex >= scenes.storedCount)
         return kNone;
     if (sceneIndex >= scenes.count)
         return std::nullopt;
+    // The entry only names the scene; the scene itself is a definition of its own, and may be missing
     uint32_t sceneDatum = scenes[sceneIndex].scene.datum;
     if (sceneDatum == kNone)
         return kNone;
@@ -47,12 +53,14 @@ H3_REPLACE_INT(82240F28, cinematic_get_shot_music, {
     if (!scene)
         return std::nullopt;
 
+    // The shot
     int32_t shotIndex = int32_t(ctx.r5.u32);
     const auto& shots = scene->cinematic_scene.shots;
     if (shotIndex < 0 || shotIndex >= shots.storedCount)
         return kNone;
     if (shotIndex >= shots.count)
         return std::nullopt;
+    // The music
     int32_t cueIndex = int32_t(ctx.r6.u32);
     const auto& music = shots[shotIndex].music;
     if (cueIndex < 0 || cueIndex >= music.storedCount)
@@ -65,12 +73,11 @@ H3_REPLACE_INT(82240F28, cinematic_get_shot_music, {
 #endif
 
 #ifdef H3_HAVE_TAG_LAYOUTS
-// cinematic_get_scene(r3 cinematic index or cortana effect datum, r4 scene)
-// -> guest address of the scene tag ('cisc', group unchecked), or 0: for a
-// scenario cinematic in range, its scenes entry (0 for an out-of-range
-// scene or a NONE reference); otherwise 0 for NONE and indexes 0-1000,
-// and for any other value the 'crte' tag it names (else 0) gives its
-// Cinematic Scene.
+
+// Gives a scene of a film. Cortana's or the Gravemind's visions are also such scenes, but stand alone.
+//   In:  r3 number of the film, or the vision itself; r4 which scene
+//   Out: r3 = address of the scene, or 0
+// (name unconfirmed)
 H3_REPLACE_INT(82301180, cinematic_get_scene, {
     constexpr uint32_t kCortanaEffectGroup = host::cortana_effect_definition_tag::kGroup;
     const host::scenario_tag* scenario = h3::native::tags::GlobalScenario();
@@ -80,6 +87,7 @@ H3_REPLACE_INT(82301180, cinematic_get_scene, {
     const auto& cinematics = scenario->scenario.cinematics;
     uint32_t scene = kNone;
     bool fromCinematic = false;
+    // Is it the number of a film?
     if (index >= 0 && index < cinematics.storedCount)
     {
         if (index >= cinematics.count)
@@ -93,6 +101,7 @@ H3_REPLACE_INT(82301180, cinematic_get_scene, {
             if (!cinematic)
                 return std::nullopt;
             int32_t sceneIndex = int32_t(ctx.r4.u32);
+            // The scene has to be one that the cinematic has
             const auto& scenes = cinematic->cinematic.scenes;
             if (sceneIndex < 0 || sceneIndex >= scenes.storedCount)
                 return 0u;
@@ -102,6 +111,7 @@ H3_REPLACE_INT(82301180, cinematic_get_scene, {
             fromCinematic = true;
         }
     }
+    // No: then it must be a vision ("cortana effect"). Is that what this number means?
     if (!fromCinematic)
     {
         if (index == -1 || (index >= 0 && index <= 1000))
@@ -121,6 +131,7 @@ H3_REPLACE_INT(82301180, cinematic_get_scene, {
     }
     if (scene == kNone)
         return 0u;
+    // And where is that definition in memory?
     uint32_t address = h3::native::tags::TagSlotAddress(scene & 0xFFFF);
     return address ? std::optional<uint32_t>(address) : std::nullopt;
 })

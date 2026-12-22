@@ -1,3 +1,6 @@
+// In short: The game's random numbers begin with a number from the clock, so each run is different.
+// For tests this can begin with a fixed one, so that two runs can be compared.
+//
 // H3_RANDOM_SEED=<n>: makes the game's clock-based random seeds the same
 // run after run, so two replays of a film can be compared word by word
 // (docs/ROADMAP.md 6.1; XNetRandom honors the same switch, kernel/xnet.cpp).

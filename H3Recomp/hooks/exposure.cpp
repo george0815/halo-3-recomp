@@ -1,3 +1,6 @@
+// In short: Like an eye, the picture gets used to light and darkness after a moment. At 60 pictures
+// per second that went twice as fast; this brings back the right speed.
+//
 // Auto exposure adaptation at 60 ticks per second (one of MCC's 60 Hz
 // content fixes, hooks::ContentFixes(); hooks/tick_rate.h).
 //
@@ -76,6 +79,7 @@ PPC_FUNC_IMPL(__imp__sub_8216AE48);
 // 30 Hz tick, at most 1; 1 without the content fixes).
 PPC_FUNC(sub_8216AE48)
 {
+    // How many ticks have passed since the last picture?
     uint32_t tick = GameTick(ctx);
     g_rateScale = 1.0f;
     if (h3::hooks::ContentFixes())
@@ -83,6 +87,8 @@ PPC_FUNC(sub_8216AE48)
         static uint32_t lastTick = 0;
         uint32_t ticks = tick > lastTick ? tick - lastTick : 1u;
         lastTick = tick;
+        // The console had one picture per tick of 1/30 second. With shorter ticks, only do a part of
+        // the step
         int perTick = h3::hooks::TicksPerOriginalTick();
         g_rateScale = float(std::min<uint32_t>(ticks, uint32_t(perTick))) / float(perTick);
     }
@@ -98,6 +104,7 @@ PPC_FUNC(sub_8216B4B8)
     static const bool log = h3::EnvFlag("H3_LOG_EXPOSURE");
     if (log)
     {
+        // Count the calls, and write a line for every 600
         uint32_t tick = GameTick(ctx);
         static uint32_t calls = 0, firstTick = 0;
         if (calls++ == 0 || tick < firstTick)
@@ -106,6 +113,7 @@ PPC_FUNC(sub_8216B4B8)
             fprintf(stderr, "[exposure] %u updates over %u ticks\n", calls, tick - firstTick);
     }
     __imp__sub_8216B4B8(ctx, base);
+    // Put the setting back that we have changed for this call
     if (g_patchedRate)
     {
         h3::GuestRef<float>(g_patchedRate) = g_originalRate;

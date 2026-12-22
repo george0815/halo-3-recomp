@@ -1,3 +1,5 @@
+// In short: Reads the game's own letters, so that the launcher looks like the game's menus.
+//
 // Halo 3 font package reader and text drawing (halo_font.h).
 
 #include "halo_font.h"
@@ -79,10 +81,12 @@ namespace h3::launcher
         // Matches the game's decoder (sub_821F26A0).
         QImage DecodeGlyph(const uint8_t* data, size_t size, int width, int height)
         {
+            // A letter is a picture that only says how solid each dot is
             QImage image(std::max(width, 1), std::max(height, 1), QImage::Format_Alpha8);
             image.fill(0);
             const size_t total = size_t(width) * size_t(height);
             size_t pixel = 0;
+            // The dots come line by line; this adds so many equal ones
             auto put = [&](uchar alpha, size_t count)
             {
                 for (size_t i = 0; i < count && pixel < total; i++, pixel++)
@@ -91,6 +95,7 @@ namespace h3::launcher
             for (size_t i = 0; i < size && pixel < total; i++)
             {
                 uint8_t code = data[i];
+                // One byte stands for one or more dots. Its two highest bits say how it is meant
                 uint32_t count = code & 0x3F;
                 switch (code >> 6)
                 {
@@ -103,9 +108,11 @@ namespace h3::launcher
                     else
                         put(0, count);
                     break;
+                // So many solid ones
                 case 1:
                     put(Alpha3(7), count);
                     break;
+                // One that is partly solid, and then several that are solid or empty
                 case 2:
                 {
                     put(Alpha3((code >> 3) & 7), 1);
@@ -116,6 +123,7 @@ namespace h3::launcher
                         put(0, 9 - tail);
                     break;
                 }
+                // Two that are partly solid
                 case 3:
                     put(Alpha3((code >> 3) & 7), 1);
                     put(Alpha3(code & 7), 1);
@@ -167,12 +175,15 @@ namespace h3::launcher
         // Masks are drawn into a scratch image, then the color is filled
         // through them (SourceIn), so any color works with one set of masks.
         constexpr int kPad = 4;  // room for glyphs that overhang their advance
+        // First draw the text into a picture of its own, in white, and then color it
         QImage scratch(Width(text) + 2 * kPad, Height() + 2 * kPad, QImage::Format_ARGB32_Premultiplied);
         scratch.fill(Qt::transparent);
         {
             QPainter layer(&scratch);
             int pen = kPad;
             char32_t previous = 0;
+            // Letter by letter, each a bit further to the right. Some pairs of letters want to be
+            // closer together ("kerning")
             for (char32_t character : text.toUcs4())
             {
                 const Glyph* glyph = Find(character);
@@ -194,6 +205,7 @@ namespace h3::launcher
     // into QImage masks.
     bool FontPackage::Load(const QString& path, QString* error)
     {
+        // However it goes wrong: say why, and have no fonts
         auto fail = [&](const QString& reason)
         {
             if (error)
@@ -210,6 +222,8 @@ namespace h3::launcher
             return fail(QStringLiteral("%1 isn't a Halo 3 font package").arg(path));
 
         // Font headers.
+        // For each font: its name, how high its letters are, and which pairs of letters want to be
+        // closer together
         uint32_t fontCount = std::min<uint32_t>(read.U32(4), kMaxFonts);
         fonts_.assign(fontCount, HaloFont());
         for (uint32_t i = 0; i < fontCount; i++)
@@ -234,6 +248,8 @@ namespace h3::launcher
 
         // Glyph blocks: every glyph's key names its font.
         uint32_t blockCount = read.U32(kBlockCountField);
+        // The letters are in blocks. For each one: how far to go on to the right, where to begin, and
+        // its picture
         for (uint32_t b = 0; b < blockCount; b++)
         {
             size_t block = (b + 1) * kBlockSize;

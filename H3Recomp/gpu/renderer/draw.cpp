@@ -1,3 +1,6 @@
+// In short: Draws triangles. Each order of the game becomes one for the PC's graphics card, with
+// everything that belongs to it: programs, pictures, corners.
+//
 // Draws. Each guest draw packet becomes a PendingDraw: a host pipeline for
 // the current shaders and render state, the shader constants, the vertex
 // data it reads (copied out of guest memory), its indices (converted to
@@ -258,6 +261,7 @@ namespace h3::gpu::renderer::internal
             oldest.clear();
             // Buffers no frame has wanted for a while (left over from a
             // loading screen or a heavier scene) go.
+            // Give back what hasn't been used for some time
             std::erase_if(g_freeTransfers, [](const TransferBuffer& transfer) {
                 if (g_swaps - transfer.freedFrame <= kTransferIdleFrames)
                     return false;
@@ -270,6 +274,7 @@ namespace h3::gpu::renderer::internal
                     bytes += transfer.size;
                 return bytes;
             };
+            // Still too many: the largest one goes first
             while (g_freeTransfers.size() > kMaxFreeTransfers || (!g_freeTransfers.empty() && freeBytes() > kMaxFreeTransferBytes))
             {
                 auto largest = std::max_element(g_freeTransfers.begin(), g_freeTransfers.end(),
@@ -553,6 +558,7 @@ namespace h3::gpu::renderer::internal
             {
                 // New or changed: new space (what earlier flushes read stays
                 // as it was until the GPU is done with it).
+                // It has changed, or is new: find a place for it. The old one stays
                 uint32_t space;
                 if (!AllocateResident(AlignUp(bytes, kResidentAlign), space))
                 {
@@ -602,6 +608,7 @@ namespace h3::gpu::renderer::internal
         // kResidentIdleFrames frames retires ranges no draw used in that long.
         void EndFrameResident()
         {
+            // The graphics card is done with these places now
             std::erase_if(g_residentRetired, [](const RetiredSpace& space) {
                 if (g_swaps - space.frame <= kTransferAge)
                     return false;
@@ -671,14 +678,17 @@ namespace h3::gpu::renderer::internal
             static const bool noReuse = EnvFlag("H3_NO_CONSTANT_REUSE");
             const std::vector<uint32_t>& compact = info.compactConstants;
             const uint32_t* layout = compact.empty() ? nullptr : compact.data();
+            // Which values does the shader need? Often only some
             count = layout ? uint32_t(compact.size()) * 4 : std::min(info.floatConstantCount * 4, kStageConstants);
             count = AlignUp(std::max(count, kMinSnapshotFloats), kMinSnapshotFloats);
             ConstantSnapshot& last = g_lastSnapshot[stage];
             uint32_t generation = AluConstantGeneration(stage);
             bool sameLayout = last.valid && last.layout == layout && count <= last.count;
+            // Nothing has been changed since the last time: use the same copy
             if (!noReuse && sameLayout && last.generation == generation)
                 return last.offset;
             const uint32_t* data = AluConstantsHost() + stage * kStageConstants;
+            // Collect only the needed ones
             if (layout)
             {
                 constexpr uint32_t kFloatsPerConstant = 4;
@@ -686,11 +696,13 @@ namespace h3::gpu::renderer::internal
                     memcpy(g_gathered[stage] + k * kFloatsPerConstant, data + compact[k] * kFloatsPerConstant, kFloatsPerConstant * 4);
                 data = g_gathered[stage];
             }
+            // Something was changed, but the values are the same
             if (!noReuse && sameLayout && memcmp(g_lastSnapshotData[stage], data, size_t(count) * 4) == 0)
             {
                 last.generation = generation;
                 return last.offset;
             }
+            // Make a new copy
             uint32_t offset;
             uint32_t* out;
             if (g_uniformConstants)
@@ -725,6 +737,7 @@ namespace h3::gpu::renderer::internal
         // them. Keeps a copy of the last draw with debug variants (F10 captures).
         void QueueDraw(std::unique_ptr<PendingDraw> draw)
         {
+            // For looking for errors: keep the last draw
             const shader::ShaderInfo* infos[2] = { &g_vertexShader->info, &g_pixelShader->info };
             g_lastDebugVariants = infos[1]->debugVariants;
             if (g_lastDebugVariants)
@@ -741,6 +754,8 @@ namespace h3::gpu::renderer::internal
                 g_pending.push_back(std::move(draw));
                 return;
             }
+            // Where the values of both shaders begin. The next draw often has the same, and then
+            // shares this, too
             uint32_t bases[2], count;
             bases[0] = SnapshotConstants(0, *infos[0], count) / 4;
             bases[1] = SnapshotConstants(1, *infos[1], count) / 4;
@@ -779,6 +794,7 @@ namespace h3::gpu::renderer::internal
         // rectangles all become triangle lists). False if unsupported.
         bool HostTopology(uint32_t primitive, SDL_GPUPrimitiveType& topology)
         {
+            // Quads, fans and so on don't exist for our graphics card: they become triangles
             switch (primitive)
             {
             case kPrimPointList: topology = SDL_GPU_PRIMITIVETYPE_POINTLIST; return true;
@@ -806,14 +822,17 @@ namespace h3::gpu::renderer::internal
         // Writes the initiator's count (top 16 bits) of them to indices.
         void ReadGuestIndices(uint32_t* indices, uint32_t initiator, uint32_t indexBase, uint32_t dmaSize)
         {
+            // How many, and with which number to begin
             uint32_t count = initiator >> 16;
             uint32_t offset = ReadRegister(kRegVgtIndxOffset);
+            // There is no list: simply 0, 1, 2 and so on
             if (((initiator >> 6) & 3) != 0 || indexBase == 0)
             {
                 for (uint32_t i = 0; i < count; i++)
                     indices[i] = i + offset;
                 return;
             }
+            // The numbers in the list have 16 or 32 bits, and their bytes may be the other way round
             bool wide = (initiator >> 11) & 1;
             uint32_t endian = dmaSize >> 30;
             for (uint32_t i = 0; i < count; i++)
@@ -951,6 +970,8 @@ namespace h3::gpu::renderer::internal
                 bool reusable = !noReuse && fetch.dwords >= kMinReuseDwords;
                 uint64_t hash = 0;
                 bool hashed = false;
+                // Was the same data sent before in this picture? Compare the contents, which may have
+                // changed
                 if (reusable)
                 {
                     auto earlier = g_frameRanges.find(key);
@@ -996,10 +1017,12 @@ namespace h3::gpu::renderer::internal
             RenderTarget* target = ColorTargetAt(EdramBase(ReadRegister(kRegRbDepthInfo)));
             if (!target)
                 return;
+            // The points with the color are in the game's memory
             VertexFetch fetch = ReadVertexFetch(0);
             uint32_t count = initiator >> 16;
             if (!fetch.valid || count < 3 || fetch.dwords < count * kClearVertexFloats)
                 return;
+            // It isn't a color at all
             float color[4] = { VertexFloat(fetch, 3), VertexFloat(fetch, 4), VertexFloat(fetch, 5), VertexFloat(fetch, 6) };
             for (float c : color)
                 if (!std::isfinite(c))
@@ -1008,6 +1031,7 @@ namespace h3::gpu::renderer::internal
             uint32_t surfaceMsaa = SurfaceMsaa();
             int32_t gridX = int32_t(GridX(surfaceMsaa)), gridY = int32_t(GridY(surfaceMsaa));
             Flush();
+            // Each three points are a rectangle
             for (uint32_t v = 0; v + 2 < count; v += 3)
             {
                 float xs[3], ys[3];
@@ -1032,6 +1056,7 @@ namespace h3::gpu::renderer::internal
         // their rectangles, target bases and surface layout.
         void LogClear(uint32_t initiator, uint32_t mode, uint32_t depthControl, uint32_t colorMask)
         {
+            // Only for looking for errors
             VertexFetch fetch = ReadVertexFetch(0);
             uint32_t count = initiator >> 16;
             auto value = [&](uint32_t i) { return VertexFloat(fetch, i); };
@@ -1110,10 +1135,12 @@ namespace h3::gpu::renderer::internal
             // Scissor: the window scissor (15-bit coordinates), offset by the
             // window offset unless disabled (bit 31 of the top-left).
             constexpr float kMaxCoordinate = 32767.0f;
+            // The rectangle outside of which nothing is drawn. The edges have 15 bits each
             uint32_t tl = ReadRegister(kRegPaScWindowScissorTl), br = ReadRegister(kRegPaScWindowScissorBr);
             int32_t x0 = tl & 0x7FFF, y0 = (tl >> 16) & 0x7FFF, x1 = br & 0x7FFF, y1 = (br >> 16) & 0x7FFF;
             if (!(tl >> 31))
                 x0 += offsetX, x1 += offsetX, y0 += offsetY, y1 += offsetY;
+            // In the dots of our picture, and not beyond it
             x0 = int32_t(float(x0) * gridX), x1 = int32_t(std::min(float(x1) * gridX, kMaxCoordinate));
             y0 = int32_t(float(y0) * gridY), y1 = int32_t(std::min(float(y1) * gridY, kMaxCoordinate));
             x0 = std::clamp(x0, 0, int32_t(TargetWidth()));
@@ -1235,6 +1262,7 @@ namespace h3::gpu::renderer::internal
             if (g_residentCopies.empty())
                 return;
             uint32_t bytes = 0;
+            // All changed pieces at once
             SDL_GPUTransferBufferLocation source = g_residentStaging.TakeFlush(bytes);
             SDL_GPUCopyPass* copy = SDL_BeginGPUCopyPass(commands);
             for (const ResidentCopy& piece : g_residentCopies)
@@ -1280,6 +1308,7 @@ namespace h3::gpu::renderer::internal
         if (g_memoryBase != 0 && (g_memoryBase * 4 + std::max<size_t>(g_memoryStaging.size(), 1) * 4 > g_memoryBufferSize))
         {
             std::unordered_map<uint32_t, uint32_t> moved;  // old offset -> new
+            // Copy them again, and note where they are now
             for (const auto& [key, offset] : g_reusedRanges)
             {
                 uint32_t dwords = uint32_t(key);
@@ -1288,6 +1317,7 @@ namespace h3::gpu::renderer::internal
                 moved[offset] = newOffset;
                 g_stagedRanges[key] = newOffset;
             }
+            // The waiting draws have to know the new places
             if (!moved.empty())
                 for (std::unique_ptr<PendingDraw>& draw : g_pending)
                     for (auto& entry : draw->system.vfetch)
@@ -1303,6 +1333,7 @@ namespace h3::gpu::renderer::internal
         // flush's part of the (new) index buffer.
         if (g_indexBase != 0 && (g_indexBase * 4 + std::max<size_t>(g_indexStaging.size(), 1) * 4 > g_indexBufferSize))
         {
+            // The same for the lists of points
             for (std::unique_ptr<PendingDraw>& draw : g_pending)
             {
                 if (!draw->reusedIndices)
@@ -1314,6 +1345,7 @@ namespace h3::gpu::renderer::internal
             }
             std::erase_if(g_frameIndices, [](const auto& item) { return item.second.firstIndex < g_indexBase; });
         }
+        // Now everything can go to the graphics card
         uint32_t memoryBytes = 0, indexBytes = 0;
         SDL_GPUTransferBufferLocation memorySource = g_memoryStaging.TakeFlush(memoryBytes);
         SDL_GPUTransferBufferLocation indexSource = g_indexStaging.TakeFlush(indexBytes);
@@ -1333,6 +1365,7 @@ namespace h3::gpu::renderer::internal
             memoryCycle = false;
         if (EnsureBuffer(g_indexBuffer, g_indexBufferSize, g_indexBase * 4 + indexBytes, SDL_GPU_BUFFERUSAGE_INDEX))
             indexCycle = false;
+        // Copy the three kinds of data
         g_stagedBytes += memoryBytes;
         g_stagedIndexBytes += indexBytes;
         SDL_GPUCopyPass* copy = SDL_BeginGPUCopyPass(commands);
@@ -1363,6 +1396,7 @@ namespace h3::gpu::renderer::internal
         g_indexBase = AlignUp(g_indexBase * 4 + indexBytes, 16) / 4;
         g_constantBase = AlignUp(g_constantBase * 4 + constantBytes, 16) / 4;
 
+        // Draw on top of what is there: "load" keeps it
         SDL_GPUColorTargetInfo colors[4]{};
         for (uint32_t i = 0; i < g_targets.colorCount; i++)
         {
@@ -1399,6 +1433,7 @@ namespace h3::gpu::renderer::internal
         // in a row mostly share pipelines, viewports and system constants.
         const PendingDraw* previous = nullptr;
         for (const auto& draw : g_pending)
+        // Only say what is different from the draw before
         {
             if (!previous || draw->pipeline != previous->pipeline)
                 SDL_BindGPUGraphicsPipeline(pass, draw->pipeline);
@@ -1684,6 +1719,7 @@ namespace h3::gpu::renderer::internal
             // first dwords as floats (big-endian in memory).
             static uint32_t logged = 0;
             if (logged++ < 6)
+                // The first times: write down what the shader reads
                 for (uint32_t index : g_vertexShader->info.vertexFetchConstants)
                 {
                     VertexFetch fetch = ReadVertexFetch(index);
@@ -1698,6 +1734,7 @@ namespace h3::gpu::renderer::internal
                     }
                     fprintf(stderr, " | draw count %u\n", initiator >> 16);
                 }
+            // Everything in one color, and through everything that is in front
             desc.ps = kHighlightPixelShader;
             desc.blend[0] = 0x00010001;
             desc.colorMask = (desc.colorMask & ~0xFu) | 0xF;
@@ -1721,6 +1758,7 @@ namespace h3::gpu::renderer::internal
         // neither in the guest's winding. Culling both faces draws nothing.
         // H3_NO_CULL=1 turns culling off (to compare).
         static const bool noCull = EnvFlag("H3_NO_CULL");
+        // Sides that look away from the camera needn't be drawn
         uint32_t cull = ReadRegister(kRegPaSuScModeCntl) & kRasterizerMask;
         bool triangles = primitive == kPrimTriangleList || primitive == kPrimTriangleStrip || primitive == kPrimTriangleFan ||
             primitive == kPrimQuadList;
@@ -1730,10 +1768,12 @@ namespace h3::gpu::renderer::internal
             desc.rasterizer = cull;
         if (ReadRegister(kRegPaClClipCntl) & kClipCntlClipDisable)
             desc.rasterizer |= kRasterizerNoDepthClip;
+        // The shaders with all the settings
         SDL_GPUGraphicsPipeline* pipeline = GetPipeline(desc);
         if (!pipeline)
             return;
 
+        // Note everything about this draw. It is only done later, together with others
         std::unique_ptr<PendingDraw> draw = NewDraw();
         draw->pipeline = pipeline;
         draw->stencilReference = uint8_t(stencilRefMask);
@@ -1760,6 +1800,7 @@ namespace h3::gpu::renderer::internal
         if (logClears && screenSpaceRectangles)
             LogClear(initiator, mode, depthControl, colorMask);
 
+        // The data and textures that the shaders need
         StageVertexData(*g_vertexShader, system);
         draw->vertexTextures = BindTextures(*g_vertexShader, system);
         draw->pixelTextures = BindTextures(*g_pixelShader, system);
@@ -1813,6 +1854,7 @@ namespace h3::gpu::renderer::internal
             // "indices") only pick a coarser level per edge, so they're
             // ignored: the surface is the same, just finer everywhere,
             // and a uniform level can't crack between patches.
+            // Each patch is divided into small triangles; the same number everywhere
             uint32_t count = initiator >> 16;
             bool adaptive = (ReadRegister(kRegVgtHosCntl) & 3) == kTessellationAdaptive;
             uint32_t patches = adaptive ? count / kTriangleEdges : count;
@@ -1859,6 +1901,8 @@ namespace h3::gpu::renderer::internal
             uint64_t key = 0;
             if (!noReuse)
             {
+                // Make a number from everything that decides about the list. The same number means the
+                // same list
                 bool autoIndexed = ((initiator >> 6) & 3) != 0 || indexBase == 0;
                 uint32_t count = initiator >> 16;
                 uint32_t bytes = autoIndexed ? 0 : count * (((initiator >> 11) & 1) ? 4 : 2);
@@ -1874,6 +1918,7 @@ namespace h3::gpu::renderer::internal
                     draw->reusedIndices = true;
                 }
             }
+            // No: make the list now
             if (!draw->reusedIndices)
             {
                 uint32_t first = g_indexStaging.size();
@@ -1883,6 +1928,7 @@ namespace h3::gpu::renderer::internal
                     g_frameIndices[key] = { draw->firstIndex, draw->count };
             }
         }
+        // There is nothing to draw
         if (draw->count == 0)
         {
             g_freeDraws.push_back(std::move(draw));
@@ -1927,6 +1973,8 @@ namespace h3::gpu::renderer::internal
                 RenderTarget* depth = GetRenderTarget(depthBase, DepthIsFloat(depthInfo), true);
                 if (!depth)
                     break;
+                // The bytes that were just drawn are really depths. Finish the drawing, then copy them
+                // over
                 Flush();
                 if (channels == kRedOnly)
                 {

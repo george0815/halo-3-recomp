@@ -1,9 +1,13 @@
-// Model ('hlmt') lookups, decompiled to read the host tag cache
-// (docs/ROADMAP.md 6.3 milestone A; replace.h for the mechanism).
+// Questions about models: which part has a certain name, how large is an object, which bones and which version of each part
+// does it show.
 //
-// model_find_node (the runtime nodes) is in object_definitions.cpp; these
-// search the runtime regions (0x14 bytes each: name, collision and physics
-// region indexes, permutations).
+// A model has "regions" (head, left arm...). Each region has "permutations": versions of it, such as whole or damaged, or
+// different kinds of armour. A "variant" is a named choice of them ("elite, minor").
+//
+// Some of these functions read the definitions (“tags”) from the copy that this project has unpacked into C++ structures.
+// When our copy can't answer, they let the original function handle it. model_find_node, for the bones, is in
+// object_definitions.cpp.
+// H3Native/README.md explains how to read these functions; names are guesses.
 
 #ifdef H3_HAVE_TAG_LAYOUTS
 
@@ -20,42 +24,52 @@ namespace
     constexpr uint32_t kNone = 0xFFFFFFFF;
 }
 
-// model_find_region(r3 model datum, r4 name string id) -> the index of the
-// model's runtime region with that name, or NONE (also for a NONE model or
-// a 0 name).
+// Finds a region of a model by its name.
+//   In:  r3 model, or NONE; r4 name (a string id)
+//   Out: r3 = its number, or NONE
+// (name unconfirmed)
 H3_REPLACE_INT(82262F60, model_find_region, {
     uint32_t model = ctx.r3.u32;
+    // Without a model or a name there is nothing to find
     if (model == kNone || ctx.r4.u32 == 0)
         return kNone;
+    // The model's definition, from our copy
     const host::model_tag* tag = h3::native::tags::TagBySlotOf<host::model_tag>(model & 0xFFFF);
     if (!tag)
         return std::nullopt;
     const auto& regions = tag->model.runtime_regions;
     if (regions.storedCount <= 0)
         return kNone;
+    // Our copy doesn't have all of them: let the original function handle it
     if (regions.storedCount > regions.count)
         return std::nullopt;
+    // Look for the name, one region after the other
     for (int32_t i = 0; i < regions.count; i++)
         if (regions[i].name == ctx.r4.u32)
             return uint32_t(i);
     return kNone;
 })
 
-// model_find_region_by_physics_region(r3 model datum, r4 physics region
-// index) -> the index of the first runtime region with that physics region
-// index, or NONE. The original doesn't check the model for NONE.
+// Finds which region of a model belongs to a region of its physics model.
+//   In:  r3 model; r4 region of the physics model
+//   Out: r3 = its number, or NONE
+// (name unconfirmed)
 H3_REPLACE_INT(82263810, model_find_region_by_physics_region, {
     uint32_t model = ctx.r3.u32;
+    // The original would read something senseless here: let it do that itself
     if (model == kNone)
         return std::nullopt;
+    // The model's definition, from our copy
     const host::model_tag* tag = h3::native::tags::TagBySlotOf<host::model_tag>(model & 0xFFFF);
     if (!tag)
         return std::nullopt;
     const auto& regions = tag->model.runtime_regions;
     if (regions.storedCount <= 0)
         return kNone;
+    // Our copy doesn't have all of them: let the original function handle it
     if (regions.storedCount > regions.count)
         return std::nullopt;
+    // Each region says which one of the physics model belongs to it: look for the right one
     int32_t physicsRegion = int32_t(ctx.r4.u32);
     for (int32_t i = 0; i < regions.count; i++)
         if (int32_t(regions[i].physics_region_index) == physicsRegion)
@@ -66,10 +80,9 @@ H3_REPLACE_INT(82263810, model_find_region_by_physics_region, {
 namespace
 {
     constexpr uint32_t kObjectGroup = 0x6F626A65;  // 'obje'
-    // Read-only data: the smallest bounding radius (compared against, and
-    // the value used below it).
-    constexpr uint32_t kMinimumRadiusThreshold = 0x8202490C;
-    constexpr uint32_t kMinimumRadius = 0x820221FC;
+    // Read-only data: the smallest bounding radius (compared against, and the value used below it).
+    constexpr uint32_t kMinimumRadiusThreshold = 0x8202490C;  // 0.0001
+    constexpr uint32_t kMinimumRadius = 0x820221FC;  // 1.0
 
     float GuestFloat(uint32_t address)
     {
@@ -80,9 +93,10 @@ namespace
     }
 }
 
-// object_has_volume_samples(r3 object) -> whether the render model of the
-// object's model has volume samples. The original doesn't check the object
-// for NONE.
+// Whether an object's model has points at which the light in the air is measured.
+//   In:  r3 object
+//   Out: r3 = 1 or 0
+// (name unconfirmed)
 H3_REPLACE_INT(822B7B28, object_has_volume_samples, {
     uint32_t object = ctx.r3.u32;
     if (object == kNone)
@@ -91,24 +105,29 @@ H3_REPLACE_INT(822B7B28, object_has_volume_samples, {
     const auto* part = h3::native::tags::TagPartBySlot<host::object_struct_definition>(definition & 0xFFFF, kObjectGroup);
     if (!part)
         return std::nullopt;
+    // From the object's definition to its model, and from there to the model for drawing
     uint32_t model = part->model.datum;
     if (model == kNone)
         return 0u;
+    // The model's definition
     const host::model_tag* modelTag = h3::native::tags::TagBySlotOf<host::model_tag>(model & 0xFFFF);
     if (!modelTag)
         return std::nullopt;
     uint32_t renderModel = modelTag->model.render_model.datum;
     if (renderModel == kNone)
         return 0u;
+    // And the definition of what is drawn
     const auto* render = h3::native::tags::TagBySlotOf<host::render_model_tag>(renderModel & 0xFFFF);
     if (!render)
         return std::nullopt;
+    // Does it have at least one volume sample?
     return render->render_model.volume_samples.storedCount > 0 ? 1u : 0u;
 })
 
-// object_definition_get_bounding_radius(r3 object definition datum) -> the
-// larger of its bounding radius and its model's first Model Object Data
-// radius, at least a minimum radius.
+// Gives how large objects of a kind are: the radius of a ball that they fit into.
+//   In:  r3 definition
+//   Out: f1
+// (name unconfirmed)
 H3_REPLACE_FLOAT(822721B8, object_definition_get_bounding_radius, {
     const auto* part = h3::native::tags::TagPartBySlot<host::object_struct_definition>(ctx.r3.u32 & 0xFFFF, kObjectGroup);
     if (!part)
@@ -120,6 +139,7 @@ H3_REPLACE_FLOAT(822721B8, object_definition_get_bounding_radius, {
         const host::model_tag* modelTag = h3::native::tags::TagBySlotOf<host::model_tag>(model & 0xFFFF);
         if (!modelTag)
             return std::nullopt;
+        // The model can say it, too: take the larger one
         const auto& data = modelTag->model.model_object_data;
         if (data.storedCount > 0 && data.address != 0)
         {
@@ -130,6 +150,7 @@ H3_REPLACE_FLOAT(822721B8, object_definition_get_bounding_radius, {
                 radius = dataRadius;
         }
     }
+    // Almost 0 can't be right: take 1 then
     if (!(radius < GuestFloat(kMinimumRadiusThreshold)))
         return radius;
     return GuestFloat(kMinimumRadius);
@@ -140,8 +161,7 @@ namespace
     namespace objects = h3::native::objects;
     using h3::native::Run;
 
-    // Object data fields: node matrices (s16 offset from the data) and
-    // their size in bytes (s16; 52 bytes a node).
+    // Object data fields: node matrices (s16 offset from the data) and their size in bytes (s16; 52 bytes a node).
     constexpr uint32_t kObjectNodeDataSize = 314;
     constexpr uint32_t kObjectNodeMatrices = 316;
 
@@ -155,14 +175,11 @@ namespace
     }
 }
 
-// object_get_render_model_and_nodes(r3 object, r4 s8 detail, r5 out
-// datum, r6 out node matrices, r7 out node count) -> r3: the definition's
-// model (+64; NONE: out datum NONE only, returns the object) tag address,
-// with the node matrices (data + s16 +316) and count (s16 +314 as u32 /
-// 52: mulhwu by 0x4EC4EC4F (lis 20164, ori 60495), >> 4) stored; the out
-// datum is the model's +96 tag (count then 1) unless r4 is 1 or it's NONE,
-// else its +12 (render model probably), and NONE when that is NONE or its
-// tag's +104 count isn't positive (name unconfirmed).
+// Gives what to draw for an object, and where its bones are.
+//   In:  r3 object; r4 1 for the full model, else a simpler one if there is any; r5 where to put the model; r6 where
+//        to put the bones' address; r7 where to put how many
+//   Out: r3 is what the last function left
+// (name unconfirmed)
 H3_REPLACE_STORES(8215ABE8, object_get_render_model_and_nodes, {
     uint32_t object = ctx.r3.u32, outDatum = ctx.r5.u32, outNodes = ctx.r6.u32, outCount = ctx.r7.u32;
     if (run == Run::Check)
@@ -171,6 +188,7 @@ H3_REPLACE_STORES(8215ABE8, object_get_render_model_and_nodes, {
                 stores.Watch(out, 4);
     uint32_t data = objects::ObjectData(ctx, object);
     uint32_t modelDatum = objects::Load32(objects::RawTagAddress(objects::Load32(data)) + 64);
+    // It has no model
     if (modelDatum == kNone)
     {
         stores.Store32(outDatum, kNone);
@@ -179,14 +197,18 @@ H3_REPLACE_STORES(8215ABE8, object_get_render_model_and_nodes, {
     uint32_t model = objects::RawTagAddress(modelDatum);
     uint32_t nodes = data + uint32_t(int32_t(objects::LoadS16(data + kObjectNodeMatrices)));
     uint32_t size = uint32_t(int32_t(objects::LoadS16(data + kObjectNodeDataSize)));
+    // Bytes divided by 52, the size of a bone's matrix. The compiler has made a multiplication of it, which is
+    // faster
     uint32_t count = uint32_t((uint64_t(size) * 0x4EC4EC4Fu) >> 32) >> 4;
     stores.Store32(outNodes, nodes);
     stores.Store32(outCount, count);
+    // The simpler one has a single bone
     uint32_t datum = objects::Load32(model + 96);
     if (int8_t(uint8_t(ctx.r4.u32)) != 1 && datum != kNone)
         stores.Store32(outCount, 1);
     else
         datum = objects::Load32(model + 12);
+    // None, or it has nothing to draw
     if (datum == kNone || int32_t(objects::Load32(objects::RawTagAddress(datum) + 104)) <= 0)
         stores.Store32(outDatum, kNone);
     else
@@ -194,20 +216,17 @@ H3_REPLACE_STORES(8215ABE8, object_get_render_model_and_nodes, {
     return model;
 })
 
-// object_get_variant_permutations(r3 object, r4 unused, r5 out) -> r3:
-// for the object's model variant (s8 data +186; the definition's model
-// +64, by tag table slot, no NONE check) stores one u16 per runtime region
-// (model +160 count) at out + 30: the variant's s8 region index (variant
-// +4 + i: -1 gives 0) picks a 24-byte entry of the variant's +24 block,
-// whose u16 +20 is stored; returns 0, or the object when there are no
-// regions. Without a variant, zeroes the 32 bytes at out + 30 (memset,
-// returning out + 30) (name unconfirmed).
+// Gives which version of each part an object shows, for its variant.
+//   In:  r3 object {+186 variant, -1 for none}; r5 where to put them: 2 bytes for each region, from +30 on
+//   Out: r3 = 0, or something else the original left there
+// (name unconfirmed)
 H3_REPLACE_STORES(822FFCE0, object_get_variant_permutations, {
     uint32_t object = ctx.r3.u32, out = ctx.r5.u32 + 30;
     uint32_t data = objects::ObjectData(ctx, object);
     int32_t variant = objects::LoadS8(data + 186);
     uint32_t definition = objects::RawTagAddress(objects::Load32(data));
     uint32_t model = objects::RawTagAddress(objects::Load32(definition + 64));
+    // None: 0 for all, the first version
     if (variant == -1)
     {
         if (run == Run::Check)
@@ -216,6 +235,7 @@ H3_REPLACE_STORES(822FFCE0, object_get_variant_permutations, {
             stores.Store32(out + i, 0);
         return out;
     }
+    // 56 bytes for each variant
     uint32_t element = objects::Load32(model + 104) + uint32_t(variant) * 56;
     int32_t count = int32_t(objects::Load32(model + 160));
     if (count <= 0)
@@ -226,6 +246,7 @@ H3_REPLACE_STORES(822FFCE0, object_get_variant_permutations, {
         stores.Watch(out, uint32_t(count) * 2);
     for (int32_t i = 0; i < count; i++)
     {
+        // Does the variant say something about this region?
         int32_t region = objects::LoadS8(element + 4 + uint32_t(i));
         uint16_t value = 0;
         if (region != -1)
@@ -235,13 +256,11 @@ H3_REPLACE_STORES(822FFCE0, object_get_variant_permutations, {
     return 0u;
 })
 
-// render_model_get_region_permutations(r3 tag datum, r4 count, r5 u8
-// permutation per region, r6 out u8 per region, r9 out u8 per region, r10
-// out byte) -> 1: zeroes r10's byte; each region i below the u16 mask's
-// 16 (index below the tag's +16 block element's (16 bytes) +4 count)
-// gets r9[i] = the low byte of the u16 +4 of that element's +8 entry (16
-// bytes) at the index and r6[i] = the index; other regions r9[i] = 255
-// (name unconfirmed).
+// Gives which piece to draw for each region of a model, by the version that is wanted.
+//   In:  r3 model for drawing; r4 how many regions; r5 the version of each (a byte each); r6 where to put the
+//        version; r9 where to put the piece, 255 for none; r10 a byte to set to 0
+//   Out: r3 = 1
+// (name unconfirmed)
 H3_REPLACE_STORES(822FFEC8, render_model_get_region_permutations, {
     uint32_t tag = objects::RawTagAddress(ctx.r3.u32);
     int32_t count = int32_t(ctx.r4.u32);
@@ -261,10 +280,11 @@ H3_REPLACE_STORES(822FFEC8, render_model_get_region_permutations, {
     }
     stores.Store8(outByte, 0);
     uint32_t regions = objects::Load32(tag + 16);
+    // Which regions have the version that is wanted? One bit each
     uint32_t mask = 0;
     for (uint32_t i = 0; i < n; i++)
     {
-        uint32_t index = objects::Load8(source + i);  // lbz: never -1
+        uint32_t index = objects::Load8(source + i);  // a byte, so it's never -1
         if (int32_t(index) < int32_t(objects::Load32(regions + i * 16 + 4)))
             mask = (mask | objects::ShiftBit(i)) & 0xFFFF;
     }
@@ -273,6 +293,7 @@ H3_REPLACE_STORES(822FFEC8, render_model_get_region_permutations, {
         if ((objects::ShiftBit(i) & mask) != 0)
         {
             int32_t index = objects::LoadS8(source + i);
+            // 16 bytes for each version; +4 is the first piece
             uint32_t entry = objects::Load32(regions + i * 16 + 8) + uint32_t(index) * 16;
             stores.Store8(outValue + i, uint8_t(objects::Load16(entry + 4)));
             stores.Store8(outIndex + i, objects::Load8(source + i));

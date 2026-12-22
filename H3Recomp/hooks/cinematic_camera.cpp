@@ -1,3 +1,6 @@
+// In short: The cameras in cutscenes were made for 30 pictures per second. At 60 they stood still
+// in every second picture, which looked like shaking. This works out the pictures in between.
+//
 // Cutscene cameras at 60 ticks per second (one of the 60 Hz content fixes,
 // hooks::ContentFixes(); hooks/tick_rate.h).
 //
@@ -119,9 +122,11 @@ namespace
     {
         if (!h3::hooks::ContentFixes())
             return false;
+        // Is the camera following a cutscene at all?
         uint32_t director = h3::GuestRef<uint32_t>(tls + kTlsDirector);
         if (int16_t(h3::GuestRef<int16_t>(director + kDirectorMode)) != kModeCinematic)
             return false;
+        // Which cutscene, which scene of it (a "shot"), and where the scene's pictures are
         uint32_t tag = h3::GuestRef<uint32_t>(director + kDirectorCinematicTag);
         if (tag == 0xFFFFFFFF)
             return false;
@@ -131,6 +136,7 @@ namespace
         if (shotIndex < 0 || shotIndex >= shotCount)
             return false;
         uint32_t shot = uint32_t(h3::GuestRef<uint32_t>(scene + kSceneShots)) + uint32_t(shotIndex) * kShotBytes;
+        // Between which two pictures are we? After the last one there is nothing to go to
         int32_t frameCount = h3::GuestRef<int32_t>(shot + kShotFrameCount);
         int32_t frameIndex = h3::GuestRef<int32_t>(director + kDirectorCinematicFrame);
         if (frameIndex < 0 || frameIndex + 1 >= frameCount)
@@ -156,23 +162,29 @@ PPC_FUNC(sub_82292D28)
     float fraction;
     uint32_t tls = h3::GuestRef<uint32_t>(ctx.r13.u32);
     g_fovPending = false;
+    // Not between two pictures: the original does everything
     if (!BetweenFrames(tls, frame, fraction) || (ctx.r3.u32 != 0 && ctx.r3.u32 != frame))
     {
         __imp__sub_82292D28(ctx, base);
         return;
     }
+    // Room for our own picture, further down on the game's stack where nobody writes
     uint32_t stack = ctx.r1.u32;
     uint32_t blend = stack - kBlendFrameBelowStack;
     uint32_t next = frame + kFrameBytes;
+    // First a copy of the present picture; then the place and both directions go part of the way to
+    // the next one
     for (uint32_t i = 0; i < kFrameBytes; i += 4)
         h3::GuestRef<uint32_t>(blend + i) = uint32_t(h3::GuestRef<uint32_t>(frame + i));
     BlendVector(frame + kFramePosition, next + kFramePosition, fraction, blend + kFramePosition, false);
     BlendVector(frame + kFrameForward, next + kFrameForward, fraction, blend + kFrameForward, true);
     BlendVector(frame + kFrameUp, next + kFrameUp, fraction, blend + kFrameUp, true);
+    // Let the original work with our picture instead. Its own stack must begin below ours
     ctx.r3.u64 = blend;
     ctx.r1.u64 = stack - kBlendStackDrop;
     __imp__sub_82292D28(ctx, base);
     ctx.r1.u64 = stack;
+    // The field of view is used somewhere else (sub_82291B40, see below): keep it until then
     float from = LoadFloat(frame + kFrameFov);
     float to = LoadFloat(frame + kFrameBytes + kFrameFov);
     g_fovFrame = from;
@@ -206,11 +218,13 @@ PPC_FUNC(sub_82291B40)
     static const bool enabled = h3::EnvFlag("H3_LOG_CAMERA");
     uint32_t out = ctx.r5.u32;
     uint32_t tls = h3::GuestRef<uint32_t>(ctx.r13.u32);
+    // What the camera is doing at the moment
     uint32_t director = h3::GuestRef<uint32_t>(tls + kTlsDirector);
     int16_t mode = int16_t(h3::GuestRef<int16_t>(director + kDirectorMode));
     __imp__sub_82291B40(ctx, base);
     if (!enabled)
         return;
+    // Write down the tick and the first values that came out
     static uint32_t calls = 0;
     uint32_t gameTime = h3::GuestRef<uint32_t>(tls + kTlsGameTime);
     uint32_t tick = gameTime ? uint32_t(h3::GuestRef<uint32_t>(gameTime + kGameTimeTick)) : 0;

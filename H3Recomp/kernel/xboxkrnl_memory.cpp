@@ -1,3 +1,5 @@
+// In short: Getting memory from the system, and giving it back.
+//
 // xboxkrnl memory exports. Reference: Xenia's xboxkrnl_memory.cc.
 
 #include <ppc_recomp_shared.h>
@@ -16,6 +18,7 @@ using namespace h3::kernel;
 
 namespace
 {
+    // What a game can ask for
     constexpr uint32_t kMemCommit = 0x1000;
     constexpr uint32_t kMemReserve = 0x2000;
     constexpr uint32_t kMemDecommit = 0x4000;
@@ -50,11 +53,13 @@ PPC_FUNC(__imp__NtAllocateVirtualMemory)
         return;
     }
 
+    // Round up to whole pages. There are small (4 KB) and large ones (64 KB)
     uint32_t pageSize = (type & kMemLargePages) ? kPageSize64K : kPageSize4K;
     uint32_t requested = baseRef.get() & ~(pageSize - 1);
     size = AlignUp(size, requested ? pageSize : kPageSize64K);
 
     uint32_t address = 0;
+    // The game wants a certain address
     if (requested != 0)
     {
         GuestHeap* heap = HeapForAddress(requested);
@@ -76,6 +81,7 @@ PPC_FUNC(__imp__NtAllocateVirtualMemory)
             address = heap->Alloc(size, pageSize, requested);
         }
     }
+    // It doesn't matter where: find a free place
     else
     {
         GuestHeap& heap = VirtualHeap(pageSize);
@@ -89,6 +95,7 @@ PPC_FUNC(__imp__NtAllocateVirtualMemory)
         return;
     }
 
+    // Tell the game where it is, and how large it really is
     baseRef = address;
     sizeRef = size;
     ctx.r3.u64 = kStatusSuccess;
@@ -102,6 +109,7 @@ PPC_FUNC(__imp__NtFreeVirtualMemory)
     auto& sizeRef = GuestRef<uint32_t>(ctx.r4.u32);
     uint32_t address = baseRef;
 
+    // To which part of the memory does it belong, and was it given out at all?
     GuestHeap* heap = address ? HeapForAddress(address) : nullptr;
     if (heap == nullptr)
     {
@@ -121,6 +129,7 @@ PPC_FUNC(__imp__NtFreeVirtualMemory)
         return;
     }
 
+    // Either only give back what was in it, or the whole piece
     if (ctx.r5.u32 == kMemDecommit)
     {
         uint32_t size = AlignUp(sizeRef, heap->PageSize());
@@ -186,12 +195,15 @@ PPC_FUNC(__imp__MmAllocatePhysicalMemoryEx)
         return;
     }
 
+    // Pages can also have 16 MB
     uint32_t pageSize = kPageSize4K;
     if (protect & kMem16MBPages)
         pageSize = kPageSize16M;
     else if (protect & kMemLargePages)
         pageSize = kPageSize64K;
 
+    // The address may have to lie in a certain range, because some of the console's chips can't reach
+    // everything
     uint32_t low = kPhysicalBase + std::min(minAddress, kPhysicalMemorySize - 1);
     uint64_t high = uint64_t(kPhysicalBase) + std::min(maxAddress, kPhysicalMemorySize - 1) + 1;
     // Top-down, like the console's kernel (and Xenia). Map files hold

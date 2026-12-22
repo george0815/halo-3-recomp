@@ -148,6 +148,17 @@ env=(H3_RANDOM_SEED=1 H3_LOCKSTEP=1 H3_NO_WARMUP=1 H3_STATE_HASH="$OUT/hash.txt"
 # docs/debugging.md H3_AUDIO_LOCKSTEP); references from before 2026-12-08
 # were recorded without it: H3_FILM_NO_AUDIO_LOCKSTEP=1 to compare with those.
 [[ -n "${H3_FILM_NO_AUDIO_LOCKSTEP:-}" ]] || env+=(H3_AUDIO_LOCKSTEP=1)
+# A sound that is still being read from disk doesn't play, and how fast the
+# disk is differs per run: wait for each one (H3Recomp/hooks/resource_wait.cpp).
+# Any H3_* flag counts as on once it is set, even to 0, so off means unset.
+[[ -n "${H3_FILM_NO_RESOURCE_WAIT:-}" ]] || env+=(H3_RESOURCE_WAIT=1)
+# Pictures (H3_SNAPSHOT_LEVEL, --snapshots): the renderer leaves out what its
+# shaders aren't compiled for yet (shadows and the HUD in a level's first
+# seconds), so compile them when they are needed. Slower, but the same picture
+# each time.
+if [[ $SNAPSHOTS == 1 || -n "${H3_SNAPSHOT_LEVEL:-}" ]]; then
+    env+=(H3_ASYNC_SHADERS="${H3_ASYNC_SHADERS:-0}")
+fi
 [[ -n "$MASK" ]] && env+=(H3_STATE_MASK="$MASK")
 [[ $RECORD == 1 ]] && env+=(H3_STATE_RECORD="$OUT/record.bin")
 [[ -n "$DUMP" ]] && env+=(H3_STATE_DUMP="$DUMP")

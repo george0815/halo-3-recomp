@@ -1,3 +1,7 @@
+// In short: When a film is played twice, the game's memory should be the same both times. Messages
+// about effects have some bytes that the game never fills in; whatever was there before stays. In
+// film tests this sets them to 0 first.
+//
 // Effect messages' unfilled bytes (film determinism).
 //
 // Each effect message (sub_8223CB78 adds it to the effect messaging queue,
@@ -26,6 +30,7 @@ namespace
     // registers included.
     constexpr uint32_t kFrameBytes = 1024;
 
+    // Sets the piece of the stack to 0 that the next function is going to use
     void ZeroFrame(PPCContext& ctx, uint8_t* base)
     {
         static const bool film = h3::hooks::FilmDeterminism();
@@ -34,6 +39,7 @@ namespace
     }
 }
 
+// Each of the functions that make such a message gets the same small addition
 #define H3_MESSAGE_BUILDER(name)      \
     PPC_FUNC_IMPL(__imp__##name);     \
     PPC_FUNC(name)                    \

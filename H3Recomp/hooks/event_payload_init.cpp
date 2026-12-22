@@ -1,3 +1,7 @@
+// In short: When a character wants to say something, the game fills in a small record, but not all
+// of it: some bytes stay as they happened to be. This sets them to 0, so that it is the same every
+// time.
+//
 // Zeroes the parts of an AI dialogue event record that the game leaves
 // uninitialized (H3_NO_EVENT_PAYLOAD_FIX=1 turns this off).
 //
@@ -38,7 +42,9 @@ PPC_FUNC(sub_8251E3B0)
     __imp__sub_8251E3B0(ctx, base);
     if (off)
         return;
+    // The original has written most of the record. These two bytes it never writes
     h3::GuestRef<uint16_t>(record + 10) = 0;
+    // And these 20 it only writes when there is something to go in there
     if (payload == 0)
         for (uint32_t offset = 20; offset < 40; offset += 4)
             h3::GuestRef<uint32_t>(record + offset) = 0;

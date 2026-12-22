@@ -1,3 +1,5 @@
+// In short: Tells the game about news from the system, such as that somebody has signed in.
+//
 // xam.xex notification exports: listeners and XNotifyGetNext.
 // Reference: Xenia's src/xenia/kernel/xam/xam_notify.cc.
 //
@@ -69,6 +71,7 @@ PPC_FUNC(__imp__XamNotifyCreateListener)
 {
     uint64_t mask = ctx.r3.u64;
     auto listener = std::make_shared<Listener>(mask);
+    // Tell a new listener how things are now, if it wants to know that
     {
         auto lock = DispatcherLock();
         for (Listener::Notification n : { Listener::Notification{ kXnSysUi, 0 }, Listener::Notification{ kXnSysSigninChanged, SignedInUsers() } })
@@ -77,6 +80,7 @@ PPC_FUNC(__imp__XamNotifyCreateListener)
         listener->SyncHeader();
         NotifyDispatcher();
     }
+    // Keep it for later news, and forget those that are gone
     {
         std::lock_guard lock(g_listenersMutex);
         std::erase_if(g_listeners, [](const std::weak_ptr<Listener>& l) { return l.expired(); });
@@ -91,6 +95,7 @@ PPC_FUNC(__imp__XamNotifyCreateListener)
 // listener whose mask includes its area, and wakes their waiters.
 void h3::kernel::BroadcastNotification(uint32_t id, uint32_t param)
 {
+    // Collect the listeners first, and tell them afterwards: both lists have a lock of their own
     std::vector<std::shared_ptr<Listener>> listeners;
     {
         std::lock_guard lock(g_listenersMutex);
@@ -119,6 +124,7 @@ PPC_FUNC(__imp__XNotifyGetNext)
     ctx.r3.u64 = 0;
     if (!listener)
         return;
+    // Look for the first piece of news that fits
     Listener::Notification found{};
     bool have = false;
     {

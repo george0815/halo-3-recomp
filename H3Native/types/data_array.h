@@ -1,10 +1,14 @@
-// The game's data arrays and datum handles, as laid out in guest memory
-// (big-endian; the "decompiled in place" stage reads them there). The
-// header layout is the retail code's (every data_array_* function reads
-// it this way; the fields tools/re/data_arrays.py documents, which finds
-// arrays in a snapshot by the 'd@t@' signature). Fields the retail code
-// hasn't shown a use for are named unknownNN. The game state slot each array lives in is in
-// game_state_slots.h.
+// The game's arrays and handles.
+//
+// Nearly everything in a game (objects, players, actors, sounds...) is an element of an array that all look the
+// same. The beginning of the array says how large its elements are, how many there are at most and now, and where
+// they are. There is a bit for each element: is it in use?
+//
+// One doesn't name an element by its number alone but by a handle: the lower half is the number, the upper half a
+// "salt", a number that is different for each new element in the same place. So one notices when a handle is for
+// something that no longer exists.
+//
+// What isn't known yet is called unknownNN. Which array is where: game_state_slots.h.
 
 #pragma once
 
@@ -13,16 +17,15 @@
 
 namespace h3::native::types
 {
-    // Big-endian guest field (read with the byte swap; no host layout yet).
+    // A value in the game's memory. Reading it turns the bytes round
     template <typename T>
     struct be
     {
         T raw;
     };
 
-    // A datum handle: index in the low 16 bits, the element's salt in the
-    // high 16; 0xFFFFFFFF is NONE. Element address = elements +
-    // (handle & 0xFFFF) * elementBytes.
+    // A handle: the number in the lower half, the salt in the upper half; 0xFFFFFFFF is NONE. An element is at:
+    // elements + (handle & 0xFFFF) * elementBytes
     using datum_handle = uint32_t;
     inline constexpr datum_handle kNone = 0xFFFFFFFF;
     constexpr uint16_t DatumIndex(datum_handle h) { return uint16_t(h & 0xFFFF); }
@@ -30,8 +33,7 @@ namespace h3::native::types
 
     inline constexpr uint32_t kDataArraySignature = 0x64407440;  // 'd@t@'
 
-    // s_data_array (0x48 bytes, then the active bits at +0x48 onwards in
-    // the same allocation).
+    // The beginning of an array (72 bytes). After it come the bits that say which elements are in use
     struct DataArrayHeader
     {
         char name[32];                 // +0x00
@@ -57,14 +59,13 @@ namespace h3::native::types
     static_assert(offsetof(DataArrayHeader, actualCount) == 0x3C);
     static_assert(offsetof(DataArrayHeader, elements) == 0x44);
 
-    // Every element starts with its salt (u16; 0 = free).
+    // Every element begins with its salt; 0 means that it is free
     struct DatumHeader
     {
         be<uint16_t> salt;  // +0x00
     };
 
-    // The object array's 16-byte headers (slot "object"): +12 points at the
-    // object's data; +0 is the datum salt.
+    // The array of objects: only 16 bytes for each. +12 is where the object's data is
     struct ObjectHeader
     {
         be<uint16_t> salt;      // +0x00

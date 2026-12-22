@@ -1,8 +1,17 @@
-// Priorities of actors' behaviors and what they know of their targets (docs/
-// ROADMAP.md 6.3 readers, AI; addresses 820C-820D). Decompiled with
-// H3_REPLACE_INT / _FLOAT (replace.h); those that leave an argument on the
-// stack as H3_REPLACE_STORES. Callees are called (guest_call.h), their
-// outputs in a GuestFrame. Names are guesses ("name unconfirmed").
+// How much an actor wants to do something, and what it knows about its target (docs/ROADMAP.md 6.3).
+//
+// Many functions here belong to one behaviour each. The AI asks every behaviour how much it is wanted now (0 is not
+// at all, 3 is a lot), and the one that wants it most wins. While a behaviour runs, its function answers each tick
+// whether to go on (-1), to stop (-2), or which other behaviour to change to.
+//
+// Words used here:
+//   actor           the mind of a character: what it knows, wants and does (2700 bytes, TLS 92)
+//   unit            the body it controls (a kind of object)
+//   prop            something actors can know about: a unit, a body, a sound (196 bytes, TLS 144)
+//   prop reference  what one actor knows about one prop, for example its target (60 bytes, TLS 104)
+//   behaviour       one thing an actor can be doing, such as fighting or taking cover; each has a number
+//
+// H3Native/README.md explains how to read these functions; names are guesses.
 
 #include "cseries/ppc_float.h"
 #include "game/game_state_layout.h"
@@ -15,9 +24,9 @@
 #include <optional>
 
 PPC_EXTERN_FUNC(sub_82098C90);  // pow
-PPC_EXTERN_FUNC(sub_8209C9F8);  // whether two teams are enemies
-PPC_EXTERN_FUNC(sub_820AE5E0);  // an actor's behavior level by type
-PPC_EXTERN_FUNC(sub_820C82C0);
+PPC_EXTERN_FUNC(sub_8209C9F8);  // teams_are_enemies: whether two teams are enemies
+PPC_EXTERN_FUNC(sub_820AE5E0);  // actor_find_behavior_depth: an actor's behavior level by type
+PPC_EXTERN_FUNC(sub_820C82C0);  // actor_slot_iterator_next
 PPC_EXTERN_FUNC(sub_8221A048);  // game_difficulty_get_real_value
 
 namespace
@@ -34,18 +43,23 @@ namespace
 
     constexpr uint32_t kNone = 0xFFFFFFFF;
 
+    // Reads a float from the game's memory
     double Real(uint32_t address) { return double(objects::LoadFloat(address)); }
+    // Reads a 16-bit number that can be below 0
     int32_t Short(uint32_t address) { return int16_t(Load16(address)); }
+    // Reads an 8-bit number that can be below 0
     int32_t Byte(uint32_t address) { return int8_t(Load8(address)); }
+    // An element of one of the game's tables: which slot has the table, which element, and how large each one is
     uint32_t Element(const PPCContext& ctx, uint32_t slot, uint32_t index, uint32_t bytes)
     {
         return Load32(objects::TlsSlot(ctx, slot) + 68) + (index & 0xFFFF) * bytes;
     }
+    // The data of the actor that r3 names (2700 bytes each)
     uint32_t Actor(const PPCContext& ctx) { return Element(ctx, tls::kActors, ctx.r3.u32, 2700); }
-    // The object perception record (256 bytes, TLS 360) of a prop
-    // reference, 0 without one.
+    // What is known about where the enemy went (256 bytes), for something that an actor knows about; or 0
     uint32_t Perception(const PPCContext& ctx, uint32_t reference)
     {
+        // +20 is the handle of what the actor itself remembers about it (256 bytes each)
         uint32_t known = Load32(reference + 20);
         return known == kNone ? 0 : Load32(objects::TlsSlot(ctx, 360) + 68) + ((known << 8) & 0x00FFFF00);
     }
@@ -60,6 +74,7 @@ namespace
     // The lowest bit of a byte from bit first on, up to bit 3, or NONE.
     uint32_t BitFrom(uint32_t bits, int32_t first)
     {
+        // Try one bit after the other
         for (int32_t i = first; i < 4; i++)
             if ((objects::ShiftBit(uint32_t(i)) & bits) != 0)
                 return uint32_t(i);
@@ -67,37 +82,52 @@ namespace
     }
 }
 
-// actor_attends_target(r3 actor) -> bool: flag 0x800 (+1720), looking (s16
-// +1512 at least 2) at its target (+1516 == 2, or == 1 and +1520 is it).
+// Tells whether an actor is looking at its target.
+//   In:  r3 actor handle
+//   Out: r3 = 1 or 0
+// (name unconfirmed)
 H3_REPLACE_INT(820C1688, actor_attends_target, {
+    // +1516 is what kind of thing it looks at: 2 is always right, for 1 it has to be its target
     uint32_t actor = Actor(ctx), kind = Load32(actor + 1516);
     if ((Load32(actor + 1720) & 0x800) == 0 || Short(actor + 1512) < 2)
         return 0;
     return kind == 2 || (kind == 1 && Load32(actor + 1520) == Load32(actor + 1196)) ? 1u : 0u;
 })
 
-// prop_has_vehicle(r3 prop reference) -> bool: its perception record has
-// one at +176.
+// Tells whether something an actor knows about has an object at +176 of what is remembered: probably a vehicle.
+//   In:  r3 prop reference handle
+//   Out: r3 = 1 or 0
+// (name unconfirmed)
 H3_REPLACE_INT(820C3C40, prop_has_vehicle, {
+    // Find the prop reference (60 bytes each), then what the actor remembers about it
     uint32_t record = Perception(ctx, Element(ctx, tls::kPropReferences, ctx.r3.u32, 60));
     return record != 0 && Load32(record + 176) != kNone ? 1u : 0u;
 })
 
-// tick_part_of_second(f1 part of a second) -> that of a tick: 1 - (1 -
-// part) ^ the tick's seconds.
+// Turns "this part per second" into "this part per tick", so that all ticks of a second together give the same.
+//   In:  f1 the part per second, 0 to 1
+//   Out: f1 the part per tick
+// (name unconfirmed)
 H3_REPLACE_FLOAT(820C4370, tick_part_of_second, {
+    // Do the maths as the game's normal code does: keep very small numbers instead of making them 0
     ppc::FlushModeOff flushModeOff(ctx);
     GuestFrame buffer(ctx, base, 16);  // the callee stores in its caller's frame
+    // Think of what is left instead of what is taken: after a second, 1 - part is left
     ctx.f1.f64 = Single(1.0 - Part(ctx.f1.f64));
+    // A tick leaves that to the power of its length in seconds. (The game's power function takes f1 and f2)
     ctx.f2.f64 = Real(objects::TlsSlot(ctx, tls::kGameTimeGlobals) + 8);
     Call(ctx, base, sub_82098C90, ctx.r3.u32);
+    // Turn it back into what is taken
     return float(Single(1.0 - Single(ctx.f1.f64)));
 })
 
-// actor_stimulus_recent(r3 actor, r4 s16 kind) -> bool: one of its four
-// (16 bytes: kind s16 +648, until +660) still lasts.
+// Tells whether something of a certain kind happened to an actor not long ago.
+//   In:  r3 actor handle; r4 the kind
+//   Out: r3 = 1 or 0
+// (name unconfirmed)
 H3_REPLACE_INT(820C4968, actor_stimulus_recent, {
     uint32_t actor = Actor(ctx);
+    // There are four places, 16 bytes each: the kind, and the tick until which it counts
     for (uint32_t i = 0; i < 4; i++)
         if (Short(actor + i * 16 + 648) == int16_t(uint16_t(ctx.r4.u32))
             && int32_t(Load32(actor + i * 16 + 660)) > int32_t(Load32(objects::TlsSlot(ctx, tls::kGameTimeGlobals) + 12)))
@@ -105,9 +135,12 @@ H3_REPLACE_INT(820C4968, actor_stimulus_recent, {
     return 0;
 })
 
-// actor_grenade_priority_get(r3 actor) -> 3 when sub_820C82C0 finds a
-// reason (asked with {actor, -1, 192, 0}), else 0.
+// Tells whether sub_820C82C0 finds something for an actor, asked about 192.
+//   In:  r3 actor handle
+//   Out: r3 = 3 (a high wish for this behaviour), or 0
+// (name unconfirmed: "grenade" is a guess)
 H3_REPLACE_INT(820C8248, actor_grenade_priority_get, {
+    // Fill in the question on the stack: which actor, from the start (-1), and 192
     GuestFrame buffer(ctx, base, 32);
     h3::GuestRef<uint32_t>(buffer.Address(0)) = ctx.r3.u32;
     h3::GuestRef<uint16_t>(buffer.Address(4)) = 0xFFFF;
@@ -116,30 +149,51 @@ H3_REPLACE_INT(820C8248, actor_grenade_priority_get, {
     return Call(ctx, base, sub_820C82C0, buffer.Address(0)) != 0 ? 3u : 0u;
 })
 
-// Priorities of single behaviors: 3 when told to (byte +1316); 82 with flag
-// 1 of u16 +2312, else none (-1); 3 armed (+826), not exposed (+832), with a
-// target; 3 for a target of kind 1.
+// Tells whether an actor's byte at +1316 is set.
+//   In:  r3 actor handle
+//   Out: r3 = 3 (a high wish for this behaviour), or 0
+// (name unconfirmed)
 H3_REPLACE_INT(820C84A0, actor_ordered_priority_get, { return Load8(Actor(ctx) + 1316) != 0 ? 3u : 0u; })
+
+// Gives the behaviour that a flag of the actor (+2312) forces it into.
+//   In:  r3 actor handle
+//   Out: r3 = 82, or NONE
+// (name unconfirmed)
+// Bit 0 of the flags
 H3_REPLACE_INT(820CA598, actor_forced_behavior_get, { return (Load16(Actor(ctx) + 2312) & 1) != 0 ? 82u : kNone; })
+
+// Tells whether an actor should shoot: it has a weapon (+826), a target, and +832 isn't set.
+//   In:  r3 actor handle
+//   Out: r3 = 3 (a high wish for this behaviour), or 0
+// (name unconfirmed)
 H3_REPLACE_INT(820CA768, actor_fire_priority_get, {
     uint32_t actor = Actor(ctx);
     return Load8(actor + 826) != 0 && Load8(actor + 832) == 0 && Load32(actor + 1196) != kNone ? 3u : 0u;
 })
+
+// Tells whether an actor's target is of kind 1.
+//   In:  r3 actor handle
+//   Out: r3 = 3 (a high wish for this behaviour), or 0
+// (name unconfirmed: what kind 1 is isn't known)
 H3_REPLACE_INT(820D14B0, actor_kind_1_target_priority_get, {
     uint32_t target = Target(ctx, Actor(ctx));
     return target != 0 && Load8(target + 2) == 1 ? 3u : 0u;
 })
 
-// team_difficulty_value_get(r3 s16 kind, r4 team) -> f1: sub_8221A048 for the
-// kind and the campaign's difficulty (s16 +332 of the game globals; 1
-// elsewhere); for an ally in the campaign the kind's other one (a table),
-// or normal difficulty.
+// Gives a number that depends on the difficulty (easy to legendary), such as how much health enemies have.
+// The players' allies don't get the enemies' number: they have one of their own, or that of normal difficulty.
+//   In:  r3 which number; r4 the team it is for
+//   Out: f1 the number
+// (name unconfirmed)
 H3_REPLACE_FLOAT(820CA4E0, team_difficulty_value_get, {
-    constexpr uint32_t kAllyKinds = 0x820359C0;  // lis -32253 + 22976
+    constexpr uint32_t kAllyKinds = 0x820359C0;  // which number allies use instead of this one; 0xFFFF for none
+    // Only the campaign (1) has a difficulty; everything else counts as normal (1)
     uint32_t globals = objects::TlsSlot(ctx, 128), kind = ctx.r3.u32, mode = Load32(globals + 16);
     uint32_t difficulty = mode == 1 ? uint32_t(Short(globals + 332)) : 1;
+    // Not an enemy of the players (team 1)
     if (mode == 1 && (Call(ctx, base, sub_8209C9F8, 1u, ctx.r4.u32) & 0xFF) == 0)
     {
+        // A table says which number allies use instead of this one; 0xFFFF means there is none
         uint32_t other = Load16(kAllyKinds + uint32_t(int32_t(int16_t(uint16_t(kind))) * 2));
         if (other == 0xFFFF)
             difficulty = 1;
@@ -150,50 +204,70 @@ H3_REPLACE_FLOAT(820CA4E0, team_difficulty_value_get, {
     return float(ctx.f1.f64);
 })
 
-// behavior_wait_for_grenade(r3 actor, r4 state) -> 79 (throw) once told to
-// (byte +37) and behavior 79 is allowed, -2 for a target of kind 1, else -1.
+// What a behaviour answers each tick: go on, stop, or change to behaviour 79 once it is asked for and allowed.
+//   In:  r3 actor handle; r4 the behaviour's state {+37 asked for}
+//   Out: r3 = 79, -1 to go on, or -2 to stop
+// (name unconfirmed: that 79 is throwing a grenade is a guess)
 H3_REPLACE_INT(820CABB8, behavior_wait_for_grenade, {
+    // Without a target, or while +834 is set, just go on
     uint32_t actor = Actor(ctx), target = Target(ctx, actor);
     if (target == 0 || Load8(actor + 834) != 0)
         return kNone;
+    // Not asked for: only see whether to stop
     if (Load8(ctx.r4.u32 + 37) == 0)
         return Load8(target + 2) == 1 ? uint32_t(-2) : kNone;
-    uint32_t definition = Load32(0x8272D70C), wanted = Load32(0x82897E68);  // type 79; lis -32119 + 32360
+    // Is behaviour 79 allowed? It needs a real definition with the flags wanted now, and its bit in the set of
+    // behaviours that are switched on
+    uint32_t definition = Load32(0x8272D70C), wanted = Load32(0x82897E68);  // kind 79
     bool allowed = Load32(definition + 8) != Load32(0x8272DFB4) && (Load32(definition + 4) & wanted) == wanted
-        && (Load32(0x8315FBB4 + 8) & 0x8000) != 0;  // lis -31978 - 1100
+        && (Load32(0x8315FBB4 + 8) & 0x8000) != 0;  // +8: which skulls are on, a bit for each
     return allowed ? 79u : kNone;
 })
 
-// actor_seen_target_priority_get(r3 actor) -> 3 when it may (byte +822) and
-// its target, known by sight (s8 +28 at least 3), hasn't flag 0x10 (u16
-// +116 of its perception record), else 0.
+// Tells whether an actor sees its target, and the target doesn't have flag 0x10.
+//   In:  r3 actor handle
+//   Out: r3 = 3 (a high wish for this behaviour), or 0
+// (name unconfirmed)
 H3_REPLACE_INT(820CB4A8, actor_seen_target_priority_get, {
+    // +822 has to be set for any of this
     uint32_t actor = Actor(ctx), target = Load8(actor + 822) != 0 ? Target(ctx, actor) : 0;
+    // How well it knows the target (+28): 3 and higher means it sees it
     uint32_t record = target != 0 ? Perception(ctx, target) : 0;
     return record != 0 && Byte(target + 28) >= 3 && (Load16(record + 116) & 0x10) == 0 ? 3u : 0u;
 })
 
-// prop_reference_seen_flag_40(r3 prop reference data) -> bool: flag 0x40 of
-// the same, known by sight.
+// Gives flag 0x40 of something an actor sees.
+//   In:  r3 the prop reference's data
+//   Out: r3 = 1 or 0; 0 when the actor doesn't see it
+// (name unconfirmed)
 H3_REPLACE_INT(820D2F90, prop_reference_seen_flag_40, {
+    // How well it is known (+28): 3 and higher means the actor sees it. 0x40 is bit 6
     uint32_t record = Byte(ctx.r3.u32 + 28) >= 3 ? Perception(ctx, ctx.r3.u32) : 0;
     return record != 0 ? Load16(record + 116) >> 6 & 1u : 0u;
 })
 
-// actor_mobility_get(r3 actor) -> 1 in a vehicle (+904), 2 armed (+826) with
-// a behavior 196, else 0.
+// Tells how an actor can move and fight.
+//   In:  r3 actor handle
+//   Out: r3 = 1 in a vehicle, 2 armed and in behaviour 196, else 0
+// (name unconfirmed)
 H3_REPLACE_INT(820CB988, actor_mobility_get, {
     uint32_t actor = Actor(ctx);
+    // +904 is the vehicle it is in
     if (Load32(actor + 904) != kNone)
         return 1;
+    // Not armed
     if (Load8(actor + 826) == 0)
+        // Is behaviour 196 anywhere in what it is doing? -1 means no
         return 0;
     return int16_t(uint16_t(Call(ctx, base, sub_820AE5E0, ctx.r3.u32, 196u))) != -1 ? 2u : 0u;
 })
 
-// squad_group_matches(r3 s16 filter, r4 group) -> bool: 0 neither flag (+32)
-// 1 nor 8, 1 flag 1, 2 flag 8, 3 any.
+// Tells whether something with two flags passes a filter.
+//   In:  r3 filter: 0 neither flag, 1 flag 1, 2 flag 8, 3 everything; r4 {+32 the flags}
+//   Out: r3 = 1 or 0
+// (name unconfirmed)
 H3_REPLACE_INT(820CC120, squad_group_matches, {
+    // Flag 1 is bit 0 and flag 8 is bit 3; 9 is both
     uint32_t flags = Load32(ctx.r4.u32 + 32);
     switch (int16_t(uint16_t(ctx.r3.u32)))
     {
@@ -205,22 +279,30 @@ H3_REPLACE_INT(820CC120, squad_group_matches, {
     }
 })
 
-// prop_reference_weight_get(r3 prop reference) -> f1: how much it counts as
-// a target, 0.0 to 1.0: its own (+56), more as the current one and when
-// perceived, sharpened when the group (TLS 160) has many (+20 above 10.0);
-// 1.0 for a prop with byte +45.
+// Tells how good a target something is for an actor, compared with the others.
+// The target it has now counts for more, and so does one it perceives itself. In a large group the differences
+// are made sharper.
+//   In:  r3 prop reference handle
+//   Out: f1 0 to 1
+// (name unconfirmed)
 H3_REPLACE_FLOAT(820CC240, prop_reference_weight_get, {
+    // Do the maths as the game's normal code does: keep very small numbers instead of making them 0
     ppc::FlushModeOff flushModeOff(ctx);
+    // The prop reference, and the actor it belongs to
     uint32_t reference = Element(ctx, tls::kPropReferences, ctx.r3.u32, 60);
     uint32_t actor = Element(ctx, tls::kActors, Load32(reference + 8), 2700);
+    // Some things always count fully
     if (Load8(Element(ctx, 144, Load32(reference + 12), 196) + 45) != 0)
         return 1.0f;
-    double weight = Real(reference + 56), step = Real(0x82022DBC);  // lis -32254 + 11708
+    // Its own weight, plus 0.2 for the target it has now, plus a bit when the actor perceives it itself
+    double weight = Real(reference + 56), step = Real(0x82022DBC);  // 0.1
     if (Load32(actor + 1196) == ctx.r3.u32)
         weight = Single(weight + Real(0x8203385C));  // 0.2
     if (Load32(reference + 20) != kNone)
         weight = Single(weight + step);
+    // How large the group (clump) is, and from when on that matters
     double many = Real(Element(ctx, 160, Load32(actor + 108), 264) + 20), most = Real(0x82022850), factor = 1.0;
+    // Raising a number below 1 to a power makes it smaller, and small ones the most: that sharpens the differences
     if (many > most)
     {
         GuestFrame buffer(ctx, base, 32);  // the callee stores in its caller's frame
@@ -229,42 +311,63 @@ H3_REPLACE_FLOAT(820CC240, prop_reference_weight_get, {
         Call(ctx, base, sub_82098C90, ctx.r3.u32);
         factor = Part(Single(ctx.f1.f64));
     }
+    // Keep it between 0 and 1
     return float(Part(Single(factor * weight)));
 })
 
-// zone_pair_differs(r3, r4 s16 zones) -> bool: two different ones of which
-// one has flag 1 (TLS 524, 8 bytes: u16 +4).
+// Tells whether two reference frames (moving things that carry their own ground, like an elephant) are different,
+// and at least one has flag 1.
+//   In:  r3 and r4 the two, or -1 for the ordinary ground ("ai reference frame")
+//   Out: r3 = 1 or 0
+// (name unconfirmed)
 H3_REPLACE_INT(820CD8D0, zone_pair_differs, {
     int32_t a = int16_t(uint16_t(ctx.r3.u32)), b = int16_t(uint16_t(ctx.r4.u32));
+    // -1 is the ordinary ground, which has no record; the others have 8 bytes each
     auto flagged = [&](int32_t zone) {
         return zone != -1 && (Load16(objects::TlsSlot(ctx, 524) + uint32_t(zone * 8) + 4) & 1) != 0;
     };
     return a != b && (flagged(a) || flagged(b)) ? 1u : 0u;
 })
 
-// path_node_find(r3 path state, r4 sector {u16 bsp, u16 index}) -> its
-// node's index in the hash table (u16 each, from + 2 x 73821; 8192 places),
-// or 0xFFFF. r4's home (sp + 28) recorded.
+// Finds what the search for a way already knows about one piece of ground.
+// The search keeps its pieces in a hash table: a piece's number says where to look first, and if something else
+// is there, the next place is tried, and so on.
+//   In:  r3 the search; r4 the piece {BSP, number}
+//   Out: r3 = its place in the search, or 0xFFFF when it hasn't been there
+// (name unconfirmed)
 H3_REPLACE_STORES(820CE180, path_node_find, {
+    // The first place to look: the piece's number times 8, within 8192 places
     uint32_t state = ctx.r3.u32, sector = ctx.r4.u32, place = (sector << 3) & 0x1FF8;
+    // The original leaves the piece on the stack; the check compares that
     stores.Store32(ctx.r1.u32 + 28, sector);
     for (uint32_t steps = 0; steps < 8192; steps++, place = (place + 1) & 0x1FFF)
     {
+        // An empty place: the piece isn't in the table
         uint32_t node = Load16(state + (place + 73821) * 2);
         if (node == 0xFFFF)
             return node;
+        // Is it this one? Each piece of the search has 68 bytes
         uint32_t entry = state + uint32_t(int32_t(int16_t(uint16_t(node))) * 68);
         if (Load16(entry + 188) == sector >> 16 && Load16(entry + 190) == (sector & 0xFFFF))
             return node;
     }
+    // The whole table is full and it isn't there: the original would go on forever
     return std::nullopt;
 })
 
-// user_first_controller_get(r3 player) / user_next_controller_get(r3
-// player, r4 after) -> the lowest of the bits 0-3 of its byte (TLS 216,
-// +216), or NONE.
+// Gives the first controller that belongs to a player.
+//   In:  r3 player handle
+//   Out: r3 = 0 to 3, or NONE
+// (name unconfirmed)
 H3_REPLACE_INT(820D5BC8, user_first_controller_get,
+    // Each player has a byte with one bit per controller, at +216 of the table that says who plays where
     { return BitFrom(Load8(objects::TlsSlot(ctx, 216) + (ctx.r3.u32 & 0xFFFF) + 216), 0); })
+
+// Gives the next controller that belongs to a player.
+//   In:  r3 player handle; r4 the one before, or NONE to begin
+//   Out: r3 = 0 to 3, or NONE when there are no more
+// (name unconfirmed)
 H3_REPLACE_INT(820D5C20, user_next_controller_get, {
+    // The same, but starting one past the one before
     return BitFrom(Load8(objects::TlsSlot(ctx, 216) + (ctx.r3.u32 & 0xFFFF) + 216), ctx.r4.u32 == kNone ? 0 : ctx.r4.s32 + 1);
 })

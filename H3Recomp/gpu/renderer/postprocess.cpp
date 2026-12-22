@@ -1,3 +1,6 @@
+// In short: The last thing before a picture is shown: smooths jagged edges, if the player wants
+// that.
+//
 // Post-processing of the finished frame, after the display gamma ramp:
 // anti-aliasing. Halo 3 renders without any (its deferred renderer and
 // EDRAM budget ruled out MSAA at 1152x640), so jagged edges are original;
@@ -169,6 +172,7 @@ void main()
         {
             if (g_fxaaPipeline)
                 return g_fxaaPipeline;
+            // Put the shaders together with the settings; only the first time
             SDL_GPUShader* vertex = CompileInternal(kFullscreenVertexShader, true, 0, 0);
             SDL_GPUShader* fragment = CompileInternal(kFxaaFragmentShader, false, 1, 1);
             if (vertex && fragment)
@@ -210,6 +214,7 @@ void main()
             uint32_t next = 0;
         };
         static std::unordered_map<uint64_t, Outputs> outputs;
+        // Two pictures for each size, used in turns
         Outputs& set = outputs[(uint64_t(frame.width) << 32) | frame.height];
         SDL_GPUTexture*& target = set.textures[set.next];
         set.next ^= 1;
@@ -227,7 +232,9 @@ void main()
             if (!target)
                 return;
         }
+        // Where the picture is, and how large one dot is
         float constants[4] = { float(frame.x), float(frame.y), 1.0f / float(frame.textureWidth), 1.0f / float(frame.textureHeight) };
+        // Draw it once over everything; the shader smooths the edges on the way
         SDL_GPUColorTargetInfo color{};
         color.texture = target;
         color.load_op = SDL_GPU_LOADOP_DONT_CARE;
@@ -242,6 +249,7 @@ void main()
         SDL_DrawGPUPrimitives(pass, 3, 1, 0, 0);
         SDL_EndGPURenderPass(pass);
         CountPass(PassKind::Blit, uint64_t(frame.width) * frame.height);
+        // Go on with the smoothed picture
         frame.texture = target;
         frame.textureWidth = frame.width;
         frame.textureHeight = frame.height;

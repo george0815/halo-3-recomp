@@ -1,8 +1,8 @@
-// Functions whose callees store to the game's state: aiming and turning
-// channels, stances, heaps, object lists, random velocities (docs/ROADMAP.md 6.4; addresses 8209-8257). Plain H3_REPLACE_INT /
-// _FLOAT (replace.h) that store directly, in the original's order: the
-// replay compares every byte (missed_stores.h). Once a body has stored it
-// mustn't fall back. Names are guesses ("name unconfirmed").
+// More small functions from many places: animations and where units aim, what actors decide, memory, lists, areas from which
+// sounds are heard, the end of a campaign level, shaking the camera, random directions.
+//
+// They call other functions of the game or change its memory, in the same order as the original.
+// H3Native/README.md explains how to read these functions; names are guesses.
 
 #include "cseries/data_array.h"
 #include "cseries/ppc_float.h"
@@ -19,58 +19,58 @@
 
 PPC_EXTERN_FUNC(sub_82081358);
 PPC_EXTERN_FUNC(sub_82081428);
-PPC_EXTERN_FUNC(sub_82081FF0);
-PPC_EXTERN_FUNC(sub_82085528);
-PPC_EXTERN_FUNC(sub_82098818);
-PPC_EXTERN_FUNC(sub_8209B278);
-PPC_EXTERN_FUNC(sub_8209B308);
-PPC_EXTERN_FUNC(sub_820A8988);
-PPC_EXTERN_FUNC(sub_820ADD38);
-PPC_EXTERN_FUNC(sub_820B6668);
-PPC_EXTERN_FUNC(sub_820C1A90);
+PPC_EXTERN_FUNC(sub_82081FF0);  // csstrstr
+PPC_EXTERN_FUNC(sub_82085528);  // datum_delete
+PPC_EXTERN_FUNC(sub_82098818);  // game_has_several_coop_players
+PPC_EXTERN_FUNC(sub_8209B278);  // vector3d_rotate_about_axis
+PPC_EXTERN_FUNC(sub_8209B308);  // vector3d_normalize
+PPC_EXTERN_FUNC(sub_820A8988);  // object_changed
+PPC_EXTERN_FUNC(sub_820ADD38);  // object_look_state_get
+PPC_EXTERN_FUNC(sub_820B6668);  // actor_get_vehicle_properties
+PPC_EXTERN_FUNC(sub_820C1A90);  // vector3d_to_angles
 PPC_EXTERN_FUNC(sub_820D9470);
-PPC_EXTERN_FUNC(sub_820DB528);
-PPC_EXTERN_FUNC(sub_820DBB78);
-PPC_EXTERN_FUNC(sub_820DBCA0);
-PPC_EXTERN_FUNC(sub_820E20F8);
-PPC_EXTERN_FUNC(sub_820E2220);
-PPC_EXTERN_FUNC(sub_820E6368);
-PPC_EXTERN_FUNC(sub_820ED108);
-PPC_EXTERN_FUNC(sub_820ED968);
-PPC_EXTERN_FUNC(sub_820EDA90);
-PPC_EXTERN_FUNC(sub_820EDAF8);
-PPC_EXTERN_FUNC(sub_820EDC40);
-PPC_EXTERN_FUNC(sub_820EDD58);
-PPC_EXTERN_FUNC(sub_820FE1F0);
-PPC_EXTERN_FUNC(sub_8210FCB0);
-PPC_EXTERN_FUNC(sub_821194D8);
-PPC_EXTERN_FUNC(sub_8211E1F8);
-PPC_EXTERN_FUNC(sub_821274C8);
-PPC_EXTERN_FUNC(sub_8212C528);
-PPC_EXTERN_FUNC(sub_821677A0);
+PPC_EXTERN_FUNC(sub_820DB528);  // animation_state_initialize
+PPC_EXTERN_FUNC(sub_820DBB78);  // aim_yaw_set
+PPC_EXTERN_FUNC(sub_820DBCA0);  // aim_pitch_set
+PPC_EXTERN_FUNC(sub_820E20F8);  // animation_movement_open
+PPC_EXTERN_FUNC(sub_820E2220);  // animation_movement_has_data
+PPC_EXTERN_FUNC(sub_820E6368);  // short_to_real_scaled
+PPC_EXTERN_FUNC(sub_820ED108);  // linked_flag_set
+PPC_EXTERN_FUNC(sub_820ED968);  // animation_channel_set_animation
+PPC_EXTERN_FUNC(sub_820EDA90);  // animation_part_frame
+PPC_EXTERN_FUNC(sub_820EDAF8);  // animation_state_seek
+PPC_EXTERN_FUNC(sub_820EDC40);  // animation_blend_clamp_weights
+PPC_EXTERN_FUNC(sub_820EDD58);  // animation_channel_get_blend_screen
+PPC_EXTERN_FUNC(sub_820FE1F0);  // quaternion_multiply
+PPC_EXTERN_FUNC(sub_8210FCB0);  // quaternion_interpolate
+PPC_EXTERN_FUNC(sub_821194D8);  // game_over_latch_set
+PPC_EXTERN_FUNC(sub_8211E1F8);  // actor_look_point_get
+PPC_EXTERN_FUNC(sub_821274C8);  // packed_entry_byte
+PPC_EXTERN_FUNC(sub_8212C528);  // matrix4x3_from_axis_angle
+PPC_EXTERN_FUNC(sub_821677A0);  // bitmap_get_image_texture
 PPC_EXTERN_FUNC(sub_8219D0C8);
-PPC_EXTERN_FUNC(sub_821DEE60);
-PPC_EXTERN_FUNC(sub_821FB1F0);
-PPC_EXTERN_FUNC(sub_82200CF8);
-PPC_EXTERN_FUNC(sub_82234E78);
-PPC_EXTERN_FUNC(sub_82234FB0);
-PPC_EXTERN_FUNC(sub_822861E8);
-PPC_EXTERN_FUNC(sub_82286430);
-PPC_EXTERN_FUNC(sub_822A5F40);
-PPC_EXTERN_FUNC(sub_822A6000);
-PPC_EXTERN_FUNC(sub_822FC408);
-PPC_EXTERN_FUNC(sub_822FD070);
-PPC_EXTERN_FUNC(sub_8232A6B0);
-PPC_EXTERN_FUNC(sub_82360C08);
-PPC_EXTERN_FUNC(sub_82461308);
-PPC_EXTERN_FUNC(sub_824FF018);
-PPC_EXTERN_FUNC(sub_82504C30);
-PPC_EXTERN_FUNC(sub_8250B430);
+PPC_EXTERN_FUNC(sub_821DEE60);  // players_scan_flags
+PPC_EXTERN_FUNC(sub_821FB1F0);  // sound_gain_set
+PPC_EXTERN_FUNC(sub_82200CF8);  // bits_clear_first
+PPC_EXTERN_FUNC(sub_82234E78);  // random_real_in_range
+PPC_EXTERN_FUNC(sub_82234FB0);  // random_unit_vector
+PPC_EXTERN_FUNC(sub_822861E8);  // offset_list_insert
+PPC_EXTERN_FUNC(sub_82286430);  // heap_block_allocate
+PPC_EXTERN_FUNC(sub_822A5F40);  // bitmap_get_sequence_bitmap_index
+PPC_EXTERN_FUNC(sub_822A6000);  // bitmap_get_sequence_image
+PPC_EXTERN_FUNC(sub_822FC408);  // animation_graph_get_animation
+PPC_EXTERN_FUNC(sub_822FD070);  // animation_node_mask_or_planes
+PPC_EXTERN_FUNC(sub_8232A6B0);  // unit_action_counter_advance
+PPC_EXTERN_FUNC(sub_82360C08);  // giant_get_buckle_animation
+PPC_EXTERN_FUNC(sub_82461308);  // decal_new_if_room
+PPC_EXTERN_FUNC(sub_824FF018);  // ai_bring_forward_to_unit
+PPC_EXTERN_FUNC(sub_82504C30);  // actor_set_flag_2616_bit_11
+PPC_EXTERN_FUNC(sub_8250B430);  // actor_request_set
 PPC_EXTERN_FUNC(sub_8250B6E8);
-PPC_EXTERN_FUNC(sub_82518ED8);
-PPC_EXTERN_FUNC(sub_82562330);
-PPC_EXTERN_FUNC(sub_82234F10);
-PPC_EXTERN_FUNC(sub_822FA988);
+PPC_EXTERN_FUNC(sub_82518ED8);  // character_get_morph_properties
+PPC_EXTERN_FUNC(sub_82562330);  // actor_recent_value_add
+PPC_EXTERN_FUNC(sub_82234F10);  // effect_random_range
+PPC_EXTERN_FUNC(sub_822FA988);  // animation_channel_set_fraction
 
 namespace
 {
@@ -86,16 +86,19 @@ namespace
 
     constexpr uint32_t kNone = 0xFFFFFFFF;
 
+    // Reads a float from the game's memory
     double Real(uint32_t address) { return double(objects::LoadFloat(address)); }
+    // Reads a 16-bit number that can be below 0
     int32_t Short(uint32_t address) { return int16_t(Load16(address)); }
+    // An object's entry in the table of all objects: 16 bytes, with its type at +3 and the address of its data at +12
     uint32_t Header(const PPCContext& ctx, uint32_t object)
     {
         return Load32(objects::TlsSlot(ctx, tls::kObjects) + 68) + ((object << 4) & 0x000FFFF0);
     }
+    // An object's data: where it is, how fast it moves, what it belongs to, and so on
     uint32_t Data(const PPCContext& ctx, uint32_t object) { return Load32(Header(ctx, object) + 12); }
 
-
-    constexpr uint32_t kZero = 0x8202251C;  // lis -32254 + 9500
+    constexpr uint32_t kZero = 0x8202251C;  // 0.0
 
     // An element of the data array at Load32(global), `size` bytes each.
     uint32_t Element(uint32_t array, uint32_t handle, uint32_t size)
@@ -103,13 +106,14 @@ namespace
         return Load32(array + 68) + (handle & 0xFFFF) * size;
     }
 
+    // An element of one of the game's tables: which slot has the table, which element, and how large each one is
     uint32_t TlsElement(const PPCContext& ctx, uint32_t slot, uint32_t handle, uint32_t size)
     {
         return Element(objects::TlsSlot(ctx, slot), handle, size);
     }
 
     constexpr uint32_t kActorSize = 2700;
-    constexpr uint32_t kOne = 0x820221FC;       // lis -32254 + 8700
+    constexpr uint32_t kOne = 0x820221FC;  // 1.0
 
     uint32_t ArrayElement(uint32_t array, uint32_t handle)
     {
@@ -119,15 +123,16 @@ namespace
     // The squared distance of two points, summed the original's way.
     double DistanceSquared(uint32_t a, uint32_t b)
     {
+        // By Pythagoras: the sum of the three squares. Without the root it is as good for comparing
         double x = Single(Real(a) - Real(b)), y = Single(Real(a + 4) - Real(b + 4)), z = Single(Real(a + 8) - Real(b + 8));
         return Single(y * y + Single(x * x + Single(z * z)));
     }
 
-    constexpr uint32_t kScenario = 0x827CFF08;
+    constexpr uint32_t kScenario = 0x827CFF08;  // the level's definition (the "scenario")
     constexpr uint32_t kProps = 144, kPropSize = 196, kPropRefs = 104, kPropRefSize = 60;
-    constexpr uint32_t kTransitionOffsets = 0x8279D458;  // lis -32134 - 11176: 300 bytes per mode
-    constexpr uint32_t kTransitionBase = 0x8273DDF4;     // lis -32140 - 8716
-    constexpr uint32_t kBspsInUse = 0x828A1ECC;
+    constexpr uint32_t kTransitionOffsets = 0x8279D458;  // the three kinds of animation states, 300 bytes for each: +52 where in the data
+    constexpr uint32_t kTransitionBase = 0x8273DDF4;  // which place each kind of state uses
+    constexpr uint32_t kBspsInUse = 0x828A1ECC;  // which parts of the level are loaded: a bit for each
 
     void Store8(uint32_t address, uint32_t value) { h3::GuestRef<uint8_t>(address) = uint8_t(value); }
     void Store16(uint32_t address, uint32_t value) { h3::GuestRef<uint16_t>(address) = uint16_t(value); }
@@ -139,10 +144,10 @@ namespace
             Store32(to + i, Load32(from + i));
     }
 
-    // An object's animation state (s16 +336).
+    // The state of an object's animations. The object says at +336 how far into its data that is
     uint32_t AnimationState(uint32_t data) { return data + uint32_t(Short(data + 336)); }
 
-    // An animation channel that plays: {tag, .., s16 +10 index, .., u8 +17}.
+    // Whether a channel plays an animation
     bool ChannelIsValid(uint32_t channel)
     {
         return Load8(channel + 17) != 0 && Load32(channel) != kNone && Load16(channel + 10) < 0x8000;
@@ -150,28 +155,36 @@ namespace
 
     // The game's random numbers: the next seed, and 0.0 to 1.0 of it.
     uint32_t NextSeed(uint32_t seed) { return seed * 0x19660D + 0x3C6EF35F; }
-    constexpr uint32_t kUnitPerHalfword = 0x82000B34;  // lis -32256 + 2868
+    constexpr uint32_t kUnitPerHalfword = 0x82000B34;  // 1 / 65535
 }
 
-// object_animation_set_flag(r3 object) -> 0: sub_820ED108 of its animation
-// state, on.
+// Sets a flag in an object's animation state.
+//   In:  r3 object
+//   Out: r3 = 0
+// (name unconfirmed; we don't know yet what the flag means)
 H3_REPLACE_INT(8238ED38, object_animation_set_flag, {
     Call(ctx, base, sub_820ED108, AnimationState(Data(ctx, ctx.r3.u32)), 1u);
     return 0;
 })
 
-// animation_channel_set_fraction(r3 channel, f1 fraction) -> r3: its frame,
-// that part of its animation's length.
+// Moves an animation to a certain part of its length: 0.5 is the middle.
+//   In:  r3 channel; f1 how far, 0 to 1
+//   Out: r3 is what sub_820EDAF8<animation_state_seek> left
+// (name unconfirmed)
 H3_REPLACE_INT(822FA988, animation_channel_set_fraction, {
     uint32_t channel = ctx.r3.u32, animation = 0;
+    // It plays one
     if (Load16(channel + 10) < 0x8000)
         animation = Call(ctx, base, sub_822FC408, objects::RawTagAddress(Load32(channel)), Load32(channel + 8));
+    // Which frame is that? It takes f1 and leaves the answer there
     Call(ctx, base, sub_820EDA90, animation);
     return Call(ctx, base, sub_820EDAF8, channel);
 })
 
-// actor_stop_aiming(r3 actor, r4 behavior data {u8 +46}) -> -1, or -2
-// without anything to do.
+// Ends a behavior in which an actor moves in a certain way: puts the values for its body back to 0.
+//   In:  r3 actor; r4 the behavior's values {+46 whether it has begun}
+//   Out: r3 = -1, or -2 when there was nothing to do
+// (name unconfirmed)
 H3_REPLACE_INT(825473C8, actor_stop_aiming, {
     if (Load8(ctx.r4.u32 + 46) == 0)
         return uint32_t(-2);
@@ -180,105 +193,135 @@ H3_REPLACE_INT(825473C8, actor_stop_aiming, {
     return kNone;
 })
 
-// biped_apply_ground_velocity(r3 biped, r4 flags or 0, r5 count, r6
-// vector) -> r3: for one with a hierarchy (+160) in state 1 (u8 +1218),
-// into its movement's (s16 +358) +72.
+// Gives a biped that is in the air (state 1) a speed.
+//   In:  r3 biped; r4 flags, or 0; r5 how many; r6 speed
+//   Out: r3 is what the last function left, or the biped
+// (name unconfirmed)
 H3_REPLACE_INT(8238E860, biped_apply_ground_velocity, {
     uint32_t biped = ctx.r3.u32, flags = ctx.r4.u32, vector = ctx.r6.u32, data = Data(ctx, biped);
+    // It has no body in the physics, or isn't in the air, or the flag says no
     if (Load32(data + 160) == kNone || Load8(data + 1218) != 1 || ctx.r5.s32 <= 0 || (flags != 0 && (Load32(flags) & 1) == 0))
         return biped;
     return Call(ctx, base, sub_8219D0C8, data + uint32_t(Short(data + 358)) + 72, vector, vector);
 })
 
-// actor_return_to_stance(r3 actor) -> -1: its wanted stance (s16 +1162)
-// when it isn't the one it has (+1168), up to alertness 3 (+1178).
+// Has an actor stand or crouch again as it wants to, once it has calmed down.
+//   In:  r3 actor
+//   Out: r3 = -1
+// (name unconfirmed)
 H3_REPLACE_INT(8250C3B0, actor_return_to_stance, {
     uint32_t actor = ctx.r3.u32, data = TlsElement(ctx, tls::kActors, actor, kActorSize);
+    // It isn't in a fight, and has another stance than it wants
     if (Short(data + 1178) <= 3 && Load8(data + 1164) == 0 && Short(data + 1168) != Short(data + 1162))
         Call(ctx, base, sub_8250B430, actor, Short(data + 1162), 0u, 0u, 1u);
     return kNone;
 })
 
-// sound_classes_set_gain(r3 name, r4, r6, f1) -> r3: sub_821FB1F0 for each
-// of the 54 sound classes whose name has it.
+// Sets how loud all classes of sounds are whose names contain a certain text ("music", say). Scripts use it.
+//   In:  r3 text; r4 and r6 passed on; f1 seconds in which to get there
+//   Out: r3 is what the last function left, or the text
+// (name unconfirmed)
 H3_REPLACE_INT(821FB270, sound_classes_set_gain, {
     uint32_t wanted = ctx.r3.u32, value = ctx.r4.u32, which = ctx.r6.u32, result = wanted;
     double seconds = ctx.f1.f64;
     for (uint32_t i = 0; i < 54; i++)
     {
-        uint32_t name = result = Load32(0x82745F58 + i * 4);  // lis -32140 + 24408
+        // The classes' names; some are empty
+        uint32_t name = result = Load32(0x82745F58 + i * 4);
         if (Load8(name) == 0 || (result = Call(ctx, base, sub_82081FF0, name, wanted)) == 0)
             continue;
+        // The function before may have changed f1
         ctx.f1.f64 = seconds;
         result = Call(ctx, base, sub_821FB1F0, i, value, 0u, which);
     }
     return result;
 })
 
-// effect_random_range(r3, r4 seed, r5 effect, r8, r9 scaled by +76, +80, r10
-// s16 which, f1, f2 bounds) -> f1: between them, each scaled.
+// Gives a random number between two others, for effects. Each of the two can be made larger or smaller by the
+// effect's own values.
+//   In:  r3 and r4 passed on (which random numbers); r5 effect {+76, +80 its values}; r8 and r9 which numbers these
+//        change, one bit each; r10 which bit is this one's; f1 the least; f2 the most
+//   Out: f1
+// (name unconfirmed)
 H3_REPLACE_FLOAT(82234F10, effect_random_range, {
     ppc::FlushModeOff flushModeOff(ctx);
     uint32_t effect = ctx.r5.u32, a = ctx.r8.u32, b = ctx.r9.u32;
     int32_t which = int16_t(uint16_t(ctx.r10.u32));
+    // Multiplies a number with the effect's values if its bit is set
     auto scaled = [&](double value, int32_t bit) {
         uint32_t mask = objects::ShiftBit(uint32_t(int32_t(int16_t(uint16_t(bit)))));
         if ((a & mask) != 0)
             value = Single(Real(effect + 76) * value);
         return (b & mask) != 0 ? Single(Real(effect + 80) * value) : value;
     };
+    // Work with "from" and "how much more"
     double least = ctx.f1.f64, extent = scaled(Single(ctx.f2.f64 - least), which + 1);
     least = scaled(least, which);
+    // A random number from 0 to "how much more", and add "from"
     ctx.f1.f64 = Real(kZero);
     ctx.f2.f64 = extent;
     Call(ctx, base, sub_82234E78);
     return float(Single(ctx.f1.f64 + least));
 })
 
-// heap_allocate_after_gap(r3 heap, r4 size) -> a block put in the first gap
-// between two (+52 the first, +8 the next, as offsets; +0 a block's size)
-// that holds it, at the first one's end, or 0.
+// Looks for a hole between two pieces of memory in a heap that is large enough, and takes it.
+//   In:  r3 heap {+52 the first piece, +63 guarded}; r4 size
+//   Out: r3 = the piece, or 0 when no hole is large enough
+// (name unconfirmed)
 H3_REPLACE_INT(82286358, heap_allocate_after_gap, {
+    // A guarded heap keeps 16 bytes free around each piece, to notice when somebody writes too far
     uint32_t heap = ctx.r3.u32, size = ctx.r4.u32, next = Load32(heap + 52), guard = Load8(heap + 63) != 0 ? 16 : 0;
     uint32_t steps = 0;
     for (uint32_t block = next != 0 ? heap + next : 0; block != 0; block = next != 0 ? heap + next : 0)
     {
+        // Too many: the list must be going round in a circle
         if (++steps > 0x10000)
             return std::nullopt;
         next = Load32(block + 8);
+        // Where this piece ends, the hole begins
         uint32_t end = Load32(block) + block - guard;  // where the free space starts
+        // Does it fit in before the next one?
         if (next != 0 && end + size <= heap + next - guard)
             return Call(ctx, base, sub_822861E8, heap, end, size, 0u, 0u, heap + next, block);  // r8, r9: the blocks around the gap
     }
     return 0;
 })
 
-// object_lists_collect_garbage() -> NONE: object lists (TLS 460) nobody
-// holds (u16 +4) and their entries (TLS 620: next +8).
+// Throws away the lists of objects that no script uses any more.
+//   In:  nothing
+//   Out: r3 = NONE
+// (name unconfirmed)
 H3_REPLACE_INT(820D5218, object_lists_collect_garbage, {
     uint32_t lists = objects::TlsSlot(ctx, 460), entries = objects::TlsSlot(ctx, 620), list = kNone;
+    // Go through all lists
     while ((list = h3::native::cseries::DataNextHandle(lists, list)) != kNone)
     {
         uint32_t element = Element(lists, list, 12);
+        // Somebody still holds it
         if (Load16(element + 4) != 0)
             continue;
         for (uint32_t entry = Load32(element + 8); entry != kNone;)
         {
+            // Delete its entries. Get the next one first: afterwards it can't be asked any more
             uint32_t next = Load32(ArrayElement(entries, entry) + 8);
             Call(ctx, base, sub_82085528, entries, entry);
             entry = next;
         }
+        // Then the list itself
         Call(ctx, base, sub_82085528, lists, list);
     }
     return kNone;
 })
 
-// animation_channel_mark_events(r3 channel, r4 out) -> r3: sub_822FD070 of
-// its animation's (+20, +24 with flag 8 of u8 +91) events.
+// Marks which bones an animation moves.
+//   In:  r3 channel; r4 where to put them, one bit each
+//   Out: r3 is what the last function left, or the channel
+// (name unconfirmed)
 H3_REPLACE_INT(822FE450, animation_channel_mark_events, {
     uint32_t channel = ctx.r3.u32, out = ctx.r4.u32;
     if (!ChannelIsValid(channel))
         return channel;
+    // Flag 8: it is mixed with a second animation, and that one counts
     uint32_t animation = Load32(channel + ((Load8(channel + 91) & 8) != 0 ? 24 : 20));
     if ((animation & 0x8000) != 0)
         return channel;
@@ -286,6 +329,7 @@ H3_REPLACE_INT(822FE450, animation_channel_mark_events, {
     if (graph == 0)
         return 0;
     GuestFrame buffer(ctx, base, 16);
+    // A small record on the stack for the animation's data
     uint32_t reference = buffer.Address(0);
     Store32(reference, 0);
     Store32(reference + 4, 0);
@@ -296,20 +340,24 @@ H3_REPLACE_INT(822FE450, animation_channel_mark_events, {
     return (result & 0xFF) != 0 ? Call(ctx, base, sub_822FD070, reference, out) : result;
 })
 
-// swarm_damage_nearest(r3 swarm (TLS 292, 52 bytes), r4 point, r5 damage)
-// -> whether it has any: sub_820ADD38 of its creature (+24, next in s16 +374's +12) nearest
-// the point.
-H3_REPLACE_INT(82526D28, swarm_damage_nearest, {
+// Finds the creature of a swarm that is nearest to a point, and gives where it looks.
+//   In:  r3 swarm {+4 actor, +24 the first creature}; r4 point; r5 where to put it
+//   Out: r3 = 1, or 0 when the swarm is empty
+// (name unconfirmed)
+H3_REPLACE_INT(82526D28, swarm_get_nearest_creature_facing, {
     ppc::FlushModeOff flushModeOff(ctx);
-    uint32_t swarm = TlsElement(ctx, 292, ctx.r3.u32, 52), point = ctx.r4.u32, damage = ctx.r5.u32, nearest = kNone;
-    double least = Real(0x82021694);  // lis -32254 + 5780
+    uint32_t swarm = TlsElement(ctx, 292, ctx.r3.u32, 52), point = ctx.r4.u32, out = ctx.r5.u32, nearest = kNone;
+    // A very large number, so that the first one is nearer
+    double least = Real(0x82021694);
     uint32_t steps = 0;
     for (uint32_t creature = Load32(swarm + 24), next = kNone; creature != kNone; creature = next)
     {
         if (++steps > 4096)
             return std::nullopt;
         uint32_t data = Data(ctx, creature), state = Load32(data + 368) == 0 ? data + uint32_t(Short(data + 374)) : 0;
+        // Each creature knows the next one of its swarm
         next = state != 0 ? Load32(state + 12) : kNone;
+        // Nearer than all before
         if (double distance = DistanceSquared(point, state + 20); distance < least)
         {
             least = distance;
@@ -318,19 +366,24 @@ H3_REPLACE_INT(82526D28, swarm_damage_nearest, {
     }
     if (nearest == kNone)
         return 0;
-    Call(ctx, base, sub_820ADD38, Load32(swarm + 4), nearest, damage);
+    Call(ctx, base, sub_820ADD38, Load32(swarm + 4), nearest, out);
     return 1;
 })
 
-// bitmap_element_load(r3 bitmap tag, r4 sequence, r5 index, r6 out) -> the
-// sprite or bitmap (48 bytes, +100) when sub_821677A0 has its texture, or 0.
+// Gives a picture out of a bitmap, if it is in memory. Pictures can be single, or belong to a sequence (an
+// animation).
+//   In:  r3 bitmap; r4 which sequence; r5 which picture; r6 where to put its texture
+//   Out: r3 = the picture's address, or 0
+// (name unconfirmed)
 H3_REPLACE_INT(824E6F98, bitmap_element_load, {
     uint32_t tag = ctx.r3.u32, out = ctx.r6.u32, bitmap = tag != kNone ? objects::RawTagAddress(tag) : 0;
     int32_t sequence = ctx.r4.s32, index = ctx.r5.s32;
     if (bitmap == 0 || index < 0)
         return 0;
     GuestFrame buffer(ctx, base, 32);
+    // Asks for the texture. It may still be on the disc
     auto loaded = [&](uint32_t image) { return (Call(ctx, base, sub_821677A0, tag, image, out, buffer.Address(0), 0u) & 0xFF) != 0; };
+    // It has sequences: count within the wanted one
     if (int32_t sequences = int32_t(Load32(bitmap + 84)); sequences > 0)
     {
         if (sequence < 0 || sequence >= sequences
@@ -340,55 +393,70 @@ H3_REPLACE_INT(824E6F98, bitmap_element_load, {
         index = int16_t(index);
         return loaded(Call(ctx, base, sub_822A5F40, tag, sequence, index)) ? Call(ctx, base, sub_822A6000, tag, sequence, index) : 0u;
     }
+    // It has none: take the picture itself (48 bytes for each)
     if (index >= int32_t(Load32(bitmap + 96)) || !loaded(uint32_t(index)))
         return 0;
     return Load32(bitmap + 100) + uint32_t(index) * 48;
 })
 
-// biped_turn_node_matrix(r3 biped, r4 nodes' bits or 0, r5 count, r6
-// matrices of 32 bytes) -> r3: the node (+13804) its animation turns by the
-// angle of the state's transition, unless climbing (11).
+// Turns one of a biped's bones while an animation turns it around, so that the feet stay where they are.
+//   In:  r3 biped; r4 which bones, one bit each, or 0 for all; r5 how many; r6 the bones (32 bytes each)
+//   Out: r3 is what sub_82360C08<giant_get_buckle_animation> left, or the biped
+// (name unconfirmed; it may be only for giants)
 H3_REPLACE_INT(8235FCB0, biped_turn_node_matrix, {
     uint32_t biped = ctx.r3.u32, bits = ctx.r4.u32, matrices = ctx.r6.u32, data = Data(ctx, biped);
     int32_t count = ctx.r5.s32;
+    // Not in state 11, and only if it is wanted
     if (Load32(data + uint32_t(Short(data + 358))) == 11 || (Load32(data + 13756) >> 1 & 1) == 0)
         return biped;
     uint32_t state = AnimationState(data), wanted = Call(ctx, base, sub_82360C08, biped);
     int32_t node = int32_t(Load32(data + 13804));
+    // Only while that animation plays
     if (Load32(state + 144) != wanted || node < 0 || node >= count)
         return wanted;
+    // Does the bone take part? >> 5 picks the word (32 bits in each), & 31 the bit
     if (bits != 0 && (Load32(bits + uint32_t(node >> 5) * 4) >> (node & 31) & 1) == 0)
         return wanted;
     uint32_t mode = Load32(state + 116);
+    // Can't be right: let the original function handle it
     if (mode > 2)
         return std::nullopt;
+    // A table says where the turning angle is in this kind of state
     uint32_t offset = Load32(kTransitionOffsets + mode * 300 + 20) + Load32(kTransitionBase) * 6;
     GuestFrame buffer(ctx, base, 64);
     uint32_t angle = buffer.Address(0), turn = buffer.Address(16), matrix = matrices + uint32_t(node) * 32;
+    // Angles are kept in 16 bits. Make a real number of it (in f1): how far between "not turned" and the full turn
     Store16(angle, Load16(state + offset + 176));
     Call(ctx, base, sub_820E6368, angle);
-    Call(ctx, base, sub_8210FCB0, 0x8203AAA8u, data + 13740, 0u, turn);  // lis -32252 - 21848
+    Call(ctx, base, sub_8210FCB0, 0x8203AAA8u, data + 13740, 0u, turn);  // 24 bytes: a turn and a place that change nothing
+    // Turn the bone by that
     return Call(ctx, base, sub_820FE1F0, matrix, turn, matrix);
 })
 
-// actor_crouch_for_target(r3 actor) -> -1: past its style's suppression
-// (+1012 over sub_82518ED8's +180), into the stance for the first target of
-// kind 3 it sees (u8 +45 of the prop), by its distance (+176).
+// Has an actor crouch, or stand up, when it is under heavy fire and sees an enemy: by how far away the enemy is.
+//   In:  r3 actor {+100 the first thing it knows, +1012 how much it is under fire}
+//   Out: r3 = -1
+// (name unconfirmed)
 H3_REPLACE_INT(82572058, actor_crouch_for_target, {
     uint32_t actor = ctx.r3.u32, data = TlsElement(ctx, tls::kActors, actor, kActorSize);
     uint32_t style = Call(ctx, base, sub_82518ED8, Load32(data + 92));
+    // Is it under enough fire?
     if (style == 0 || !(Real(data + 1012) > Real(style + 180)))
         return kNone;
     uint32_t steps = 0;
     for (uint32_t handle = Load32(data + 100); handle != kNone;)
     {
+        // Too many: the list must be going round in a circle
         if (++steps > 4096)
             return std::nullopt;
         uint32_t reference = TlsElement(ctx, kPropRefs, handle, kPropRefSize);
         handle = Load32(reference + 36);
+        // Only an enemy (kind 3) that can see it
         if (Load8(reference + 6) != 3 || Load8(TlsElement(ctx, kProps, Load32(reference + 12), kPropSize) + 45) == 0)
             continue;
+        // Nearer than its character says?
         uint32_t near = Real(reference + 52) > Real(style + 176) ? 0 : 1;
+        // Could it shoot from that stance?
         if ((Call(ctx, base, sub_8250B6E8, actor, 0u, near) & 0xFF) != 0)
             Call(ctx, base, sub_8250B430, actor, near, 1u, 0u, 0u);
         break;
@@ -396,19 +464,25 @@ H3_REPLACE_INT(82572058, actor_crouch_for_target, {
     return kNone;
 })
 
-// unit_aim_animation_update(r3 unit) -> r3: the yaw and pitch (toward +1692
-// when +1688 is over 0.0) into its state's aiming channel.
+// Turns a unit's body to where it aims.
+//   In:  r3 unit {+1688 whether it aims, +1692 direction}
+//   Out: r3 is what the last function left, or the unit
+// (name unconfirmed)
 H3_REPLACE_INT(820E6260, unit_aim_animation_update, {
     uint32_t unit = ctx.r3.u32, data = Data(ctx, unit), state = AnimationState(data), mode = Load32(state + 116);
+    // Can't be right: let the original function handle it
     if (mode > 2)
         return std::nullopt;
+    // A table says where the channel for aiming is in this kind of state
     uint32_t channel = state + Load32(kTransitionOffsets + mode * 300 + 44) + (Load32(kTransitionBase + 12) + 44) * 4;
     if (!ChannelIsValid(channel))
         return unit;
     GuestFrame buffer(ctx, base, 16);
     uint32_t angles = buffer.Address(0);
-    Store32(angles, Load32(0x8203AA90));  // lis -32252 - 21872
+    // Straight ahead...
+    Store32(angles, Load32(0x8203AA90));  // (0, 0, 0)
     Store32(angles + 4, Load32(0x8203AA94));
+    // ... or where it aims, as two angles: to the side, and up
     if (Real(data + 1688) > Real(kZero))
         Call(ctx, base, sub_820C1A90, angles, data + 1692);
     ctx.f1.f64 = Real(angles);
@@ -417,27 +491,35 @@ H3_REPLACE_INT(820E6260, unit_aim_animation_update, {
     return Call(ctx, base, sub_820DBCA0, result);
 })
 
-// clusters_set_audible() -> r3: the clusters of the first bsp in use
-// (0x829E6C60 all, 0x829E4C28 none), all again for each user with a
-// location (80 bytes, 0x827D1F10: +176), with that cluster's bit.
+// Works out from which areas of the level (clusters) sounds can be heard at all: everywhere, as soon as anybody
+// listens.
+// Also marks the areas in which the listeners are.
+//   In:  nothing
+//   Out: r3 is what the last function left
+// (name unconfirmed)
 H3_REPLACE_INT(82200358, clusters_set_audible, {
-    constexpr uint32_t kAll = 0x829E6C60, kHeard = 0x829E4C28;  // lis -32098 + 27744, + 19496
+    constexpr uint32_t kAll = 0x829E6C60, kHeard = 0x829E4C28;
     uint32_t inUse = Load32(kBspsInUse), scenario = Load32(kScenario), bsp = 0;
     if (inUse == 0)
         return std::nullopt;
+    // The first BSP that is loaded
     while ((inUse >> bsp & 1) == 0)
         bsp++;
     uint32_t structure = objects::RawTagAddress(Load32(Load32(scenario + 24) + bsp * 108 + 12));
+    // Begin with none
     uint32_t result = Call(ctx, base, sub_82200CF8, kAll, Load32(structure + 180)), zones = Load32(0x8274B79C);
     Store32(kHeard, 0);
     for (uint32_t user = 0; user < 4; user++)
     {
         uint32_t location = Load32(0x827D1F10) + 176 + user * 80;
+        // Nobody listens here, or they are outside of the level
         if (Load8(location + 6) == 0 || Load8(location) == 255)
             continue;
+        // All areas. >> 5 picks the word (32 bits in each), & 31 the bit
         for (int32_t i = 0; i < int32_t(Load32(structure + 180)); i++)
             Store32(kAll + uint32_t(i >> 5) * 4, Load32(kAll + uint32_t(i >> 5) * 4) | 1u << (i & 31));
         result = Call(ctx, base, sub_821274C8, scenario, zones, int32_t(int8_t(Load8(location))), uint32_t(Load8(location + 1)));
+        // And their own area
         if (result != kNone)
             Store32(kHeard + uint32_t(int32_t(result) >> 5) * 4,
                 Load32(kHeard + uint32_t(int32_t(result) >> 5) * 4) | 1u << (result & 31));
@@ -445,17 +527,21 @@ H3_REPLACE_INT(82200358, clusters_set_audible, {
     return result;
 })
 
-// campaign_players_update() -> r3: who is alive (sub_821DEE60) into
-// sub_821194D8, and the countdown (+63524 of TLS 128, with u8 +63521) that
-// then ends the level (0x82948F78).
+// Checks whether the players of a campaign level are dead, and starts again when it is time.
+//   In:  nothing
+//   Out: r3 is what the last function left, or as it came
+// (name unconfirmed)
 H3_REPLACE_INT(821B99D8, campaign_players_update, {
-    constexpr uint32_t kRequests = 0x82948F78;  // lis -32107 - 28808
+    constexpr uint32_t kRequests = 0x82948F78;  // the main loop: what was asked of it
+    // Only in the campaign, and not in a saved film
     uint32_t game = objects::TlsSlot(ctx, 128), result = ctx.r3.u32;
     if (Load32(game + 16) != 1 || Load8(game + 20) == 4)
         return result;
+    // "All start again when one dies": the Iron skull does that when several play
     auto together = [&] { return Load32(game + 16) == 1 && (Load32(game + 340) & 1) != 0; };
     {
         GuestFrame buffer(ctx, base, 16);
+        // Is anybody dead? Is everybody? The two answers change places, so that "first" is the one that counts
         uint32_t first = buffer.Address(0), second = buffer.Address(1);
         if ((Call(ctx, base, sub_82098818) & 0xFF) != 0 && together())
             Call(ctx, base, sub_821DEE60, first, second);
@@ -463,13 +549,16 @@ H3_REPLACE_INT(821B99D8, campaign_players_update, {
             Call(ctx, base, sub_821DEE60, second, first);
         result = Call(ctx, base, sub_821194D8, uint32_t(Load8(first)));
     }
+    // The level isn't over
     if (Load8(game + 63521) == 0)
         return result;
+    // Wait for a moment, tick by tick
     if (int32_t left = int32_t(Load32(game + 63524)); left > 0)
         Store32(game + 63524, uint32_t(left - 1));
     if (Load32(game + 63524) != 0)
         return result;
     result = Call(ctx, base, sub_82098818);
+    // One player with the Iron skull has to begin the whole level again; otherwise from the last checkpoint
     if ((result & 0xFF) == 0 && together())
     {
         Store8(kRequests + 71, 1);
@@ -480,16 +569,20 @@ H3_REPLACE_INT(821B99D8, campaign_players_update, {
     return result;
 })
 
-// camera_shake_apply(r5 view frame, f1 distance, f2 angle) -> r3: turned
-// about and moved (+40) along random directions (0x820361A8), while there
-// is time (TLS 204: +48).
+// Shakes the camera: turns and moves it a little in random directions.
+//   In:  r5 the camera's matrix; f1 how far to move; f2 how far to turn
+//   Out: r3 is what the last function left, or as it came
+// (name unconfirmed)
 H3_REPLACE_INT(8223EB20, camera_shake_apply, {
     ppc::FlushModeOff flushModeOff(ctx);
-    constexpr uint32_t kSeed = 0x827E3648;  // lis -32130 + 13896
+    constexpr uint32_t kSeed = 0x827E3648;  // the random number of what is only seen or heard; the game itself doesn't depend on it
     uint32_t frame = ctx.r5.u32, result = ctx.r3.u32;
     double distance = ctx.f1.f64, angle = ctx.f2.f64, zero = Real(kZero);
+    // Nothing shakes any more
     if (!(Real(objects::TlsSlot(ctx, 204) + 48) > zero))
         return result;
+    // A random one from a table of 1026 directions. This doesn't use the game's own random numbers: what a camera
+    // does must not change the game
     auto direction = [] {
         uint32_t seed = NextSeed(Load32(kSeed));
         Store32(kSeed, seed);
@@ -498,6 +591,7 @@ H3_REPLACE_INT(8223EB20, camera_shake_apply, {
     if (angle != zero)
     {
         ctx.f1.f64 = angle;
+        // Sine and cosine of the angle
         Call(ctx, base, sub_82081358);
         double sine = Single(ctx.f1.f64);
         ctx.f1.f64 = angle;
@@ -507,58 +601,74 @@ H3_REPLACE_INT(8223EB20, camera_shake_apply, {
         GuestFrame buffer(ctx, base, 16);
         uint32_t axis = buffer.Address(0);
         CopyVector(axis, direction());
+        // A matrix that turns around that direction
         result = Call(ctx, base, sub_8212C528, frame, axis);
     }
+    // And the place, at the end of the matrix
     if (distance != zero)
         for (uint32_t i = 0, from = direction(); i < 12; i += 4)
             StoreFloat(frame + 40 + i, Single(Real(from + i) * distance));
     return result;
 })
 
-// effect_random_velocity(r3, r4 which seed, r5 effect, r6 direction, r7 out
-// direction, r8 out velocity, f1, f2 speed, f3 cone; sp +92, +100 what is
-// scaled) -> r3: the direction turned by a random angle of the cone about a
-// random axis, times a random speed.
+// Gives a piece of an effect (a spark, a splinter) a random direction and speed. The directions are within a cone.
+//   In:  r3 passed on; r4 whether to use the game's own random numbers; r5 effect; r6 the cone's direction; r7 where
+//        to put the direction; r8 where to put the speed; f1 and f2 least and most speed; f3 how wide the cone is;
+//        two more arguments on the stack: which numbers the effect's own values change
+//   Out: r3 is what the last function left
+// (name unconfirmed)
 H3_REPLACE_INT(82235058, effect_random_velocity, {
     ppc::FlushModeOff flushModeOff(ctx);
     uint32_t global = ctx.r4.u32, effect = ctx.r5.u32, from = ctx.r6.u32, out = ctx.r7.u32, velocity = ctx.r8.u32;
+    // The last two arguments are on the caller's stack
     uint32_t a = Load32(ctx.r1.u32 + 92), b = Load32(ctx.r1.u32 + 100);
     double cone = ctx.f3.f64;
     uint32_t result = Call(ctx, base, sub_82234F10, ctx.r3.u32, global, effect, from, out, a, b, 0u);
     double speed = ctx.f1.f64;
+    // Bit 2 stands for the cone (0 and 1 for the speeds)
     if ((a & 4) != 0)
         cone = Single(Real(effect + 76) * cone);
     if ((b & 4) != 0)
         cone = Single(Real(effect + 80) * cone);
+    // The effect's own random numbers, or the game's: those have to be the same on all consoles
     uint32_t seed = effect + 132;
     if ((global & 0xFF) != 0 && (Load32(objects::RawTagAddress(Load32(effect + 8))) >> 9 & 1) != 0)
         seed = objects::TlsSlot(ctx, 700);
     Store32(seed, NextSeed(Load32(seed)));
     CopyVector(out, from);
+    // A random part of the cone's angle. The upper 16 bits make a number from 0 to 1
     double angle = Single(Single(double(Load32(seed) >> 16) * Real(kUnitPerHalfword)) * cone);
     if (angle != Real(kZero))
     {
         GuestFrame buffer(ctx, base, 16);
+        // Turn the direction by it, around a random axis
         uint32_t axis = buffer.Address(0);
         Call(ctx, base, sub_82234FB0, result, global, effect, axis);
         ctx.f1.f64 = angle;
+        // Sine and cosine of the angle
         Call(ctx, base, sub_82081428);
         double cosine = Single(ctx.f1.f64);
         ctx.f1.f64 = angle;
         Call(ctx, base, sub_82081358);
         ctx.f1.f64 = Single(ctx.f1.f64);
         ctx.f2.f64 = cosine;
+        // Turn the direction by it
         result = Call(ctx, base, sub_8209B278, out, axis);
     }
+    // With the speed, that is how it flies
     for (uint32_t i = 0; i < 12; i += 4)
         StoreFloat(velocity + i, Single(Real(out + i) * speed));
     return result;
 })
 
-// heap_allocate(r3 heap, r4 tag, r5 size) -> the offset of the block's data,
-// or 0: its size with the header (16 bytes, 32 guarded: u8 +63) to 16.
+// Takes a piece of memory from a heap.
+//   In:  r3 heap {+44 how much is free, +63 guarded}; r4 a mark that tells whose it is; r5 size
+//   Out: r3 = where its data begins, counted from the heap's start, or 0 when there is no room
+// (name unconfirmed)
 H3_REPLACE_INT(82285DD0, heap_allocate, {
+    // Each piece has 16 bytes in front for the heap itself, and 16 behind when it is guarded
     uint32_t heap = ctx.r3.u32, tag = ctx.r4.u32, size = ctx.r5.u32 + (Load8(heap + 63) != 0 ? 32 : 16);
+    // Always whole 16 bytes: adding 15 and taking the last 4 bits away rounds up
     uint32_t block = Call(ctx, base, sub_82286430, heap, (size + 15) & ~15u, 0u, 0u);
     if (block == 0)
         return 0;
@@ -567,16 +677,18 @@ H3_REPLACE_INT(82285DD0, heap_allocate, {
     return block + 16 - heap;
 })
 
-// light_request_intensity(r3 request {+8 element or NONE, u16 +12 uses, u16
-// +14 flags}, r4 class, r5 fade {+12, +16}) -> the element's (TLS 544, 20
-// bytes) serial and use as one number, or NONE: a new one after 16 uses,
-// its +16 at least the fade's.
+// Asks for a lasting vibration, glow or the like, and gives the request a number of its own. 16 of them share an
+// entry.
+//   In:  r3 request {+8 entry or NONE, +12 how often, +14 flags}; r4 class; r5 {+12 and +16 how strong}
+//   Out: r3 = the number, or NONE when there is no room
+// (name unconfirmed; we don't know yet what TLS 544's entries are for)
 H3_REPLACE_INT(82461578, light_request_intensity, {
     ppc::FlushModeOff flushModeOff(ctx);
     uint32_t request = ctx.r3.u32, kind = ctx.r4.u32, fade = ctx.r5.u32, handle = Load32(request + 8);
     uint32_t element = handle != kNone ? TlsElement(ctx, 544, handle, 20) : 0;
     if ((Load16(request + 14) & 1) == 0)  // else as it is, even without an element
     {
+        // It has no entry, or that one is full: get a new one
         if (element == 0 || Load8(element + 14) >= 16)
         {
             handle = Call(ctx, base, sub_82461308, kind, handle, fade);
@@ -588,18 +700,22 @@ H3_REPLACE_INT(82461578, light_request_intensity, {
         Store8(element + 14, Load8(element + 14) + 1u);
         Store16(request + 12, Load16(request + 12) + 1u);
     }
+    // Keep the strongest
     double wanted = Single(Single(Real(kOne) - Real(fade + 12)) * Real(fade + 16));
     if (!(Real(element + 16) > wanted))
         StoreFloat(element + 16, wanted);
+    // The entry's number times 16, plus which of its 16
     return Load16(element + 12) * 16u + Load8(element + 14) - 1;
 })
 
-// aim_channel_open(r3 channel, r4 spec) -> bool: cleared, opened by
-// sub_820ED968, its limits (+36 .. +48) from sub_820EDD58's frames, and with
-// the spec's u8 +24 its angles (+16, +20) within them.
+// Prepares an animation that shows aiming: it has a pose for each direction, and the frames in between are mixed.
+//   In:  r3 channel; r4 what to play {+16 and +20 angles, +24 whether to use them}
+//   Out: r3 = 1 when it plays, else 0
+// (name unconfirmed)
 H3_REPLACE_INT(82121910, aim_channel_open, {
     ppc::FlushModeOff flushModeOff(ctx);
     uint32_t channel = ctx.r3.u32, spec = ctx.r4.u32;
+    // Empty it
     for (uint32_t i : {0u, 4u, 8u})
         Store32(channel + i, kNone);
     Store16(channel + 12, 0);
@@ -610,12 +726,15 @@ H3_REPLACE_INT(82121910, aim_channel_open, {
     {
         if (uint32_t frames = Call(ctx, base, sub_820EDD58, channel); frames != 0)
         {
+            // How far can it aim? The number of frames times the angle between two of them
             auto extent = [&](uint32_t count, uint32_t step) { return Single(double(Short(frames + count)) * Real(frames + step)); };
+            // To the right, to the left, down, up
             StoreFloat(channel + 36, -extent(8, 0));
             StoreFloat(channel + 40, extent(10, 4));
             StoreFloat(channel + 44, -extent(20, 12));
             StoreFloat(channel + 48, extent(22, 16));
         }
+        // Begin with these angles, but no further than it can
         if (Load8(spec + 24) != 0)
             for (uint32_t axis = 0; axis < 8; axis += 4)
             {
@@ -629,13 +748,16 @@ H3_REPLACE_INT(82121910, aim_channel_open, {
     return ChannelIsValid(channel) ? 1u : 0u;
 })
 
-// animation_channel_start(r3 channel, r4 spec) -> bool: opened by
-// sub_820ED968 at the spec's fraction (+20) and rate (+24), its blend
-// ticks (s16 +40, +42) and flags (u8 +50).
+// Starts an animation.
+//   In:  r3 channel; r4 what to play {+16 flags, +20 where to begin (0 to 1), +24 speed, +28 to +34 frames, +36 and
+//        +40 seconds of mixing}
+//   Out: r3 = 1 when it plays, else 0
+// (name unconfirmed)
 H3_REPLACE_INT(820ED798, animation_channel_start_playing, {
     ppc::FlushModeOff flushModeOff(ctx);
-    constexpr uint32_t kTicks = 0x827C8894, kTicksSet = 0x827C8898;  // lis -32131 - 30572: a function static
+    constexpr uint32_t kTicks = 0x827C8894, kTicksSet = 0x827C8898;  // made once, the first time
     uint32_t channel = ctx.r3.u32, spec = ctx.r4.u32;
+    // Remember where the old one was
     double frame = Real(channel + 24);
     Call(ctx, base, sub_820DB528, channel, spec);
     if ((Call(ctx, base, sub_820ED968) & 0xFF) != 0)
@@ -643,11 +765,13 @@ H3_REPLACE_INT(820ED798, animation_channel_start_playing, {
         StoreFloat(channel + 20, Real(spec + 24));
         ctx.f1.f64 = Real(spec + 20);
         Call(ctx, base, sub_822FA988, channel);
-        if (std::fabs(Single(Real(channel + 24) - frame)) < Real(0x8202490C))  // lis -32254 + 18700
+        // The new one would begin almost there: go on exactly there, so that nothing jumps
+        if (std::fabs(Single(Real(channel + 24) - frame)) < Real(0x8202490C))  // 0.0001
         {
             ctx.f1.f64 = frame;
             Call(ctx, base, sub_820EDAF8, channel);
         }
+        // Mixing at the start and at the end
         for (uint32_t i = 0; i < 2; i++)
         {
             Store16(channel + 32 + i * 4, Load16(spec + 28 + i * 4));
@@ -655,16 +779,20 @@ H3_REPLACE_INT(820ED798, animation_channel_start_playing, {
             uint32_t ticks = 0;
             if (Load16(channel + 34 + i * 4) < 0x8000)
             {
+                // The first time only: read how many ticks a second has. The original keeps it in a variable of its
+                // own
                 if ((Load32(kTicksSet) & 1) == 0)
                 {
                     Store32(kTicksSet, Load32(kTicksSet) | 1);
-                    Store32(kTicks, Load32(0x8200099C));  // lis -32256 + 2460
+                    Store32(kTicks, Load32(0x8200099C));  // 8192.0
                 }
+                // Seconds times ticks per second
                 ticks = uint32_t(objects::TruncateToInt32(Single(Real(kTicks) * Real(spec + 36 + i * 4))));
             }
             Store16(channel + 40 + i * 2, ticks);
         }
         Call(ctx, base, sub_820EDC40, channel);
+        // Which way it plays, and whether it starts over at the end
         uint32_t flags = Load8(channel + 50) | 0x18, wanted = Load32(spec + 16);
         if ((Load16(channel + 12) & 1) != 0)
             flags = (flags & ~1u) | (wanted & 1);
@@ -673,14 +801,16 @@ H3_REPLACE_INT(820ED798, animation_channel_start_playing, {
     return ChannelIsValid(channel) ? 1u : 0u;
 })
 
-// actor_vehicle_turn_back(r3 actor, r4 {u8 +36 keeps going}) -> r3: marks
-// (flag 4 of u16 +1726) vehicles that can't charge (flag 8 of their style's
-// +32), sets its reason (4, 2), and fires at a target well ahead.
+// Has an actor in a vehicle go back to its place after an attack, and shoot if a target is well ahead.
+//   In:  r3 actor {+904 vehicle}; r4 {+36 whether it keeps going}
+//   Out: r3 is what the last function left, or an address on the original's stack
+// (name unconfirmed)
 H3_REPLACE_INT(825407D0, actor_vehicle_turn_back, {
     ppc::FlushModeOff flushModeOff(ctx);
     uint32_t frame = ctx.r1.u32 - 176;  // the original's
     uint32_t actor = ctx.r3.u32, data = TlsElement(ctx, tls::kActors, actor, kActorSize);
     bool going = Load8(ctx.r4.u32 + 36) != 0;
+    // Vehicles that can't charge (flag 8 isn't set) look for another place next time
     uint32_t style = Call(ctx, base, sub_820B6668, actor, Load32(Data(ctx, Load32(data + 904)))), result = style;
     if (style == 0 || (Load32(style + 32) & 8) == 0)
     {
@@ -688,33 +818,41 @@ H3_REPLACE_INT(825407D0, actor_vehicle_turn_back, {
         if (Load16(data + 1828) == 2)
             result = Call(ctx, base, sub_82562330, actor, Load32(data + 1488), 0u);
     }
+    // It wants to look at something: kind 4, reason 2
     if (!going)
     {
         Store16(data + 1512, 4);
         Store32(data + 1516, 2);
     }
     Store8(data + 1636, going ? 0 : 1);
-    if ((Load32(0x8315FBC0) >> 12 & 1) == 0 || Load8(data + 1836) == 0 || Load16(data + 1828) != 1)  // lis -31978 - 1088
+    // Does this level allow it, and has the actor a path of kind 1?
+    if ((Load32(0x8315FBC0) >> 12 & 1) == 0 || Load8(data + 1836) == 0 || Load16(data + 1828) != 1)
         return result;
     GuestFrame buffer(ctx, base, 32);
+    // Where is the target, seen from the actor?
     uint32_t direction = buffer.Address(0), target = buffer.Address(16);
     Call(ctx, base, sub_8211E1F8, actor, target);
     for (uint32_t i = 0; i < 12; i += 4)
         StoreFloat(direction + i, Single(Real(target + i) - Real(data + 856 + i)));
     Call(ctx, base, sub_8209B308, direction);
+    // The original leaves this address in r3, and somebody may read it
     result = frame + 80;  // the vector's address in the original's frame
+    // f1 is how far away it is. Too near for that
     if (!(ctx.f1.f64 > Single(Real(style + 40) * Real(0x820242D8))))
         return result;
+    // How much do the two directions agree? 1 is exactly ahead, 0 to the side
     double ahead = Single(Real(data + 948) * Real(direction + 8) + Single(Real(data + 944) * Real(direction + 4)));
     ahead = Single(Real(data + 940) * Real(direction) + ahead);
-    return ahead > Real(0x8202215C) ? Call(ctx, base, sub_82504C30, actor, 1u) : result;  // lis -32254 + 8540
+    return ahead > Real(0x8202215C) ? Call(ctx, base, sub_82504C30, actor, 1u) : result;  // 0.95
 })
 
-// unit_forget_object(r3 unit, r4 object) -> r3: out of its hands (s8 +602,
-// +603), weapons (+608), +664, +668, +640, +800 and its states (s16 +1022,
-// +362); then the next weapon (u8 +606).
+// Makes a unit forget an object that is about to be deleted, wherever it remembers it.
+//   In:  r3 unit; r4 object
+//   Out: r3 is what the last function left
+// (name unconfirmed)
 H3_REPLACE_INT(82110D00, unit_forget_object, {
     uint32_t unit = ctx.r3.u32, object = ctx.r4.u32, data = Data(ctx, unit), result = unit;
+    // Puts NONE in a place if the object is there
     auto forget = [&](uint32_t address) {
         if (Load32(address) != object)
             return false;
@@ -722,8 +860,10 @@ H3_REPLACE_INT(82110D00, unit_forget_object, {
         return true;
     };
     bool inHand = false;
+    // Its driver and gunner, or the vehicle it belongs to
     forget(data + 664);
     forget(data + 668);
+    // Its four weapons: also take it out of the hands
     for (uint32_t slot = 0; slot < 4; slot++)
     {
         if (Load32(data + 608 + slot * 4) != object)
@@ -736,9 +876,11 @@ H3_REPLACE_INT(82110D00, unit_forget_object, {
         if (Load8(data + 603) == slot)
             Store8(data + 603, 255);
         Store32(data + 608 + slot * 4, kNone);
+        // Tell the other consoles
         Call(ctx, base, sub_820A8988, unit, 1u << (slot + 22) | 1u << (slot + 18));
         result = Call(ctx, base, sub_8232A6B0, unit);
     }
+    // Its hand is empty now: choose another weapon
     if (inHand && Load8(data + 602) == 255)
     {
         result = Call(ctx, base, sub_820D9470, unit, kNone, kNone, 0u);
@@ -748,12 +890,14 @@ H3_REPLACE_INT(82110D00, unit_forget_object, {
         Store32(data + 644, kNone);
     if (forget(data + 800))
         Store16(data + 796, 0xFFFF);
+    // What it is doing with its arms: throwing, boarding...
     if (uint32_t state = data + uint32_t(Short(data + 1022)); int8_t(Load8(state + 14)) > 0)
     {
         forget(state + 36);
         if (Load32(state + 40) == 3)
             forget(state + 48);
     }
+    // And what its body does
     uint32_t state = data + uint32_t(Short(data + 362));
     if (forget(state + 12))
         Store32(state + 16, kNone);

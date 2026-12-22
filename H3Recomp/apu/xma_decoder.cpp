@@ -1,3 +1,6 @@
+// In short: Sounds are packed in a format called XMA, and the console has a chip that unpacks them.
+// This does what that chip does, with the help of FFmpeg.
+//
 // XMA decoder (xma_decoder.h): the context data layout, frame/packet
 // parsing, and decoding through FFmpeg's xmaframes decoder.
 
@@ -35,10 +38,12 @@ namespace h3::apu
 {
     namespace
     {
+        // There are 320 decoders. The game reaches them at this address
         constexpr uint32_t kContextCount = 320;
         constexpr uint32_t kRegisterBase = 0x7FEA0000;
         constexpr uint32_t kRegContextArrayAddress = 0x0600;
 
+        // The data comes in packets of 2048 bytes; a frame has 512 samples for each channel
         constexpr uint32_t kBytesPerPacket = 2048;
         constexpr uint32_t kBitsPerPacket = kBytesPerPacket * 8;
         constexpr uint32_t kBitsPerHeader = 33;
@@ -168,8 +173,10 @@ namespace h3::apu
             // Copies bits keeping their position within a byte; returns it.
             size_t Copy(uint8_t* dest, size_t bits)
             {
+                // At which byte are we, and at which bit in it?
                 size_t bytes = m_offset >> 3, rel = m_offset & 7;
                 size_t left = bits, out = 0;
+                // First the rest of a byte that has already begun
                 if (rel)
                 {
                     uint64_t value = Peek(8 - rel);
@@ -179,6 +186,7 @@ namespace h3::apu
                     Advance(8 - rel);
                     out++;
                 }
+                // Then whole bytes
                 if (left >= 8)
                 {
                     std::memcpy(dest + out, m_buffer + bytes + out, left / 8);
@@ -186,6 +194,7 @@ namespace h3::apu
                     Advance((left / 8) * 8);
                     left -= (left / 8) * 8;
                 }
+                // And the first bits of the last one
                 if (left)
                 {
                     uint64_t value = Peek(left) << (8 - left);
@@ -265,6 +274,7 @@ namespace h3::apu
                 if (!logKicks)
                     return;
                 {
+                    // For the log: where it reads and where it writes
                     auto state = [](const ContextData& d) {
                         char text[96];
                         snprintf(text, sizeof text, "v%u%u cur%u rd%u wr%u ord%u ovalid%u", unsigned(d.input_buffer_0_valid),
@@ -282,10 +292,12 @@ namespace h3::apu
             // kicked. Returns whether it did anything.
             bool Work()
             {
+                // Only when the game has started it
                 std::lock_guard guard(lock);
                 if (!allocated || !enabled)
                     return false;
                 enabled = false;
+                // The record that the game and the decoder share: read it, work, and write it back
                 uint8_t* pointer = g_base + guest;
                 ContextData data;
                 data.Load(pointer);
@@ -346,6 +358,8 @@ namespace h3::apu
             AVFrame* m_frame = nullptr;
             int m_sampleRate = 0, m_channels = 0;
 
+            // A frame can begin in one packet and end in a later one. This is what we have of it so
+            // far
             uint32_t m_packetsSkip = 0;
             uint32_t m_splitFrameLen = 0;
             uint32_t m_splitFrameLenPartial = 0;
@@ -368,6 +382,7 @@ namespace h3::apu
             void NoteFrame(uint32_t byteCount, const ContextData& data)
             {
                 // Near-silent frames repeat naturally.
+                // Too quiet to say anything about it
                 const int16_t* samples = reinterpret_cast<const int16_t*>(m_rawFrame.data());
                 int peak = 0;
                 for (uint32_t i = 0; i < byteCount / 2; i++)
@@ -375,6 +390,7 @@ namespace h3::apu
                 m_framesOut++;
                 if (peak < 64)
                     return;
+                // A checksum of the frame: is it one of the last ones?
                 uint64_t hash = 0xCBF29CE484222325ull;
                 for (uint32_t i = 0; i < byteCount; i++)
                     hash = (hash ^ m_rawFrame[i]) * 0x100000001B3ull;
@@ -405,6 +421,7 @@ namespace h3::apu
             // (Re)opens the FFmpeg decoder for the context's rate/channels.
             bool PrepareDecoder(uint32_t sampleRateId, bool stereo)
             {
+                // The old decoder fits, so go on with it
                 int rate = SampleRate(sampleRateId), channels = stereo ? 2 : 1;
                 if (m_codec && rate == m_sampleRate && channels == m_channels)
                     return true;
@@ -412,6 +429,7 @@ namespace h3::apu
                 static const AVCodec* codec = avcodec_find_decoder(AV_CODEC_ID_XMAFRAMES);
                 if (!codec)
                     return false;
+                // A new one with the right speed and number of channels
                 m_codec = avcodec_alloc_context3(codec);
                 m_codec->sample_rate = rate;
                 av_channel_layout_default(&m_codec->ch_layout, channels);
@@ -449,6 +467,7 @@ namespace h3::apu
             // (or at the buffer's end). Returns whether it looped.
             bool TrySetupNextLoop(ContextData& data, bool ignoreInputBufferOffset)
             {
+                // Has it reached the end of the part that repeats?
                 if (data.loop_count > 0 && data.loop_start < data.loop_end &&
                     (ignoreInputBufferOffset || data.input_buffer_read_offset >= data.loop_end))
                 {
@@ -456,6 +475,7 @@ namespace h3::apu
                         fprintf(stderr, "[xma] ctx %u: loop %u -> %u (count %u, subframes start %u end %u skip %u)\n", id,
                             data.input_buffer_read_offset, data.loop_start, data.loop_count, data.loop_subframe_start,
                             data.loop_subframe_end, data.loop_subframe_skip);
+                    // Back to its beginning, and one time less. 255 means forever
                     data.input_buffer_read_offset = data.loop_start;
                     if (data.loop_count < 255)
                         data.loop_count--;
@@ -478,6 +498,7 @@ namespace h3::apu
                 int packetNumber = FramePacketNumber(size, frameOffset);
                 if (packetNumber < 0)
                     return false;
+                // The packet says where its first frame begins
                 uint8_t* packet = block + packetNumber * kBytesPerPacket;
                 size_t relative = frameOffset % kBitsPerPacket;
                 uint32_t first = PacketFrameOffset(packet);
@@ -485,6 +506,8 @@ namespace h3::apu
                     return false;
                 BitStream stream(packet, kBitsPerPacket);
                 stream.SetOffset(first);
+                // Go from frame to frame: the first 15 bits say how long one is, the last bit whether
+                // another one follows
                 for (;;)
                 {
                     if (stream.Offset() == relative)
@@ -504,6 +527,7 @@ namespace h3::apu
             // same packet, or 0 if that was the packet's last.
             static size_t NextFrame(uint8_t* block, size_t size, size_t bitOffset)
             {
+                // The first 15 bits of a frame say how long it is
                 int packetIndex = FramePacketNumber(size, bitOffset);
                 BitStream stream(block, size * 8);
                 stream.SetOffset(bitOffset);
@@ -513,6 +537,7 @@ namespace h3::apu
                 if (length - 15 > stream.BitsRemaining() || length >= kMaxFrameLength)
                     return 0;
                 stream.Advance(length - 16);
+                // The last bit says whether another one follows
                 if (stream.Read(1) == 0)
                     return 0;
                 bitOffset += length;
@@ -530,6 +555,7 @@ namespace h3::apu
                 if (bitOffset == 0)
                     return { packetIndex, -1 };
                 uint8_t* packet = block + packetIndex * kBytesPerPacket;
+                // Begin at the packet's first frame, and count until we are there
                 BitStream stream(block, size * 8);
                 stream.SetOffset(packetIndex * kBitsPerPacket + PacketFrameOffset(packet));
                 int frameIndex = 0;
@@ -555,12 +581,15 @@ namespace h3::apu
                 uint32_t first = PacketFrameOffset(packet);
                 if (first > kBitsPerPacket - kBitsPerHeader)
                     return { 0, false };
+                // Go from frame to frame: the first 15 bits say how long one is, the last bit whether
+                // another one follows
                 BitStream stream(packet, kBitsPerPacket);
                 stream.SetOffset(first);
                 int count = 0;
                 for (;;)
                 {
                     count++;
+                    // Not even its length fits in here: it goes on in the next packet
                     if (stream.BitsRemaining() < 15)
                         return { count, true };
                     uint64_t length = stream.Read(15);
@@ -603,6 +632,7 @@ namespace h3::apu
             // XmaContext::Decode).
             void Decode(ContextData& data)
             {
+                // No room for the result, or nothing to decode
                 if (!data.output_buffer_valid)
                     return;
                 if (!data.input_buffer_0_valid && !data.input_buffer_1_valid)
@@ -611,6 +641,8 @@ namespace h3::apu
                     return;
                 }
 
+                // There are two pieces of input, which are used in turn. "current_buffer" says which
+                // one now
                 uint8_t* in0 = data.input_buffer_0_valid ? Physical(data.input_buffer_0_ptr) : nullptr;
                 uint8_t* in1 = data.input_buffer_1_valid ? Physical(data.input_buffer_1_ptr) : nullptr;
                 uint8_t* input = data.current_buffer ? in1 : in0;
@@ -629,6 +661,7 @@ namespace h3::apu
                     // with a hash of its data: the same hash right after
                     // "done" means stale data decoded twice (heard as
                     // repeated notes).
+                    // For the log: a checksum tells whether the game plays the same data again
                     uint64_t hash = 0xCBF29CE484222325ull;
                     for (size_t i = 0; i < inputSize; i += 61)
                         hash = (hash ^ input[i]) * 0x100000001B3ull;
@@ -644,15 +677,18 @@ namespace h3::apu
                     m_bufferDone[data.current_buffer] = false;
                 }
 
+                // The result goes into a ring: after the last place comes the first one again
                 Ring output{ Physical(data.output_buffer_ptr), data.output_buffer_block_count * kBytesPerSubframeChannel,
                     data.output_buffer_read_offset * kBytesPerSubframeChannel,
                     data.output_buffer_write_offset * kBytesPerSubframeChannel };
                 if (output.capacity == 0)
                     return;
+                // Only whole frames
                 uint32_t outputRemaining = output.WriteCount();
                 outputRemaining -= outputRemaining % (kBytesPerFrameChannel << data.is_stereo);
 
                 bool reuseInputBuffer = false;
+                // One frame after the other, as long as there is something to read and room to write
                 while (outputRemaining > 0)
                 {
                     if (!data.input_buffer_0_valid && !data.input_buffer_1_valid)
@@ -665,6 +701,7 @@ namespace h3::apu
                     BitStream stream(input, inputSize * 8);
                     stream.SetOffset(data.input_buffer_read_offset);
 
+                    // Packets of other sounds can lie between ours: skip them
                     if (m_packetsSkip > 0)
                     {
                         packetIndex = FramePacketNumber(inputSize, data.input_buffer_read_offset);
@@ -715,6 +752,7 @@ namespace h3::apu
                             data.input_buffer_read_offset +=
                                 PacketFrameOffset(input + kBytesPerPacket * packetNumber);
                         }
+                        // Not at the beginning of a frame: something is wrong with this data
                         if (!ValidFrameOffset(input, inputSize, data.input_buffer_read_offset))
                         {
                             SwapInputBuffer(data);
@@ -726,6 +764,7 @@ namespace h3::apu
                             SwapInputBuffer(data);
                             return;
                         }
+                        // What do we know about this packet?
                         packet = input + packetIndex * kBytesPerPacket;
                         std::tie(frameCount, frameLastSplit) = PacketFrameCount(packet);
                         if (!PrepareDecoder(data.sample_rate, data.is_stereo))
@@ -735,6 +774,7 @@ namespace h3::apu
                         }
                         bool frameIsSplit = frameLastSplit && frameIndex >= frameCount - 1;
 
+                        // Copy the frame. One that goes on in another packet isn't complete yet
                         stream = BitStream(input, (packetIndex + 1) * kBitsPerPacket);
                         stream.SetOffset(data.input_buffer_read_offset);
                         m_splitFrameLenPartial = uint32_t(stream.BitsRemaining());
@@ -794,6 +834,7 @@ namespace h3::apu
                     {
                         // Past the packet's last frame: next packet of this
                         // stream.
+                        // The packet says how many follow that don't belong to us
                         m_packetsSkip = PacketSkipCount(packet) + 1;
                         while (m_packetsSkip > 0)
                         {
@@ -820,6 +861,7 @@ namespace h3::apu
                     data.input_buffer_read_offset = offset;
                 }
 
+                // The ring is full: the game has to read first
                 if (output.write == output.read)
                 {
                     if (LogXma())
@@ -988,6 +1030,7 @@ namespace h3::apu
             // loop end (one-frame loops, start == end, trim a sound's end).
             void UpdateLoop(ContextData& data)
             {
+                // It doesn't repeat, or hasn't come to the end of the part that does
                 if (data.loop_count == 0)
                     return;
                 uint32_t loopStart = std::max(kBitsPerPacketHeader, uint32_t(data.loop_start));
@@ -997,6 +1040,7 @@ namespace h3::apu
                 if (LogXma())
                     fprintf(stderr, "[xma] ctx %u: subframe loop %u -> %u (count %u, subframes end %u skip %u)\n", id,
                         data.input_buffer_read_offset, loopStart, data.loop_count, data.loop_subframe_end, data.loop_subframe_skip);
+                // Back to the beginning of it, and one time less. 255 means forever
                 data.input_buffer_read_offset = loopStart;
                 m_loopStartSkipPending = true;
                 if (data.loop_count != 255)
@@ -1109,9 +1153,11 @@ namespace h3::apu
                         }
                         break;
                     }
+                    // The first 15 bits say how long a frame is. These lengths mean "nothing here"
                     uint64_t length = stream.Peek(15);
                     if (length == 0 || length == kMaxFrameLength)
                         break;
+                    // That is the frame which we are looking for
                     if (stream.Offset() == frameOffset)
                     {
                         info.frame = info.frameCount;
@@ -1202,6 +1248,7 @@ namespace h3::apu
                         SwapInputSubframes(data);
                         return;
                     }
+                    // Put both packets together, without their first 4 bytes
                     std::memcpy(m_packetData.data(), packet + 4, kDataBytes);
                     std::memcpy(m_packetData.data() + kDataBytes, next + 4, kDataBytes);
                     BitStream combined(m_packetData.data(), (kBitsPerPacket - kBitsPerPacketHeader) * 2);
@@ -1215,6 +1262,7 @@ namespace h3::apu
                     info.frameLength = uint32_t(length);
                 }
 
+                // How much of the frame is in this packet?
                 BitStream inPacket(input, (packetIndex + 1) * kBitsPerPacket);
                 inPacket.SetOffset(data.input_buffer_read_offset);
                 uint32_t bitsToCopy = std::min(uint32_t(inPacket.BitsRemaining()), info.frameLength);
@@ -1236,6 +1284,8 @@ namespace h3::apu
                 }
                 std::memcpy(m_packetData.data(), packet + 4, kDataBytes);
 
+                // Copy the frame, then let FFmpeg decode it. It wants to know in the first byte how
+                // many bits at both ends don't count
                 BitStream stream(m_packetData.data(), (kBitsPerPacket - kBitsPerPacketHeader) * 2);
                 stream.SetOffset(relative - kBitsPerPacketHeader);
                 m_frameData.fill(0);
@@ -1294,10 +1344,12 @@ namespace h3::apu
             // is now, keeping anything the game changed meanwhile.
             static void StoreMerged(const ContextData& data, const ContextData& initial, uint8_t* pointer)
             {
+                // Read what the game has there now, and only change what is ours
                 ContextData fresh;
                 fresh.Load(pointer);
                 fresh.loop_count = data.loop_count;
                 fresh.output_buffer_write_offset = data.output_buffer_write_offset;
+                // We only ever say that something is used up, never that something new is there
                 if (initial.input_buffer_0_valid && !data.input_buffer_0_valid)
                     fresh.input_buffer_0_valid = 0;
                 if (initial.input_buffer_1_valid && !data.input_buffer_1_valid)

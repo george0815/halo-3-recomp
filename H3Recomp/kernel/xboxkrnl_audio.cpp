@@ -1,3 +1,5 @@
+// In short: How the game registers for playing sound.
+//
 // xboxkrnl XAudio* exports: the render driver the game's audio engine mixes
 // into (apu/audio_system.h). Reference: Xenia's xboxkrnl_audio.cc.
 

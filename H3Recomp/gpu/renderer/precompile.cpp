@@ -1,3 +1,6 @@
+// In short: Prepares all programs for the graphics card before the first game, so that nothing has
+// to be prepared while one plays.
+//
 // Shader precompile on a cold start (H3Recomp --precompile-shaders).
 //
 // The shader cache (SPIR-V per translated shader, and pipelines.txt, the
@@ -87,6 +90,7 @@ namespace h3::gpu::renderer
             {
                 if (line.empty() || line[0] == '#' || line[0] == 'V')
                     continue;
+                // One line: which kind, which map, where it is, how long, and a checksum
                 std::istringstream in(line);
                 Entry entry;
                 std::string stage, address, digest;
@@ -96,6 +100,7 @@ namespace h3::gpu::renderer
                 entry.vertex = stage == "vs";
                 entry.address = uint32_t(std::stoul(address, nullptr, 16));
                 entry.digest = std::stoull(digest, nullptr, 16);
+                // The rest of the line: places at which the game changes the shader
                 std::string patch;
                 bool ok = true;
                 while (in >> patch)
@@ -138,12 +143,15 @@ namespace h3::gpu::renderer
         int MicrocodeStart(const std::vector<uint8_t>& region)
         {
             constexpr size_t kStep = 64, kMaxOffset = 1024;
+            // It begins at a multiple of 64 bytes. Try one after the other
             for (size_t offset = 0; offset < std::min(region.size(), kMaxOffset); offset += kStep)
             {
                 size_t dwords = (region.size() - offset) / 4;
                 const uint8_t* data = region.data() + offset;
                 int64_t firstExec = -1;
                 bool valid = false, done = false;
+                // The beginning of a shader is a list of commands. Do they make sense? Then this is
+                // the right place
                 for (size_t pair = 0; !done && pair + 3 <= dwords && pair < 3 * 256; pair += 3)
                 {
                     uint32_t a0 = Big32(data + pair * 4), a1 = Big32(data + pair * 4 + 4), b1 = Big32(data + pair * 4 + 8);
@@ -171,6 +179,8 @@ namespace h3::gpu::renderer
                             done = true;
                             break;
                         }
+                        // A command that ends the list: it is right if the calculations begin just
+                        // behind it
                         if (op == 2 || op == 4 || op == 6 || op == 14)
                         {
                             size_t pairs = pair / 3 + 1;
@@ -210,6 +220,7 @@ namespace h3::gpu::renderer
                     continue;
                 int32_t count = int32_t(Big32(block));
                 uint32_t elements = Big32(block + 4);
+                // Each of the shaders that belong to it
                 for (int32_t i = 0; i < count && i < 4096; i++)
                 {
                     uint8_t runtime[4], object[20];
@@ -222,6 +233,7 @@ namespace h3::gpu::renderer
                         regions.emplace(code, group == vtsh || group == glvs);
                 }
             }
+            // We don't know how long each is: at most up to the next one
             for (auto it = regions.begin(); it != regions.end(); ++it)
             {
                 auto next = std::next(it);
@@ -274,6 +286,7 @@ namespace h3::gpu::renderer
         std::stable_sort(entries.begin(), entries.end(), [](const Entry& a, const Entry& b) { return a.map < b.map; });
         std::unique_ptr<native::cache::CacheFile> file;
         std::string openMap;
+        // First those from the list
         for (const Entry& entry : entries)
         {
             if (entry.map != openMap)
@@ -290,6 +303,7 @@ namespace h3::gpu::renderer
                 missing++;
                 continue;
             }
+            // Make the same changes as the game
             for (const auto& [index, xor_] : entry.patches)
             {
                 uint32_t big = (uint32_t(bytes[index * 4]) << 24) | (uint32_t(bytes[index * 4 + 1]) << 16) |
@@ -298,6 +312,7 @@ namespace h3::gpu::renderer
                 for (int b = 0; b < 4; b++)
                     bytes[index * 4 + b] = uint8_t(big >> (24 - 8 * b));
             }
+            // The checksum doesn't fit: this map is another one than the one in the list
             if (Fnv64(bytes.data(), size_t(entry.dwords - kJunkDwords) * 4) != entry.digest)
             {
                 mismatched++;  // another version of the map
@@ -326,6 +341,7 @@ namespace h3::gpu::renderer
                 continue;
             std::vector<std::pair<bool, std::vector<uint8_t>>> shaders;
             MapShaders(*map, shaders, noStart);
+            // The numbers in the file have the highest byte first
             for (auto& [vertex, bytes] : shaders)
             {
                 Job job{ vertex, std::vector<uint32_t>(bytes.size() / 4), true };
@@ -368,6 +384,7 @@ namespace h3::gpu::renderer
                     }
                     else
                     {
+                        // Several shaders of the game can become the same one of ours
                         std::string name = ShaderCacheName(job.vertex, translated.glsl);
                         bool first;
                         {

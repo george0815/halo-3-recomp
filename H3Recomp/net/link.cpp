@@ -1,3 +1,6 @@
+// In short: Lets several PCs play together as if they were consoles in one room, connected by
+// cables.
+//
 // System link transport (link.h).
 
 #include "net/link.h"
@@ -102,6 +105,7 @@ namespace h3::net
         // the magic): another program's datagrams are dropped, not delivered.
         bool ReadHeader(const uint8_t* in, size_t size, Header& h)
         {
+            // Is it one of ours at all?
             if (size < kHeaderSize || Get32(in) != kMagic)
                 return false;
             h.version = in[4];
@@ -180,6 +184,7 @@ namespace h3::net
         {
             std::string host = text;
             uint16_t port = config::kDefaultLinkPort;
+            // A number after a colon is the port
             if (size_t colon = text.rfind(':'); colon != std::string::npos)
             {
                 host = text.substr(0, colon);
@@ -188,6 +193,7 @@ namespace h3::net
             addrinfo hints{}, *result = nullptr;
             hints.ai_family = AF_INET;
             hints.ai_socktype = SOCK_DGRAM;
+            // Ask the system for the address
             if (getaddrinfo(host.c_str(), nullptr, &hints, &result) != 0 || !result)
                 return false;
             endpoint.address = *reinterpret_cast<const sockaddr_in*>(result->ai_addr);
@@ -253,6 +259,7 @@ namespace h3::net
                 }
                 // A relayed packet doesn't replace a direct route.
                 bool isNew = false;
+                // From now on we know where to find that game
                 if (!(header.flags & kFlagRelayed))
                     isNew = g_learned.insert_or_assign(header.sourceIp, Endpoint{ from }).second;
                 else
@@ -260,9 +267,11 @@ namespace h3::net
                 if (isNew)
                     fprintf(stderr, "[net] game %u.%u.%u.%u is at %s\n", header.sourceIp >> 24, (header.sourceIp >> 16) & 0xFF,
                         (header.sourceIp >> 8) & 0xFF, header.sourceIp & 0xFF, Describe(from).c_str());
+                // Put it into the box of the game's port. Nobody listens there: throw it away
                 auto port = g_ports.find(header.destPort);
                 if (port == g_ports.end())
                     continue;
+                // The box is full: the oldest one goes
                 if (port->second.size() >= kMaxQueued)
                     port->second.pop_front();
                 port->second.push_back({ header.sourceIp, header.sourcePort, (header.flags & kFlagSecure) != 0,
@@ -291,11 +300,13 @@ namespace h3::net
         if (!settings.systemLink)
             return false;
         g_log = EnvFlag("H3_LOG_NET");
+// Windows wants this before anything else
 #ifdef _WIN32
         WSADATA data;
         if (WSAStartup(MAKEWORD(2, 2), &data) != 0)
             return false;
 #endif
+        // One real connection for everything (UDP)
         g_socket = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
         if (g_socket == kNoSocket)
             return false;
@@ -324,6 +335,7 @@ namespace h3::net
 
         // Broadcasts go to the LAN (on the default port, and ours if it's
         // another, for a second game on this PC) and to every friend.
+        // To everybody in this network...
         for (uint16_t port : { config::kDefaultLinkPort, settings.port })
         {
             Endpoint lan;
@@ -333,6 +345,7 @@ namespace h3::net
             if (std::none_of(g_peers.begin(), g_peers.end(), [&](const Endpoint& e) { return !(e < lan) && !(lan < e); }))
                 g_peers.push_back(lan);
         }
+        // ...and to the friends from the settings
         for (const std::string& peer : settings.peers)
         {
             Endpoint endpoint;
@@ -370,6 +383,7 @@ namespace h3::net
         memcpy(packet + kHeaderSize, data, size);
         size_t total = kHeaderSize + size;
 
+        // Who gets it? The one it is for, if we know where they are. Otherwise everybody
         std::vector<Endpoint> targets;
         {
             std::lock_guard lock(g_mutex);
@@ -395,6 +409,7 @@ namespace h3::net
         return true;
     }
 
+    // The game wants to listen at a port: give it a box
     void Bind(uint16_t port)
     {
         std::lock_guard lock(g_mutex);
@@ -410,10 +425,12 @@ namespace h3::net
     bool Receive(uint16_t port, Datagram& datagram, int timeoutMs)
     {
         std::unique_lock lock(g_mutex);
+        // Something has arrived, or nobody listens there any more
         auto ready = [&] {
             auto it = g_ports.find(port);
             return it == g_ports.end() || !it->second.empty();
         };
+        // Below 0: wait as long as it takes. Above 0: only so long. 0: don't wait
         if (timeoutMs < 0)
             g_arrived.wait(lock, ready);
         else if (timeoutMs > 0)

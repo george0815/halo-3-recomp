@@ -1,3 +1,5 @@
+// In short: For finding faults: saves pictures and memory to files.
+//
 // Renderer debugging dumps, all switched on by environment variables (the
 // README lists them): render targets after draws, frames, guest memory.
 // Dumping waits for the GPU, so it's slow; it's meant for one frame at a
@@ -84,8 +86,11 @@ namespace h3::gpu::renderer::internal
             std::vector<float>* floats = nullptr)
         {
             FenceMemExports();  // this submits g_commands
+            // How many bytes one dot has
             bool half = format == SDL_GPU_TEXTUREFORMAT_R16G16B16A16_FLOAT;
             uint32_t bytes = width * height * (half ? 8 : 4);
+            // The picture is in the graphics card's memory. Copy it to where the processor can read
+            // it...
             SDL_GPUTransferBufferCreateInfo info{ SDL_GPU_TRANSFERBUFFERUSAGE_DOWNLOAD, bytes, 0 };
             SDL_GPUTransferBuffer* download = SDL_CreateGPUTransferBuffer(g_device, &info);
             SDL_GPUCopyPass* copy = SDL_BeginGPUCopyPass(Commands());
@@ -97,12 +102,15 @@ namespace h3::gpu::renderer::internal
             SDL_GPUTextureTransferInfo destination{ download, 0, width, height };
             SDL_DownloadFromGPUTexture(copy, &region, &destination);
             SDL_EndGPUCopyPass(copy);
+            // ...and wait until that is done
             SDL_GPUFence* fence = SDL_SubmitGPUCommandBufferAndAcquireFence(g_commands);
             g_commands = nullptr;
             SDL_WaitForGPUFences(g_device, true, &fence, 1);
             SDL_ReleaseGPUFence(g_device, fence);
             std::vector<uint32_t> out(size_t(width) * height);
             const void* pixels = SDL_MapGPUTransferBuffer(g_device, download, false);
+            // The colors can go beyond "full" here. Keep them as they are if somebody wants them, and
+            // cut them off for the picture
             if (half)
             {
                 const uint16_t* halves = static_cast<const uint16_t*>(pixels);
@@ -149,6 +157,7 @@ namespace h3::gpu::renderer::internal
             static std::unordered_map<SDL_GPUTexture*, std::vector<float>> previousFloats;
             if (previous.empty())
                 previousFloats.clear();
+            // Compare the picture with the one from before this draw
             std::vector<float> floats;
             std::vector<uint32_t> pixels = ReadbackRgba8(texture, width, height, format, &floats);
             std::vector<uint32_t>& last = previous[texture];
@@ -171,6 +180,7 @@ namespace h3::gpu::renderer::internal
                     fclose(log);
                 return;
             }
+            // Find the rectangle in which something has changed
             uint32_t x0 = width, y0 = height, x1 = 0, y1 = 0;
             for (uint32_t y = 0; y < height; y++)
                 for (uint32_t x = 0; x < width; x++)
@@ -184,6 +194,7 @@ namespace h3::gpu::renderer::internal
                 }
             if (x0 < x1)
             {
+                // Save only that rectangle
                 uint32_t w = x1 - x0, h = y1 - y0;
                 std::vector<uint32_t> crop(size_t(w) * h);
                 for (uint32_t y = 0; y < h; y++)
@@ -227,6 +238,7 @@ namespace h3::gpu::renderer::internal
     void DumpTexture(SDL_GPUTexture* texture, uint32_t width, uint32_t height, const char* path, SDL_GPUTextureFormat format)
     {
         FenceMemExports();  // this submits g_commands
+        // The same as in ReadbackRgba8, but into a file
         bool half = format == SDL_GPU_TEXTUREFORMAT_R16G16B16A16_FLOAT;
         uint32_t bytes = width * height * (half ? 8 : 4);
         SDL_GPUTransferBufferCreateInfo info{ SDL_GPU_TRANSFERBUFFERUSAGE_DOWNLOAD, bytes, 0 };
@@ -281,6 +293,7 @@ namespace h3::gpu::renderer::internal
             SDL_ReleaseGPUTransferBuffer(g_device, download);
             return;
         }
+        // Write the file
         SDL_Surface* surface = SDL_CreateSurfaceFrom(int(width), int(height), SDL_PIXELFORMAT_ABGR8888, pixels, int(width * 4));
         if (surface && SDL_SavePNG(surface, path))
             fprintf(stderr, "[render] wrote %s (%ux%u)\n", path, width, height);
@@ -324,6 +337,7 @@ namespace h3::gpu::renderer::internal
                 // rest of the frame draws on the real image.
                 uint32_t width = kDumpTargetWidth * g_renderScale, height = kDumpTargetHeight * g_renderScale;
                 SDL_GPUTexture* saved[4] = {};
+                // Keep the pictures as they are now, try the variants, and put the pictures back
                 auto copyRegion = [&](SDL_GPUTexture* from, SDL_GPUTexture* to) {
                     SDL_GPUCopyPass* copy = SDL_BeginGPUCopyPass(Commands());
                     SDL_GPUTextureLocation src{}, dst{};
@@ -399,6 +413,7 @@ namespace h3::gpu::renderer::internal
         static const uint32_t dumpFrame = EnvNumber("H3_DUMP_RESTORE");
         if (!dumpFrame || g_swaps + 1 != dumpFrame)
             return;
+        // A picture that holds the depths as plain numbers
         static SDL_GPUTexture* floats = nullptr;
         if (!floats)
         {
@@ -440,6 +455,7 @@ void main() { xe_color = vec4(1.0, 0.0, 1.0, 1.0); }
         static const char* wanted = EnvString("H3_HIGHLIGHT_VS");
         if (!wanted)
             return false;
+        // Is this the shader that somebody is looking for? "list" writes down all of them
         uint64_t hash = vs.captureHash;
         char text[17];
         snprintf(text, sizeof(text), "%016llx", (unsigned long long)hash);
@@ -471,6 +487,7 @@ void main() { xe_color = vec4(1.0, 0.0, 1.0, 1.0); }
                 fprintf(stderr, "[vsverify] f%u draw %u: range not staged in this flush\n", check.frame, check.draw);
                 continue;
             }
+            // Fetch what the graphics card has seen, and compare it with the game's memory
             uint32_t bytes = check.dwords * 4;
             SDL_GPUTransferBufferCreateInfo info{ SDL_GPU_TRANSFERBUFFERUSAGE_DOWNLOAD, bytes, 0 };
             SDL_GPUTransferBuffer* download = SDL_CreateGPUTransferBuffer(g_device, &info);
@@ -486,6 +503,7 @@ void main() { xe_color = vec4(1.0, 0.0, 1.0, 1.0); }
             const uint32_t* gpu = static_cast<const uint32_t*>(SDL_MapGPUTransferBuffer(g_device, download, false));
             const uint32_t* guest = GuestPtr<uint32_t>(check.address);
             uint32_t zero = 0, differ = 0;
+            // Look at the wanted records: is one of them empty, or is it different?
             for (uint32_t r : check.records)
             {
                 if ((r + 1) * check.stride > check.dwords)
@@ -522,6 +540,7 @@ void main() { xe_color = vec4(1.0, 0.0, 1.0, 1.0); }
                 }
                 steps.push_back(std::sqrt(distance));
             }
+            // One step that is much larger than the usual one is suspicious
             float largest = steps.empty() ? 0 : *std::max_element(steps.begin(), steps.end());
             std::vector<float> sorted = steps;
             std::sort(sorted.begin(), sorted.end());
@@ -562,6 +581,7 @@ void main() { xe_color = vec4(1.0, 0.0, 1.0, 1.0); }
         fprintf(stderr, "[vsdata] f%u draw %u vs_%.8s prim %u src %u count %u clip cntl %08X\n", g_swaps, g_frameDraws, text,
             initiator & kPrimitiveMask, (initiator >> kSourceShift) & 3, initiator >> kCountShift, ReadRegister(kRegPaClClipCntl));
         // VS constants (the ones contrail/particle shaders index).
+        // Write down the values that the shader works with
         fprintf(stderr, "[vsdata]   c151 %g c253 %g %g %g %g c255 %g %g %g %g | c158..165.x", RegisterFloat(kRegShaderConstantAlu + 151 * 4),
             RegisterFloat(kRegShaderConstantAlu + 253 * 4), RegisterFloat(kRegShaderConstantAlu + 253 * 4 + 1),
             RegisterFloat(kRegShaderConstantAlu + 253 * 4 + 2), RegisterFloat(kRegShaderConstantAlu + 253 * 4 + 3),
@@ -581,6 +601,7 @@ void main() { xe_color = vec4(1.0, 0.0, 1.0, 1.0); }
         static const bool positions = EnvString("H3_DEBUG_VS_POSITIONS") != nullptr;
         if (positions)
             DebugVertexPositions(vs, initiator);
+        // And the data that it reads
         for (uint32_t index : vs.info.vertexFetchConstants)
         {
             VertexFetch fetch = ReadVertexFetch(index);
@@ -604,6 +625,7 @@ void main() { xe_color = vec4(1.0, 0.0, 1.0, 1.0); }
             static const bool verify = EnvFlag("H3_VERIFY_VS_DATA");
             if (verify)
                 g_vsDataChecks.push_back({ g_swaps, g_frameDraws, PhysicalToGuest(fetch.address), fetch.dwords, std::max(stride, 1u), records });
+            // The first four numbers of each record
             for (uint32_t r : records)
             {
                 if (r >= fetch.dwords / std::max(stride, 1u))
@@ -638,6 +660,7 @@ void main() { xe_color = vec4(1.0, 0.0, 1.0, 1.0); }
         static const char* spec = EnvString("H3_POKE");
         if (!spec)
             return;
+        // For each entry "picture:address:bytes" in the list
         for (const char* p = spec; *p;)
         {
             char* end;
@@ -651,6 +674,7 @@ void main() { xe_color = vec4(1.0, 0.0, 1.0, 1.0); }
             size_t i = 0;
             for (; isxdigit(uint8_t(hex[i])) && isxdigit(uint8_t(hex[i + 1])); i += 2)
             {
+                // It is the picture that was asked for: write the bytes
                 if (frameNumber == g_swaps)
                 {
                     char byte[3] = { hex[i], hex[i + 1], 0 };
@@ -677,6 +701,7 @@ void main() { xe_color = vec4(1.0, 0.0, 1.0, 1.0); }
         static const char* spec = EnvString("H3_DUMP_MEMORY");
         if (!spec)
             return;
+        // For each entry "picture:address:size" in the list
         for (const char* p = spec; *p;)
         {
             char* end;
@@ -722,12 +747,14 @@ void main() { xe_color = vec4(1.0, 0.0, 1.0, 1.0); }
         // H3_SNAPSHOT_LEVEL (debug/state_hash.cpp): level_<level time>.png.
         uint32_t levelTag = 0;
         bool levelSnapshot = texture && capture::TakeSnapshotRequest(levelTag);
+        // A picture of a certain moment in the level
         if (levelSnapshot)
         {
             char levelPath[64];
             snprintf(levelPath, sizeof(levelPath), "level_%u.png", levelTag);
             DumpTexture(texture, width, height, levelPath, format);
         }
+        // Nothing was asked for with this picture
         if (!((dumpFrame != 0 && g_swaps == dumpFrame) || snapshot || hotkey) || (dumpResolves && !hotkey) || !texture)
             return;
         if (const char* address = EnvString("H3_DUMP_ADDRESS"))

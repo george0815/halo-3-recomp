@@ -1,3 +1,5 @@
+// In short: The game's films (Bink) are unpacked into its memory. This finds the pictures there.
+//
 // Finds the movie player's Bink frame buffers in guest memory (bink_view.h).
 
 #include "video/bink_view.h"
@@ -37,16 +39,19 @@ namespace h3::video
     // The intro movie's current frame buffers (the debug Bink view).
     bool GetBinkFrame(BinkFrame& frame)
     {
+        // How many pictures it keeps, how large they are, and which one is shown now
         uint32_t sets = Read(kFrameBuffers);
         uint32_t width = Read(kFrameBuffers + 4);
         uint32_t height = Read(kFrameBuffers + 8);
         uint32_t chromaWidth = Read(kFrameBuffers + 12);
         uint32_t chromaHeight = Read(kFrameBuffers + 16);
         uint32_t current = Read(kFrameBuffers + 20);
+        // If that makes no sense, no film is playing
         if (sets == 0 || sets > kMaxSets || current >= sets || width == 0 || width > 4096 || height == 0 ||
             height > 4096 || chromaWidth != width / 2 || chromaHeight != height / 2)
             return false;
 
+        // A picture has three parts: brightness (y), and two for the colors (cr, cb) at half the size
         uint32_t set = kFrameBuffers + kPlaneSetOffset + current * kPlaneSetSize;
         uint32_t y = Read(set + 4), yPitch = Read(set + 8);
         uint32_t cr = Read(set + kPlaneSize + 4), crPitch = Read(set + kPlaneSize + 8);

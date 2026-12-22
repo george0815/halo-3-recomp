@@ -1,3 +1,6 @@
+// In short: At 60 ticks per second the weapon in the player's hands jumped for a moment when it was
+// changed while walking. This brings the times back to what they were on the console.
+//
 // First-person weapon animation timing at 60 ticks per second (two of MCC's
 // 60 Hz content fixes, hooks::ContentFixes(); hooks/tick_rate.h).
 //

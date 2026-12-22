@@ -1,7 +1,9 @@
-// Sounds, command scripts, saved variants and attachments: callers
-// (docs/ROADMAP.md 6.4; addresses 8208-821B). Plain H3_REPLACE_INT (replace.h)
-// that store directly, in the original's order
-// (missed_stores.h). Names are guesses ("name unconfirmed").
+// More small functions from many places: connections, sounds, command scripts, texts, packed map variants, and objects in
+// the physics.
+//
+// They call other functions of the game or change its memory, in the same order as the original.
+// H3Native/README.md explains how to read these functions; names are guesses.
+
 #include "cseries/ppc_float.h"
 #include "game/game_state_layout.h"
 #include "guest_call.h"
@@ -13,45 +15,45 @@
 #include <cstring>
 #include <optional>
 
-PPC_EXTERN_FUNC(sub_820807A0);
-PPC_EXTERN_FUNC(sub_82082070);
-PPC_EXTERN_FUNC(sub_82085528);
+PPC_EXTERN_FUNC(sub_820807A0);  // game_globals_option_304_active
+PPC_EXTERN_FUNC(sub_82082070);  // csstrncpy
+PPC_EXTERN_FUNC(sub_82085528);  // datum_delete
 PPC_EXTERN_FUNC(sub_8208A4C8);
 PPC_EXTERN_FUNC(sub_820932E8);
-PPC_EXTERN_FUNC(sub_8209B148);
-PPC_EXTERN_FUNC(sub_820A8988);
+PPC_EXTERN_FUNC(sub_8209B148);  // acos
+PPC_EXTERN_FUNC(sub_820A8988);  // object_changed
 PPC_EXTERN_FUNC(sub_820C2288);
-PPC_EXTERN_FUNC(sub_820E2C20);
+PPC_EXTERN_FUNC(sub_820E2C20);  // object_wake
 PPC_EXTERN_FUNC(sub_820E2EC0);
-PPC_EXTERN_FUNC(sub_820FA378);
-PPC_EXTERN_FUNC(sub_820FA480);
-PPC_EXTERN_FUNC(sub_820FA4F8);
-PPC_EXTERN_FUNC(sub_820FA6F0);
+PPC_EXTERN_FUNC(sub_820FA378);  // sound_packed_value_get
+PPC_EXTERN_FUNC(sub_820FA480);  // sound_get_nondeterministic_value
+PPC_EXTERN_FUNC(sub_820FA4F8);  // sound_permutation_pick_random
+PPC_EXTERN_FUNC(sub_820FA6F0);  // sound_permutation_bits_store
 PPC_EXTERN_FUNC(sub_820FAA18);
 PPC_EXTERN_FUNC(sub_82103460);
-PPC_EXTERN_FUNC(sub_82106F78);
-PPC_EXTERN_FUNC(sub_82112470);
+PPC_EXTERN_FUNC(sub_82106F78);  // effect_location_get_cluster
+PPC_EXTERN_FUNC(sub_82112470);  // object_is_affected_by_phantom_volumes
 PPC_EXTERN_FUNC(sub_82123978);
-PPC_EXTERN_FUNC(sub_82126758);
-PPC_EXTERN_FUNC(sub_82129A18);
-PPC_EXTERN_FUNC(sub_82129AA8);
+PPC_EXTERN_FUNC(sub_82126758);  // players_activity_flag_update
+PPC_EXTERN_FUNC(sub_82129A18);  // sound_is_xma
+PPC_EXTERN_FUNC(sub_82129AA8);  // sound_set_class_byte
 PPC_EXTERN_FUNC(sub_82137990);
 PPC_EXTERN_FUNC(sub_82137AA8);
 PPC_EXTERN_FUNC(sub_82137B38);
-PPC_EXTERN_FUNC(sub_82147618);
+PPC_EXTERN_FUNC(sub_82147618);  // D3D_Kick
 PPC_EXTERN_FUNC(sub_821963B0);
-PPC_EXTERN_FUNC(sub_821AB440);
-PPC_EXTERN_FUNC(sub_821BBB58);
+PPC_EXTERN_FUNC(sub_821AB440);  // utf8_string_to_wide
+PPC_EXTERN_FUNC(sub_821BBB58);  // object_rebuild_physics
 PPC_EXTERN_FUNC(sub_821BBC80);
-PPC_EXTERN_FUNC(sub_821BFDB0);
-PPC_EXTERN_FUNC(sub_821BFE40);
+PPC_EXTERN_FUNC(sub_821BFDB0);  // string_table_find
+PPC_EXTERN_FUNC(sub_821BFE40);  // wide_string_copy_256
 PPC_EXTERN_FUNC(sub_821F6820);
-PPC_EXTERN_FUNC(sub_821F6888);
+PPC_EXTERN_FUNC(sub_821F6888);  // sound_pitch_range_get_permutation_byte
 PPC_EXTERN_FUNC(sub_822114B0);
-PPC_EXTERN_FUNC(sub_82211560);
+PPC_EXTERN_FUNC(sub_82211560);  // user_get_experience
 PPC_EXTERN_FUNC(sub_8231CAC0);
 PPC_EXTERN_FUNC(sub_82335928);
-PPC_EXTERN_FUNC(sub_823A1600);
+PPC_EXTERN_FUNC(sub_823A1600);  // session_is_running
 PPC_EXTERN_FUNC(sub_823A2EC8);
 PPC_EXTERN_FUNC(sub_823ADA60);
 PPC_EXTERN_FUNC(sub_823D20F0);
@@ -64,10 +66,10 @@ PPC_EXTERN_FUNC(sub_823DADA0);
 PPC_EXTERN_FUNC(sub_823DAF28);
 PPC_EXTERN_FUNC(sub_823ED6C8);
 PPC_EXTERN_FUNC(sub_82411610);
-PPC_EXTERN_FUNC(sub_824FBC70);
+PPC_EXTERN_FUNC(sub_824FBC70);  // cs_stack_command_script
 PPC_EXTERN_FUNC(sub_824FCD58);
-PPC_EXTERN_FUNC(sub_82562330);
-PPC_EXTERN_FUNC(sub_8258F280);
+PPC_EXTERN_FUNC(sub_82562330);  // actor_recent_value_add
+PPC_EXTERN_FUNC(sub_8258F280);  // strncmp
 
 namespace
 {
@@ -83,12 +85,16 @@ namespace
 
     constexpr uint32_t kNone = 0xFFFFFFFF;
 
+    // Reads a float from the game's memory
     double Real(uint32_t address) { return double(objects::LoadFloat(address)); }
+    // Reads a 16-bit number that can be below 0
     int32_t Short(uint32_t address) { return int16_t(Load16(address)); }
+    // An object's entry in the table of all objects: 16 bytes, with its type at +3 and the address of its data at +12
     uint32_t Header(const PPCContext& ctx, uint32_t object)
     {
         return Load32(objects::TlsSlot(ctx, tls::kObjects) + 68) + ((object << 4) & 0x000FFFF0);
     }
+    // An object's data: where it is, how fast it moves, what it belongs to, and so on
     uint32_t Data(const PPCContext& ctx, uint32_t object) { return Load32(Header(ctx, object) + 12); }
 
     // An element of the data array at `array`, `size` bytes each.
@@ -103,6 +109,7 @@ namespace
 
     bool True(uint32_t result) { return (result & 0xFF) != 0; }
 
+    // An element of one of the game's tables: which slot has the table, which element, and how large each one is
     uint32_t TlsElement(const PPCContext& ctx, uint32_t slot, uint32_t handle, uint32_t size)
     {
         return Element(objects::TlsSlot(ctx, slot), handle, size);
@@ -116,13 +123,15 @@ namespace
             Store32(to + i, Load32(from + i));
     }
 
-    // A sound's entry (20 bytes) in the sound tag's tables (0x827E3640: +64, +76, +152): its definition's
-    // first (+6) and its own s8 +164, s8 +165, s16 +166.
+    // The entry of a sound that plays, in the file with what is known about all sounds: its definition says where its
+    // own begin, and the sound says which of them
     uint32_t SoundEntry(uint32_t sound)
     {
-        uint32_t tables = Load32(0x827E3640);  // lis -32130 + 13888
+        uint32_t tables = Load32(0x827E3640);  // the file with what is known about all sounds; +4 which way its numbers are stored
         uint32_t definition = objects::RawTagAddress(Load32(sound + 12));
+        // From table to table: definition -> pitch range (12 bytes) -> permutation (16 bytes) -> piece (20 bytes)
         uint32_t range = uint32_t(Short(definition + 6) + int8_t(Load8(sound + 164)));
+        // The lower 20 bits with their sign: shifting up and down by 12 drops the others
         int32_t first = int32_t(Load32(Load32(tables + 64) + range * 12 + 8) << 12) >> 12;
         uint32_t permutation = uint32_t(first + int8_t(Load8(sound + 165)));
         uint32_t entry = Load32(Load32(tables + 76) + permutation * 16 + 8) + uint32_t(Short(sound + 166));
@@ -130,21 +139,27 @@ namespace
     }
 }
 
-// network_connections_update(r3) -> r3: the 32 connections (4328 bytes, +2728 state) of the simulation world
-// (0x828C445C): what is lost dropped (sub_823DA2E8 with sub_823DADA0), the others' steps.
+// Goes on with the 32 network connections: sends, looks what has arrived, and drops those that are lost.
+//   In:  nothing
+//   Out: r3 is what the last function left
+// (name unconfirmed)
 H3_REPLACE_INT(821238A8, network_connections_update, {
-    uint32_t world = Load32(0x828C445C);  // lis -32116 + 17500
+    uint32_t world = Load32(0x828C445C);
+    // The original leaves its argument on the stack
     Store32(ctx.r1.u32 + 20, ctx.r3.u32);  // its argument's place on the stack
     GuestFrame frame(ctx, base, 32);
     for (uint32_t i = 0; i < 32; ++i)
     {
         uint32_t state = world + 2728 + i * 4328;
+        // Not in use
         if (Load32(state) == 0)
             continue;
+        // Has it been silent for too long (reason 14)?
         if (Load8(state + 9) == 0 && True(Call(ctx, base, sub_823DADA0, world, i, 14u)))
             Call(ctx, base, sub_823DA2E8, world, i);
         if (Load32(state) == 0)
             continue;
+        // One step after the other
         Call(ctx, base, sub_823DA388, world, i);
         Call(ctx, base, sub_823DA470, world, i);
         Call(ctx, base, sub_823DAF28, world, i);
@@ -155,43 +170,53 @@ H3_REPLACE_INT(821238A8, network_connections_update, {
     return Call(ctx, base, sub_82126758, world);
 })
 
-// object_new_attachments(r3 object) -> r3: sub_82335928 for each of its definition's (+200: 16 bytes), with the one
-// of the four kinds at 0x8273E318 it is (64 bytes each), or -1.
+// Makes what is attached to a new object by its definition: lights, sounds, smoke.
+//   In:  r3 object
+//   Out: r3 is what the last function left, or the object
+// (name unconfirmed)
 H3_REPLACE_INT(820FC488, object_new_attachments, {
     uint32_t object = ctx.r3.u32, data = Data(ctx, object), definition = objects::RawTagAddress(Load32(data)), result = object;
     Store32(data + 232, kNone);
     for (int32_t i = 0; i < int32_t(Load32(definition + 200)); i = int16_t(i + 1))
     {
+        // Which of four kinds is it? (64 bytes for each in the table)
         uint32_t attachment = Load32(definition + 204) + uint32_t(i) * 16, kind = 0;
-        while (kind < 4 && Load32(0x8273E318 + kind * 64) != Load32(attachment))  // lis -32140 - 7400
+        while (kind < 4 && Load32(0x8273E318 + kind * 64) != Load32(attachment))
             ++kind;
         result = Call(ctx, base, sub_82335928, object, kind < 4 ? kind : kNone, Load32(attachment + 12));
     }
     return result;
 })
 
-// looping_sound_release(r3, r4 reference {index, sound}) -> r3: sub_82137990 on its slot (0x829DFD80, 32 bytes), one
-// user less (40 bytes, u8 +3); without the flags 4 and 8, sub_82137B38.
+// Lets go of a sound that was in use.
+//   In:  r4 reference {+0 slot, +4 sound}, or 0
+//   Out: r3 as it came, or what the last function left
+// (name unconfirmed)
 H3_REPLACE_INT(821378B8, looping_sound_release, {
-    constexpr uint32_t kSlots = 0x829DFD58;  // lis -32098 - 680
+    constexpr uint32_t kSlots = 0x829DFD58;  // the sounds that are kept in memory
     uint32_t reference = ctx.r4.u32;
     if (reference == 0)
         return ctx.r3.u32;
     int32_t index = int32_t(Load32(reference));
+    // There is no such slot
     if (index < 0 || index >= int32_t(Load32(kSlots + 6312)))
         return ctx.r3.u32;
     uint32_t sound = Load32(reference + 4), slot = kSlots + 40 + uint32_t(index) * 32;
     uint32_t result = Call(ctx, base, sub_82137990, slot, sound);
-    uint32_t users = Element(Load32(0x827E3634), Load32(sound + 8), 40) + 3;  // lis -32130 + 13876
+    // One user less
+    uint32_t users = Element(Load32(0x827E3634), Load32(sound + 8), 40) + 3;  // an array of things that are linked, 40 bytes each
     if (Load8(users) != 0)
         Store8(users, Load8(users) - 1);
+    // Flags 4 and 8: it is still needed for something else
     if ((Load16(slot + 2) & 0xC) != 0)
         return result;
     return Call(ctx, base, sub_82137B38, slot);
 })
 
-// actor_find_command_script(r3 actor, r4 script, r5 create) -> handle: the one of its list (+2688; TLS 148: +12
-// script, +16 next) with the script; else, asked to, a new one (sub_824FBC70), or -1.
+// Finds an actor's record for a script that commands it, or makes one.
+//   In:  r3 actor {+2688 the first record}; r4 script; r5 1 to make one if there is none
+//   Out: r3 = the record, or NONE
+// (name unconfirmed)
 H3_REPLACE_INT(820D5140, actor_find_command_script, {
     uint32_t actor = ctx.r3.u32, script = ctx.r4.u32, create = ctx.r5.u32;
     for (uint32_t handle = Load32(Actor(ctx, actor) + 2688); handle != kNone;)
@@ -201,6 +226,7 @@ H3_REPLACE_INT(820D5140, actor_find_command_script, {
             return handle;
         handle = Load32(element + 16);
     }
+    // There is none
     if (!True(create))
         return kNone;
     uint32_t handle = Call(ctx, base, sub_824FBC70, actor, kNone, script);
@@ -209,36 +235,46 @@ H3_REPLACE_INT(820D5140, actor_find_command_script, {
     return handle;
 })
 
-// string_list_get_text(r3 string list tag, r4 string id, r5 language, r6 out, wide) -> bool: found in the language's
-// table (68 bytes at +444, 0x8274B7A0 the one loaded).
+// Gives a text of the game in the player's language.
+//   In:  r3 list of texts, or NONE; r4 which text (a string id); r5 language; r6 where to put it (16 bits for each
+//        letter)
+//   Out: r3 = 1, or 0 when there is no such text
+// (name unconfirmed)
 H3_REPLACE_INT(821BF968, string_list_get_text, {
     uint32_t list = ctx.r3.u32, id = ctx.r4.u32, language = ctx.r5.u32, out = ctx.r6.u32;
-    if (list == kNone || language != Load32(0x8274B7A0))  // lis -32139 - 18528
+    // Only the language that is loaded
+    if (list == kNone || language != Load32(0x8274B7A0))
         return 0;
-    uint32_t table = Load32(0x827CF604) + language * 68 + 444, definition = objects::RawTagAddress(list);  // lis -32131 - 2556
+    uint32_t table = Load32(0x827CF604) + language * 68 + 444, definition = objects::RawTagAddress(list);
     if (Load32(table + 64) == 0)
         return 0;
+    // The list says for each language which entries are its own
     uint32_t range = definition + 32 + language * 4;
     uint32_t text = Call(ctx, base, sub_821BFDB0, table, id, uint32_t(Short(range)), uint32_t(Short(range + 2)));
     if (text == 0)
         return 0;
+    // The texts are stored as UTF-8 (one to three bytes for each letter)
     GuestFrame frame(ctx, base, 544);
     Call(ctx, base, sub_821AB440, text, frame.Address(0), 256u, 0u);
     Call(ctx, base, sub_821BFE40, out, frame.Address(0));
     return 1;
 })
 
-// local_user_profiles_update() -> r3: for each local user signed in or gone since (0x829E7E60: 16 bytes, u8 +12 known)
-// the profile's values (sub_82211560, sub_822114B0), or none.
+// Keeps what is shown about the players at this console (their rank) up to date when one signs in or out.
+//   In:  nothing
+//   Out: r3 is what the last function left
+// (name unconfirmed)
 H3_REPLACE_INT(8208EA58, local_user_profiles_update, {
     uint32_t result = ctx.r3.u32;
     GuestFrame frame(ctx, base, 96);
     uint32_t profile = frame.Address(0);
     for (uint32_t i = 0; i < 4; ++i)
     {
-        uint32_t user = 0x831401E8 + i * 2512, entry = 0x829E7E60 + i * 16;  // lis -31980 + 488, lis -32098 + 32352
+        uint32_t user = 0x831401E8 + i * 2512, entry = 0x829E7E60 + i * 16;  // the players at this console, 2512 bytes each
         result = Call(ctx, base, sub_8208A4C8, user);
+        // Signed in, and with a controller?
         uint32_t there = True(result) && Load16(user + 2) != 0xFFFF ? 1 : 0;
+        // Nothing has changed
         if (there == Load8(entry + 12))
             continue;
         if (there == 0)
@@ -246,11 +282,13 @@ H3_REPLACE_INT(8208EA58, local_user_profiles_update, {
             Store8(entry + 12, 0);
             continue;
         }
+        // Get their experience, and from that the rank
         result = Call(ctx, base, sub_82211560, i, profile);
         if (!True(result))
             continue;
         result = Call(ctx, base, sub_822114B0, profile);
         uint32_t value = Load32(profile);
+        // Write it into the player's line, and that it is known now
         Store32(entry, result);
         Store8(entry + 12, 1);
         Store32(entry + 4, value);
@@ -258,48 +296,61 @@ H3_REPLACE_INT(8208EA58, local_user_profiles_update, {
     return result;
 })
 
-// actor_decide_weapon_mode(r3 actor, r4) -> 3 or 0: 3 when sub_820C2288 finds the second or third of its answers; its
-// mode (+1488) becomes 0x8272D274's for the first, or the third alone.
-H3_REPLACE_INT(820C3578, actor_decide_weapon_mode, {
+// Decides whether an actor should give up the place it shoots from.
+//   In:  r3 actor {+1488 the place}; r4 passed on
+//   Out: r3 = 3 (yes) or 0
+// (name unconfirmed)
+H3_REPLACE_INT(820C3578, actor_should_leave_firing_position, {
     uint32_t actor = ctx.r3.u32, argument = ctx.r4.u32;
     GuestFrame frame(ctx, base, 48);
+    // Three answers, one byte each
     uint32_t answers = frame.Address(0);
-    ctx.f1.f64 = Real(0x8202251C);  // lis -32254 + 9500
+    ctx.f1.f64 = Real(0x8202251C);  // 0.0
     if (!True(Call(ctx, base, sub_820C2288, actor, argument, answers, answers + 1, answers + 2, 0u, 0u)))
         return 0;
     bool first = Load8(answers) != 0, second = Load8(answers + 1) != 0, third = Load8(answers + 2) != 0;
+    // Remember that the place was no good, so that it isn't chosen again at once
     if (first || (third && !second))
     {
-        uint32_t mode = Load32(Actor(ctx, actor) + 1488);
-        if (mode != Load32(0x8272D274))  // lis -32141 - 11660
-            Call(ctx, base, sub_82562330, actor, mode, 1u);
+        uint32_t place = Load32(Actor(ctx, actor) + 1488);
+        if (place != Load32(0x8272D274))  // "none", as a place to shoot from
+            Call(ctx, base, sub_82562330, actor, place, 1u);
     }
     return second || third ? 3u : 0u;
 })
 
-// sound_release_permutation(r3 sound) -> r3: held (u16 +4 flag 2), sub_82137AA8 on its entry; the flag off.
+// Lets the memory of a sound go, if it is held.
+//   In:  r3 sound {+4 flags}
+//   Out: r3 is what the last function left, or the sound
+// (name unconfirmed)
 H3_REPLACE_INT(820FA848, sound_release_permutation, {
     uint32_t sound = ctx.r3.u32;
     if ((Load16(sound + 4) & 2) == 0)
         return sound;
     uint32_t result = Call(ctx, base, sub_82137AA8, SoundEntry(sound));
+    // 0xFFFD turns flag 2 off
     Store16(sound + 4, Load16(sound + 4) & 0xFFFD);
     return result;
 })
 
-// device_submit_frame_marker(r3 device {.., +48 position, +56 limit, +21628 markers, +21632 mode, +21636, +21640
-// counters}, r4) -> r3: in the mode 2 the next of three markers' address (two words each: by r4 the first or second)
-// in the command buffer.
+// Writes a mark into the GPU's commands, so that the CPU can see how far the GPU has come.
+//   In:  r3 device; r4 which of the marker's two words
+//   Out: r3 is what the last function left, or the device
+// (name unconfirmed)
 H3_REPLACE_INT(82192B70, device_submit_frame_marker, {
     uint32_t device = ctx.r3.u32, result = device;
+    // Only in mode 2
     if (Load32(device + 21632) != 2)
         return result;
+    // There are three (after number 3 comes 0). If the next one is still in use, leave it
     uint32_t next = Load32(device + 21640) == 3 ? 0 : Load32(device + 21640) + 1;
     if (next == Load32(device + 21636))
         return result;
     uint32_t marker = next * 2 + (ctx.r4.u32 == 0 ? 1 : 0), position = Load32(device + 48);
+    // The buffer for commands is full: send it off and take a new one
     if (position > Load32(device + 56))
         position = result = Call(ctx, base, sub_82147618, device);
+    // A command for the GPU: when you get here, write 0xDEADBEEF to this address
     Store32(position + 4, 0xC0025800);
     Store32(position + 8, 0x80000003);
     uint32_t address = Load32(device + 21628) + marker * 4;
@@ -309,47 +360,59 @@ H3_REPLACE_INT(82192B70, device_submit_frame_marker, {
     return result;
 })
 
-// sound_hold_permutation(r3 sound) -> r3: not held (u16 +4 flag 2), the flag on and sub_820FAA18 on its entry.
+// Holds on to the memory of a sound, so that it isn't thrown out.
+//   In:  r3 sound {+4 flags}
+//   Out: r3 is what the last function left, or the sound
+// (name unconfirmed)
 H3_REPLACE_INT(820FAB50, sound_hold_permutation, {
     uint32_t sound = ctx.r3.u32;
+    // Held already
     if ((Load16(sound + 4) & 2) != 0)
         return sound;
     Store16(sound + 4, Load16(sound + 4) | 2);
     return Call(ctx, base, sub_820FAA18, kNone, SoundEntry(sound), 2u);
 })
 
-// decal_set_surface(r3 decal {.., s16 +96 material, u8 +99 flags, +100 position}, r4 bsp {144 bytes}, r5 {s16 group, s16
-// surface}, r6 position) -> r3: the surface's material (sub_82106F78), the flag 1 for one with +8.
+// Notes on what surface something is that touches the ground: which cluster, and where.
+//   In:  r3 record {+96 cluster, +99 flags, +100 position}; r4 body; r5 {which shape, which contact}; r6 position
+//   Out: r3 is what the last function left, or the record
+// (name unconfirmed)
 H3_REPLACE_INT(8210D6E0, decal_set_surface, {
     uint32_t decal = ctx.r3.u32, bsp = ctx.r4.u32, location = ctx.r5.u32, result = decal;
     int32_t group = Short(location);
-    uint32_t structures = Load32(0x828C425C);  // lis -32116 + 16988
+    uint32_t structures = Load32(0x828C425C);  // the physics bodies, 144 bytes each
     Copy12(decal + 100, ctx.r6.u32);
     bool flag = false;
+    // It touches nothing: use the standard one
     if (group == -1)
-        Store16(decal + 96, Load16(0x82A430D4));  // lis -32092 + 12500
+        Store16(decal + 96, Load16(0x82A430D4));  // what is taken when nobody says
     else
     {
         GuestFrame frame(ctx, base, 32);
+        // The body's shapes have 72 bytes each, their contacts 68
         uint32_t groups = Load32(Element(structures, bsp, 144) + 32);
         uint32_t surface = Load32(groups + uint32_t(group) * 72) + uint32_t(Short(location + 2)) * 68;
         result = Call(ctx, base, sub_82106F78, frame.Address(0), surface);
         Store16(decal + 96, Load16(result));
+        // Does it touch an object?
         flag = Load32(surface + 8) != kNone;
     }
     Store8(decal + 99, flag ? Load8(decal + 99) | 1 : Load8(decal + 99) & ~1u);
     return result;
 })
 
-// sound_function_evaluate(r3 kind, r4 {from, to, scale, offset}) -> real: how much of from .. to lies in the kind's three
-// ranges (0x82033370: 6 reals), times the scale, less the offset.
+// Works out how much is heard of a noise that covers a range of tones. An ear hears three ranges.
+//   In:  r3 kind of ear; r4 {+0 from, +4 to, +8 scale, +12 offset}
+//   Out: f1 = the result
+// (name unconfirmed: the meaning is a guess)
 H3_REPLACE_FLOAT(82139D38, sound_function_evaluate, {
     ppc::FlushModeOff flushModeOff(ctx);
-    uint32_t input = ctx.r4.u32, ranges = Load32(0x82033370 + ctx.r3.u32 * 4);  // lis -32253 + 13168
-    double from = Real(input), to = Real(input + 4), zero = Real(0x8202251C);   // lis -32254 + 9500
+    uint32_t input = ctx.r4.u32, ranges = Load32(0x82033370 + ctx.r3.u32 * 4);
+    double from = Real(input), to = Real(input + 4), zero = Real(0x8202251C);  // 0.0
     double parts[3];
     for (uint32_t i = 0; i < 3; ++i)
     {
+        // How much of the range do the two have in common?
         double low = Real(ranges + i * 8), high = Real(ranges + i * 8 + 4);
         if (!(to > high))
             high = to;
@@ -359,12 +422,14 @@ H3_REPLACE_FLOAT(82139D38, sound_function_evaluate, {
         parts[i] = part > zero ? part : zero;
     }
     double offset = Real(input + 12), sum = Single(Single(parts[2] + parts[1]) + parts[0]);
-    double value = Single(sum * Real(0x820008D4) - offset);  // lis -32256 + 2260
+    double value = Single(sum * Real(0x820008D4) - offset);  // 0.3183099
     return float(value * Real(input + 8) + offset);
 })
 
-// map_variant_get_packed(r3 session, r4 out or 0, r5 out size or 0) -> r3: sub_820932E8's kind; of the kind 2 the variant is
-// packed ('mvar', sub_823ADA60) into +0xEFC4 (size +0xEFC8) when it is a new one (+0xEFC0).
+// Gives the map variant (a map changed in Forge) in packed form, to send it to the other consoles.
+//   In:  r3 session; r4 where to put the address, or 0; r5 where to put the size, or 0
+//   Out: r3 = what kind of data there is (2: a variant)
+// (name unconfirmed)
 H3_REPLACE_INT(82093568, map_variant_get_packed, {
     uint32_t session = ctx.r3.u32, out = ctx.r4.u32, outSize = ctx.r5.u32;
     uint32_t packed = session + 0xEFC4, packedSize = session + 0xEFC8;
@@ -373,11 +438,13 @@ H3_REPLACE_INT(82093568, map_variant_get_packed, {
     Store32(size, 0);
     Store32(data, 0);
     uint32_t kind = Call(ctx, base, sub_820932E8, session, data, size);
+    // There is none
     if (kind != 2 || Load32(data) == 0)
     {
         Store32(packed, 0);
         Store32(packedSize, 0);
     }
+    // Only pack it when it has changed. 0x6D766172 is the text 'mvar'
     else if (Load32(session + 0xEFC0) != Load32(session + 1676))
         Store32(packed, Call(ctx, base, sub_823ADA60, Load32(data), Load32(size), 0x6D766172u, 12u, 0u, packedSize));
     if (out != 0)
@@ -387,62 +454,77 @@ H3_REPLACE_INT(82093568, map_variant_get_packed, {
     return kind;
 })
 
-// actor_update_path_destination(r3 actor) -> r3: without one (+1516) or a vehicle's (u8 +1836): the place it stands (+940) as the
-// kind 5, s16 +1512 3; else, from 4 on, the flag 2 of +1720 by sub_821963B0.
+// Keeps the direction in which an actor looks while it walks: if nothing else is wanted, along its path.
+//   In:  r3 actor {+1512 how much it matters, +1516 at what it looks}
+//   Out: r3 is what the last function left, or the address of +1516
+// (name unconfirmed)
 H3_REPLACE_INT(820B8918, actor_update_path_destination, {
     uint32_t handle = ctx.r3.u32, actor = Actor(ctx, handle), destination = actor + 1516, result = destination;
     bool found = false;
+    // Nothing is wanted: look in the direction at +940
     if (Load32(destination) == 0 && Load8(actor + 1836) == 0)
     {
         Store16(actor + 1512, 3);
         Store32(destination, 5);
         Copy12(destination + 4, actor + 940);
     }
+    // Something that matters (4 and up): work out where that is
     else if (Short(actor + 1512) >= 4 && Load16(actor + 4) != 20)
     {
         result = Call(ctx, base, sub_821963B0, destination, handle, 3u, 0u, actor + 2068, 0u, 0u);
         found = True(result);
     }
+    // Flag 2 says whether +2068 has the direction
     uint32_t flags = Load32(actor + 1720);
     Store32(actor + 1720, found ? flags | 2 : flags & ~2u);
     return result;
 })
 
-// object_delete_simulation_entity(r3 object) -> r3: in the simulation mode 5 (TLS 128: s8 +20) its entity (+208; TLS 384, 16 bytes):
-// sub_823D20F0, taken out (sub_82085528), then sub_8231CAC0.
+// Tells the network that an object is gone.
+//   In:  r3 object {+208 its entry in the network}
+//   Out: r3 is what the last function left, or the object
+// (name unconfirmed)
 H3_REPLACE_INT(820FCC10, object_delete_simulation_entity, {
     uint32_t object = ctx.r3.u32;
+    // Only the host of a network game does that
     if (Load8(objects::TlsSlot(ctx, tls::kGameGlobals) + 20) != 5)
         return object;
     uint32_t data = Data(ctx, object), entity = Load32(data + 208);
     if (entity == kNone)
         return object;
+    // Not while a film plays
     if (!True(Call(ctx, base, sub_820807A0)))
     {
         uint32_t known = Load32(Load32(objects::TlsSlot(ctx, 384) + 68) + ((entity << 4) & 0x000FFFF0) + 4);
         if (known != kNone)
             Call(ctx, base, sub_823D20F0, known, object);
     }
+    // Delete the entry
     Call(ctx, base, sub_82085528, objects::TlsSlot(ctx, 384), Load32(data + 208));
     return Call(ctx, base, sub_8231CAC0, object, Load32(data + 208));
 })
 
-// object_attachment_release(r3 object, r4 whole) -> r3: if sub_82112470 takes its definition: sub_821BBB58, or for the whole
-// sub_821BBC80, and for one connected to the map (+172 flag 0x80) sub_82103460 about it.
-H3_REPLACE_INT(821BBDA0, object_attachment_release, {
+// Takes an object out of the physics simulation, with all its bodies if wanted.
+//   In:  r3 object; r4 1 for all of it
+//   Out: r3 is what the last function left
+// (name unconfirmed)
+H3_REPLACE_INT(821BBDA0, object_remove_physics, {
     uint32_t object = ctx.r3.u32, whole = ctx.r4.u32, data = Data(ctx, object);
+    // Only for objects that some areas act on
     uint32_t result = Call(ctx, base, sub_82112470, kNone, Load32(data));
     if (!True(result))
         return result;
     if (!True(whole))
         return Call(ctx, base, sub_821BBB58, object);
+    // Flag 0x80 says that it takes part: open the simulation for a change, and close it afterwards
     bool connected = (Load32(data + 172) & 0x80) != 0;
     if (connected)
         Call(ctx, base, sub_82103460);
     result = Call(ctx, base, sub_821BBC80, object, object);
     if (!connected)
         return result;
-    constexpr uint32_t kPending = 0x82F02CF0, kBusy = 0x8274B963;  // lis -32016 + 11504, lis -32139 - 18160 + 83
+    constexpr uint32_t kPending = 0x82F02CF0, kBusy = 0x8274B963;
+    // An update that waits can be dropped now
     if (Load8(kPending) != 0 && Load8(kBusy) == 0)
     {
         Store8(kBusy, 0);
@@ -451,12 +533,16 @@ H3_REPLACE_INT(821BBDA0, object_attachment_release, {
     return Call(ctx, base, sub_82103460);
 })
 
-// actor_command_script_is_busy(r3 actor, r4 command script, r5 s16 bits) -> bool: sub_824FCD58 (with 0x824FD378) finds 2, or one of
-// its 3 parts (1 with the actor's u8 +7) in the bits has the flag 1 (44 bytes each, u8 +37).
+// Whether a script that commands an actor is still doing something with some part of its body.
+//   In:  r3 actor; r4 the script's record; r5 which parts (three bits: moving, looking...)
+//   Out: r3 = 1 or 0
+// (name unconfirmed)
 H3_REPLACE_INT(820B7B98, actor_command_script_is_busy, {
     uint32_t actor = ctx.r3.u32, script = ctx.r4.u32, bits = ctx.r5.u32;
-    if (int16_t(Call(ctx, base, sub_824FCD58, actor, bits, 0x824FD378u, script)) == 2)  // lis -32176 - 11400
+    // 2 is "still at it"
+    if (int16_t(Call(ctx, base, sub_824FCD58, actor, bits, 0x824FD378u, script)) == 2)
         return 1;
+    // A record of 44 bytes for each part; an actor with +7 on has only one
     uint32_t element = TlsElement(ctx, tls::kCommandScripts, script, 392), count = Load8(Actor(ctx, actor) + 7) != 0 ? 1 : 3;
     for (uint32_t i = 0; i < count; ++i)
     {
@@ -466,17 +552,22 @@ H3_REPLACE_INT(820B7B98, actor_command_script_is_busy, {
     return 0;
 })
 
-// vector2d_angle_between_doubled(r3 a, r4 b) -> real: from the cosine of twice the angle between them (2 dot^2 / lengths - 1, sub_8209B148),
-// halved, and 0x8274B814 less it when they point apart; 0 for a zero vector.
+// Gives the angle between two flat vectors, which don't have to be one long.
+//   In:  r3 and r4 the vectors
+//   Out: f1 = the angle in radians, 0 when one has no length
+// (name unconfirmed)
 H3_REPLACE_FLOAT(8219C938, vector2d_angle_between_doubled, {
     ppc::FlushModeOff flushModeOff(ctx);
-    constexpr uint32_t kConstants = 0x82022DC0;  // lis -32254 + 11712
+    constexpr uint32_t kConstants = 0x82022DC0;  // 0.5
     uint32_t a = ctx.r3.u32, b = ctx.r4.u32;
     double ax = Real(a), ay = Real(a + 4), bx = Real(b), by = Real(b + 4), zero = Real(kConstants - 2212);
+    // The squares of the two lengths
     double lengthB = Single(bx * bx + Single(by * by)), lengthA = Single(ax * ax + Single(ay * ay)), lengths = Single(lengthA * lengthB);
     if (lengths == zero)
         return float(zero);
-    double dot = Single(ax * bx + Single(ay * by)), one = Real(kConstants - 3012), least = Real(0x82032938);  // lis -32253 + 10552
+    double dot = Single(ax * bx + Single(ay * by)), one = Real(kConstants - 3012), least = Real(0x82032938);  // -1.0
+    // cos(2a) = 2 cos(a)^2 - 1: working with twice the angle saves a square root. Rounding can take it past 1: limit
+    // it
     double cosine = Single(Single(Single(dot / lengths) * dot) * Real(kConstants + 5400) - one);
     if (!(cosine > least))
         cosine = least;
@@ -485,20 +576,26 @@ H3_REPLACE_FLOAT(8219C938, vector2d_angle_between_doubled, {
     GuestFrame frame(ctx, base, 32);
     ctx.f1.f64 = cosine;
     Call(ctx, base, sub_8209B148, a, b);
+    // Half of that; when the two point away from each other it is pi less that
     double angle = Single(Single(ctx.f1.f64) * Real(kConstants));
-    return float(dot < zero ? Single(Real(0x8274B814) - angle) : angle);  // lis -32139 - 18412
+    return float(dot < zero ? Single(Real(0x8274B814) - angle) : angle);  // half a turn, pi
 })
 
-// life_cycle_end_countdown(r3 {state, .., +80 session}) -> r3: in the states 7 to 11, as the host (sub_823A1600) of a session whose
-// countdown has one (u8 +0x61D70): none, then sub_82411610 and sub_823ED6C8.
+// Stops the countdown before a game in the lobby.
+//   In:  r3 {+0 state, +80 session}
+//   Out: r3 is what the last function left, or as it came
+// (name unconfirmed)
 H3_REPLACE_INT(82093E28, life_cycle_end_countdown, {
     uint32_t state = Load32(ctx.r3.u32);
+    // Only in a lobby
     if (state < 7 || state > 11)
         return ctx.r3.u32;
     uint32_t session = Load32(ctx.r3.u32 + 80), result = Call(ctx, base, sub_823A1600, session);
+    // Only the leader can
     if (!True(result))
         return result;
     uint32_t parameters = session + 20232, countdown = parameters + 0x61D44;
+    // No countdown is running
     if ((Load32(countdown + 40) & 1) == 0 || Load8(countdown + 44) == 0)
         return result;
     GuestFrame frame(ctx, base, 32);
@@ -508,36 +605,45 @@ H3_REPLACE_INT(82093E28, life_cycle_end_countdown, {
     return Call(ctx, base, sub_823ED6C8, parameters, 1u);
 })
 
-// sound_get_playing_tag(r3 sound; 0x827E3650, 292 bytes) -> tag: of its first playing part (+148: 36 bytes; the definition's 144 at
-// +44) the sound by s8 +12, if sub_82129A18 takes the one by s8 +13 (offsets at 0x8203616C); or -1.
+// Gives the sound that a looping sound plays now, if it is of a kind that can be streamed.
+//   In:  r3 looping sound (292 bytes) {+4 definition, +148 its tracks, 36 bytes each}
+//   Out: r3 = the sound's definition, or NONE
+// (name unconfirmed)
 H3_REPLACE_INT(8213AAB8, sound_get_playing_tag, {
-    constexpr uint32_t kOffsets = 0x8203616C;  // lis -32253 + 24940
-    uint32_t sound = Element(Load32(0x827E3650), ctx.r3.u32, 292), definition = objects::RawTagAddress(Load32(sound + 4));  // lis -32130 + 13904
+    constexpr uint32_t kOffsets = 0x8203616C;  // where in its part each kind of sound is, in bytes
+    uint32_t sound = Element(Load32(0x827E3650), ctx.r3.u32, 292), definition = objects::RawTagAddress(Load32(sound + 4));
     int32_t count = int32_t(Load32(definition + 40));
     for (int32_t i = 0; i < count; ++i)
     {
         uint32_t part = sound + 148 + uint32_t(i) * 36;
+        // This track doesn't play
         if (Load32(part) == kNone)
             continue;
         uint32_t track = Load32(definition + 44) + uint32_t(i) * 144;
+        // A track has several sounds (start, loop, end...); a table says where each is in the definition
         auto tag = [&](uint32_t kind) { return Load32(track + Load32(kOffsets + uint32_t(int32_t(int8_t(Load8(kind)))) * 4) + 12); };
         return True(Call(ctx, base, sub_82129A18, tag(part + 13))) ? tag(part + 12) : kNone;
     }
     return kNone;
 })
 
-// content_find_state(r3 content {.., +4 items (100 bytes), +17228 32 entries of 108 bytes: state, name}, r4 name) -> state: 1 for an
-// item, an entry's own (not 0 or 1), 4 without items, or 0.
+// Gives how things stand with a downloaded file.
+//   In:  r3 content {+4 the known files (100 bytes each), +17228 32 that are being worked on (108 bytes each)}; r4
+//        name
+//   Out: r3 = 1 (it is there), the state of the work, 4 (nothing is known yet) or 0
+// (name unconfirmed)
 H3_REPLACE_INT(82090140, content_find_state, {
     uint32_t content = ctx.r3.u32, text = ctx.r4.u32;
     GuestFrame frame(ctx, base, 128);
     uint32_t name = frame.Address(0);
     Call(ctx, base, sub_82082070, name, text, 80u);
+    // The copy can be cut off, so put a 0 at its end
     Store8(name + 79, 0);
     if (Load32(content + 4) == 0)
         return 4;
     for (int32_t i = 0; i < int32_t(Load32(Load32(content + 4))); ++i)
     {
+        // 0 means that the two are equal
         if (Call(ctx, base, sub_8258F280, name, Load32(content + 4) + uint32_t(i) * 100 + 4, 80u) == 0)
             return 1;
     }
@@ -550,31 +656,39 @@ H3_REPLACE_INT(82090140, content_find_state, {
     return 0;
 })
 
-// object_set_hidden_lighting(r3 object, r4 on) -> r3: the flag 0x200 of +172: off, sub_820E2EC0 on the light of one connected to the map
-// and sub_820E2C20; then for weapons, equipment and projectiles sub_820A8988 with 0x4000.
-H3_REPLACE_INT(820E2F78, object_set_hidden_lighting, {
+// Fixes an object in place in the physics, or frees it again.
+//   In:  r3 object; r4 1 to fix it
+//   Out: r3 is what the last function left, or the object
+// (name unconfirmed)
+H3_REPLACE_INT(820E2F78, object_set_fixed_in_physics, {
     uint32_t object = ctx.r3.u32, header = Header(ctx, object), data = Load32(header + 12), result = object;
+    // 0x1CDF has one bit for each type that can have a body
     uint32_t type = objects::ShiftBit(Load8(header + 3)), light = Load32(data + 160);
     bool on = True(ctx.r4.u32), lit = (type & 0x1CDF) != 0 && (Load32(data + 172) & 0x80) != 0 && light != kNone;
+    // Free it: tell its body, turn flag 0x200 off, and wake it
     if (!on)
     {
         if (lit)
-            Call(ctx, base, sub_820E2EC0, Element(Load32(0x828C425C), light, 144), 0u);  // lis -32116 + 16988
+            Call(ctx, base, sub_820E2EC0, Element(Load32(0x828C425C), light, 144), 0u);  // the physics bodies, 144 bytes each
         Store32(data + 172, Load32(data + 172) & ~0x200u);
         result = Call(ctx, base, sub_820E2C20, object);
     }
     else if (!lit)
         Store32(data + 172, Load32(data + 172) | 0x200);
+    // For weapons, projectiles and equipment (bits 2, 3 and 5) the network has to know
     if ((type & 0x2C) != 0)
         result = Call(ctx, base, sub_820A8988, object, 16384u);
     return result;
 })
 
-// sound_choose_permutation(r3 sound {.., s16 +6 first range}, r4 range) -> permutation: the range's (12 bytes; 0x827E3640: +64) held one
-// (sub_821F6888), then none; else a new one (sub_820FA4F8 with the last, sub_820FA480).
+// Chooses one of the recordings of a sound (so that ten shots don't sound all the same).
+//   In:  r3 sound {+6 its first pitch range}; r4 which pitch range
+//   Out: r3 = which recording
+// (name unconfirmed)
 H3_REPLACE_INT(820FA280, sound_choose_permutation, {
     uint32_t sound = ctx.r3.u32, index = ctx.r4.u32;
-    uint32_t range = Load32(Load32(0x827E3640) + 64) + uint32_t(Short(sound + 6) + int16_t(index)) * 12;  // lis -32130 + 13888
+    uint32_t range = Load32(Load32(0x827E3640) + 64) + uint32_t(Short(sound + 6) + int16_t(index)) * 12;
+    // One was chosen before: use that, and forget the choice
     if (int16_t(Call(ctx, base, sub_821F6888, range, sound)) != -1)
     {
         uint32_t held = Call(ctx, base, sub_821F6888, range, sound);
@@ -583,10 +697,11 @@ H3_REPLACE_INT(820FA280, sound_choose_permutation, {
         return held;
     }
     GuestFrame frame(ctx, base, 48);
+    // Otherwise choose at random, but not one that was played not long ago
     uint32_t played = frame.Address(0);
     Store32(played, Call(ctx, base, sub_820FA378, sound, range));
     uint32_t last = Call(ctx, base, sub_820FA480, range, sound);
-    uint32_t chosen = Call(ctx, base, sub_820FA4F8, sound, index, last, played, 0x827E3648u, 0u, 0u);  // lis -32130 + 13896
+    uint32_t chosen = Call(ctx, base, sub_820FA4F8, sound, index, last, played, 0x827E3648u, 0u, 0u);
     Call(ctx, base, sub_820FA6F0, sound, range, Load32(played));
     Call(ctx, base, sub_82129AA8, range, sound, chosen);
     return chosen;

@@ -1,3 +1,7 @@
+// In short: Letters are loaded from the disk when they are first needed, and a message waits for
+// them. In film tests the game waits here for the disk, so that a message always appears in the
+// same tick.
+//
 // Font page loads (film determinism).
 //
 // The font cache reads the font package's 32 KB pages from disk in the
@@ -59,10 +63,12 @@ PPC_FUNC(sub_821F2208)
         if (block)
             std::this_thread::sleep_for(std::chrono::milliseconds(delayMs));
         __imp__sub_821F2208(ctx, base);
+        // Note when it began
         std::lock_guard lock(mutex);
         started[slot] = Clock::now();
         return;
     }
+    // For the test: act as if it weren't ready before that time
     Clock::time_point ready;
     {
         std::lock_guard lock(mutex);

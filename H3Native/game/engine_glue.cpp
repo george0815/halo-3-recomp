@@ -1,7 +1,11 @@
-// Small glue functions of the engine: sessions, sound channels, caches,
-// targets, device state (docs/ROADMAP.md 6.4; addresses 8208-821F). Plain
-// H3_REPLACE_INT / _FLOAT (replace.h) that store directly, in the original's
-// order (missed_stores.h). Names are guesses ("name unconfirmed").
+// Short functions that connect parts of the engine: network sessions, sound channels, the AI's targets, tag
+// resources, the graphics device (docs/ROADMAP.md 6.4).
+//
+// Each one looks something up, calls one or two other functions with it, and stores or returns the answer. They
+// were ported together because they are small, not because they belong together.
+//
+// These write to memory directly instead of through `stores`, in the same order as the original.
+// H3Native/README.md explains how to read these functions; names are guesses.
 
 #include "cseries/ppc_float.h"
 #include "game/game_state_layout.h"
@@ -15,33 +19,34 @@
 #include <cstring>
 #include <optional>
 
-PPC_EXTERN_FUNC(sub_820800C8);
+PPC_EXTERN_FUNC(sub_820800C8);  // large_memset
 PPC_EXTERN_FUNC(sub_820846A8);
 PPC_EXTERN_FUNC(sub_82086780);
-PPC_EXTERN_FUNC(sub_82095EA0);
-PPC_EXTERN_FUNC(sub_82098870);
-PPC_EXTERN_FUNC(sub_8209C9F8);
-PPC_EXTERN_FUNC(sub_8209CA90);
-PPC_EXTERN_FUNC(sub_8209CE30);
-PPC_EXTERN_FUNC(sub_820A2DC0);
+PPC_EXTERN_FUNC(sub_82095EA0);  // content_item_matches
+PPC_EXTERN_FUNC(sub_82098870);  // players_count_active
+PPC_EXTERN_FUNC(sub_8209C9F8);  // teams_are_enemies
+PPC_EXTERN_FUNC(sub_8209CA90);  // teams_are_allied
+PPC_EXTERN_FUNC(sub_8209CE30);  // physics_body_part_get_velocity
+PPC_EXTERN_FUNC(sub_820A2DC0);  // bitstream_write_finish
 PPC_EXTERN_FUNC(sub_820B3C10);
-PPC_EXTERN_FUNC(sub_820DCD10);
+PPC_EXTERN_FUNC(sub_820DCD10);  // record44_reset
 PPC_EXTERN_FUNC(sub_820E4140);
-PPC_EXTERN_FUNC(sub_820E8F68);
+PPC_EXTERN_FUNC(sub_820E8F68);  // sets the velocity of a part of a physics body
 PPC_EXTERN_FUNC(sub_820EA558);
-PPC_EXTERN_FUNC(sub_820EAA18);
-PPC_EXTERN_FUNC(sub_820FA848);
-PPC_EXTERN_FUNC(sub_820FA928);
-PPC_EXTERN_FUNC(sub_82107D58);
-PPC_EXTERN_FUNC(sub_82120020);
-PPC_EXTERN_FUNC(sub_82147618);
-PPC_EXTERN_FUNC(sub_8221C490);
-PPC_EXTERN_FUNC(sub_82221398);
-PPC_EXTERN_FUNC(sub_8228E698);
-PPC_EXTERN_FUNC(sub_823559C8);
+PPC_EXTERN_FUNC(sub_820EAA18);  // function_interpolate_linear
+PPC_EXTERN_FUNC(sub_820FA848);  // sound_release_permutation
+PPC_EXTERN_FUNC(sub_820FA928);  // cached_tag_resource_request
+PPC_EXTERN_FUNC(sub_82107D58);  // palette_copy_padded
+PPC_EXTERN_FUNC(sub_82120020);  // prop_reference_release_target
+PPC_EXTERN_FUNC(sub_82147618);  // D3D_Kick
+PPC_EXTERN_FUNC(sub_8221C490);  // list_pair_first_get
+PPC_EXTERN_FUNC(sub_82221398);  // bitstream_write_bool
+PPC_EXTERN_FUNC(sub_8228E698);  // weapon_animation_start
+PPC_EXTERN_FUNC(sub_823559C8);  // unit_has_active_stimulus
 PPC_EXTERN_FUNC(sub_823EE168);
 PPC_EXTERN_FUNC(sub_824470D0);
 
+// Shorter names for things that are used often in this file
 namespace
 {
     namespace objects = h3::native::objects;
@@ -56,16 +61,20 @@ namespace
 
     constexpr uint32_t kNone = 0xFFFFFFFF;
 
+    // Reads a float from the game's memory
     double Real(uint32_t address) { return double(objects::LoadFloat(address)); }
+    // Reads a 16-bit number that can be below 0
     int32_t Short(uint32_t address) { return int16_t(Load16(address)); }
+    // An object's entry in the table of all objects: 16 bytes, with its type at +3 and the address of its data at +12
     uint32_t Header(const PPCContext& ctx, uint32_t object)
     {
+        // An object's entry in the object table is 16 bytes: the handle's index times 16, which is what << 4 does
         return Load32(objects::TlsSlot(ctx, tls::kObjects) + 68) + ((object << 4) & 0x000FFFF0);
     }
+    // The object's data; its address is at +12 of the entry
     uint32_t Data(const PPCContext& ctx, uint32_t object) { return Load32(Header(ctx, object) + 12); }
 
-
-    constexpr uint32_t kZero = 0x8202251C;  // lis -32254 + 9500
+    constexpr uint32_t kZero = 0x8202251C;  // 0.0
 
     // An element of the data array at Load32(global), `size` bytes each.
     uint32_t Element(uint32_t array, uint32_t handle, uint32_t size)
@@ -73,6 +82,7 @@ namespace
         return Load32(array + 68) + (handle & 0xFFFF) * size;
     }
 
+    // An element of one of the game's tables: which slot has the table, which element, and how large each one is
     uint32_t TlsElement(const PPCContext& ctx, uint32_t slot, uint32_t handle, uint32_t size)
     {
         return Element(objects::TlsSlot(ctx, slot), handle, size);
@@ -89,9 +99,10 @@ namespace
 
     bool True(uint32_t result) { return (result & 0xFF) != 0; }
 
-    // A game runs in the simulation (TLS 128).
+    // Whether a game runs
     bool GameIsRunning(uint32_t game)
     {
+        // Loaded, not being taken down, and started
         return game != 0 && Load8(game + 63520) != 0 && Load8(game) == 0 && Load8(game + 1) != 0;
     }
 
@@ -99,109 +110,151 @@ namespace
     uint32_t SoundChannel(uint32_t handle) { return Element(Load32(0x827D1F0C), handle, 192); }
 }
 
-// attract_mode_may_start() -> bool: not while the byte at 0x828C48D8 is set,
-// nor both the word at 0x82809CC8 and the byte at 0x8272C4E3.
+// Tells whether the menu may start its demo video when nobody touches the controller.
+//   Out: r3 = 1 or 0
+// (name unconfirmed)
 H3_REPLACE_INT(820909D8, attract_mode_may_start, {
     return Load8(0x828C48D8) == 0 && (Load32(0x82809CC8) == 0 || Load8(0x8272C4E3) == 0) ? 1u : 0u;
 })
 
-// network_session_is_busy() -> bool: the life cycle (0x82808560) is up with
-// a session whose state (+24) isn't 4.
-H3_REPLACE_INT(82098258, network_session_is_busy, {
-    constexpr uint32_t kLifeCycle = 0x82808560;  // lis -32127 - 31392
+// Tells whether the network code has a session that is in a state other than 4.
+//   Out: r3 = 1 or 0
+// (name unconfirmed: what state 4 is isn't known)
+H3_REPLACE_INT(82098258, network_session_life_cycle_is_busy, {
+    constexpr uint32_t kLifeCycle = 0x82808560;  // the state of the network game; its first byte says whether it is up
+    // The network code isn't up
     if (Load8(kLifeCycle) == 0 || Load8(kLifeCycle + 3) != 0)
         return 0;
+    // There is a session, and it isn't in state 4
     uint32_t session = Load32(kLifeCycle + 20);
     return Load32(session + 8) != 0 && Load32(session + 24) != 4 ? 1u : 0u;
 })
 
-// display_refresh_rate_get() -> sub_824470D0's (+20) rounded, or 60.
+// Gives how many pictures a second the television shows.
+//   Out: r3 = that number, 60 when it isn't known
+// (name unconfirmed)
 H3_REPLACE_INT(821A8248, display_refresh_rate_get, {
+    // Do the maths as the game's normal code does: keep very small numbers instead of making them 0
     ppc::FlushModeOff flushModeOff(ctx);
     uint32_t mode = Call(ctx, base, sub_824470D0);
+    // Adding a half before the part after the point is cut off rounds to the nearest whole number
     int32_t rate = objects::TruncateToInt32(Single(Real(mode + 20) + Real(0x82022DC0)));
     return rate > 0 ? uint32_t(rate) : 60u;
 })
 
-// shader_parameter_get(r3 {u16 index}) -> its word in the current thread's
-// (TLS 116) block.
-H3_REPLACE_INT(82088C60, shader_parameter_get, {
-    uint32_t tables = Load32(Load32(0x8274B8A0) + 175360 + 800 + 84);  // lis -32139 - 18272
+// Gives the address of a tag resource's data: the large part of a tag, which is loaded only when it is needed.
+//   In:  r3 {the resource's handle}
+//   Out: r3 = the address
+// (name unconfirmed)
+H3_REPLACE_INT(82088C60, tag_resource_data_get, {
+    // Every thread has its own table, so that threads don't have to wait for each other
+    uint32_t tables = Load32(Load32(0x8274B8A0) + 175360 + 800 + 84);  // leads to what is known about the loaded file
     uint32_t block = Load32(tables + objects::TlsSlot(ctx, 116) * 4);
+    // The lower 16 bits of the handle are the place in it
     return Load32(Load32(block + 12) + (Load32(ctx.r3.u32) & 0xFFFF) * 4);
 })
 
-// object_get_lightmap_probe(r3 object) -> +164, for flag 8 and one of 2 and
-// 4 of +172, or NONE.
+// Gives the word at +164 of an object: the number of the group of objects it moves with.
+//   In:  r3 object handle
+//   Out: r3 = that number; NONE unless flag 8 and one of flags 2 and 4 are on
+// (name unconfirmed: "lightmap probe" is an old guess and probably wrong)
 H3_REPLACE_INT(82099EE0, object_get_lightmap_probe, {
     uint32_t data = Data(ctx, ctx.r3.u32), flags = Load32(data + 172);
     return (flags & 8) != 0 && (flags & 6) != 0 ? Load32(data + 164) : kNone;
 })
 
-// object_function_value_get(r3, r4, r5) -> f1: sub_820E4140's, or 0.0.
+// Gives the value of one of an object's functions (such as "how open is this door"), which drive its effects.
+//   In:  r3 object handle; r4 and r5 which function
+//   Out: f1 the value; 0 when it isn't found
+// (name unconfirmed)
 H3_REPLACE_FLOAT(820DE710, object_function_value_get, {
+    // The function that is called writes the value to the stack
     GuestFrame buffer(ctx, base, 16);
     uint32_t active = buffer.Address(0), value = buffer.Address(4);
     bool found = True(Call(ctx, base, sub_820E4140, ctx.r3.u32, ctx.r4.u32, ctx.r5.u32, value, active));
+    // Not found: read the game's own 0.0
     return objects::LoadFloat(found ? value : kZero);
 })
 
-// critical_section_scope_enter(r3 scope {section, u8 held}, r4 section or
-// NONE) -> r3.
+// Takes a critical section, a lock that only one thread can have at a time, and notes that we have it.
+//   In:  r3 where to note it {which one, +4 taken}; r4 the critical section, or NONE for no lock at all
+//   Out: r3 = r3
+// (name unconfirmed)
 H3_REPLACE_INT(821E5040, critical_section_scope_enter, {
     uint32_t scope = ctx.r3.u32, section = ctx.r4.u32;
+    // Note which one, and that we don't have it yet
     Store32(scope, section);
     Store8(scope + 4, 0);
+    // This waits until no other thread has it
     if (section != kNone)
         Call(ctx, base, sub_820846A8, section);
+    // Now it is ours
     Store8(scope + 4, 1);
     return scope;
 })
 
-// game_has_several_coop_players() -> bool: in a campaign (TLS 128: +16 is
-// 1) with over one player.
+// Tells whether the campaign is being played by more than one player.
+//   Out: r3 = 1 or 0
+// (name unconfirmed)
 H3_REPLACE_INT(82098818, game_has_several_coop_players, {
+    // 1 is the campaign
     if (Load32(objects::TlsSlot(ctx, 128) + 16) != 1)
         return 0;
     return int32_t(Call(ctx, base, sub_82098870, 1u)) > 1 ? 1u : 0u;
 })
 
-// user_is_online_enabled(r3 user {s16 +2 controller}) -> bool: its xuid's
-// (392 bytes, 0x82F284C8) top halfword is of an online account.
+// Tells whether a player at this console is signed in with an account that can go online.
+//   In:  r3 {+2 the controller}
+//   Out: r3 = 1 or 0
+// (name unconfirmed)
 H3_REPLACE_INT(8208A698, user_is_online_enabled, {
+    // There are four controllers
     int32_t controller = Short(ctx.r3.u32 + 2);
     if (controller < 0 || controller >= 4)
         return 0;
-    uint32_t xuid = Load16(0x82F284C8 + uint32_t(controller) * 392);  // lis -32013 - 31544
+    // The first 16 bits of the account's number (XUID) say what kind it is: 9 in the lowest four bits is an online
+    // account
+    uint32_t xuid = Load16(0x82F284C8 + uint32_t(controller) * 392);
     return (xuid & 0xF) == 9 && (xuid & 0xC0) != 0 ? 1u : 0u;
 })
 
-// session_has_other_peers(r3 owner {+12 session}) -> bool: established
-// (state 2, +0x679F8), with more than one peer (+64).
+// Tells whether a network session is running and another console is in it.
+//   In:  r3 {+12 the session}
+//   Out: r3 = 1 or 0
+// (name unconfirmed)
 H3_REPLACE_INT(820982A8, session_has_other_peers, {
+    // The session has to exist, be in state 2, and know which console is this one
     uint32_t session = Load32(ctx.r3.u32 + 12);
     if (session == 0 || Load32(session + 24) != 2 || Load32(session + 0x679F8) == 0 || Load32(session + 40) == kNone)
+        // +64 is how many consoles are in it, with this one
         return 0;
     return int32_t(Load32(session + 64)) > 1 ? 1u : 0u;
 })
 
-// function_evaluate(r3 function {size, .., +12 data}, f1 input) -> f1: 0.0
-// for an empty one.
+// Works out the value of a function from a tag: a curve that the designers drew, which turns one number into another.
+//   In:  r3 the function {its size, ..., +12 its data}; f1 the input
+//   Out: f1 the value; 0 when the function is empty
+// (name unconfirmed)
 H3_REPLACE_FLOAT(820EA4F8, function_evaluate, {
     uint32_t function = ctx.r3.u32;
+    // No data
     if (Load32(function + 12) == 0 || int32_t(Load32(function)) <= 0)
         return objects::LoadFloat(kZero);
+    // Two steps; both leave their answer in f1, where the next one finds it
     Call(ctx, base, sub_820EA558, function);
     Call(ctx, base, sub_820EAA18, function);
     return float(ctx.f1.f64);
 })
 
-// object_play_animation(r3 object state, r4 channel, r5, r6 s16 options) ->
-// sub_8228E698's, or 0 without a graph (+124).
+// Starts an animation on one of an object's two animation channels.
+//   In:  r3 the object's animations {+124 the graph}; r4 the channel; r5 which animation; r6 options
+//   Out: r3 = whether it started; 0 without a graph
+// (name unconfirmed)
 H3_REPLACE_INT(820ED738, object_play_animation, {
     uint32_t state = ctx.r3.u32, channel = ctx.r4.u32, animation = ctx.r5.u32, options = ctx.r6.u32;
     if (Load32(state + 124) == kNone)
         return 0;
+    // Fill in a request on the stack: start with an empty one, then the animation, the options and the graph
     GuestFrame buffer(ctx, base, 96);
     uint32_t request = buffer.Address(0);
     Call(ctx, base, sub_820DCD10, request);
@@ -211,11 +264,15 @@ H3_REPLACE_INT(820ED738, object_play_animation, {
     return Call(ctx, base, sub_8228E698, state, channel, request);
 })
 
-// sound_channel_start(r3 channel, r4 class, r5, r6 u8, r7 u16) -> r3:
-// sub_820FA848's.
+// Sets up a sound channel (one of the places that can each play one sound) for a new sound.
+//   In:  r3 channel handle; r4 to r7 what is stored in it
+//   Out: r3 = the answer of sub_820FA848, which first frees what it played before
+// (name unconfirmed)
 H3_REPLACE_INT(820FA7E8, sound_channel_start, {
     uint32_t channel = SoundChannel(ctx.r3.u32), kind = ctx.r4.u32, a = ctx.r5.u32, b = ctx.r6.u32, c = ctx.r7.u32;
+    // Free what it played before
     uint32_t result = Call(ctx, base, sub_820FA848, channel);
+    // Then write what the new sound needs
     Store32(channel + 12, kind);
     Store8(channel + 164, a);
     Store8(channel + 165, b);
@@ -223,50 +280,71 @@ H3_REPLACE_INT(820FA7E8, sound_channel_start, {
     return result;
 })
 
-// actor_unit_is_busy(r3 actor) -> bool: sub_823559C8 of its unit (+20).
+// Tells whether sub_823559C8 says yes about an actor's unit.
+//   In:  r3 actor handle
+//   Out: r3 = 1 or 0
+// (name unconfirmed: "busy" is a guess)
 H3_REPLACE_INT(820C1570, actor_unit_is_busy, {
+    // An actor without a body isn't busy
     uint32_t unit = Load32(TlsElement(ctx, tls::kActors, ctx.r3.u32, kActorSize) + 20);
     return unit != kNone && True(Call(ctx, base, sub_823559C8, unit)) ? 1u : 0u;
 })
 
-// object_move_by(r3 object, r4, r5 offset) -> r3: sub_820E8F68 of its
-// position plus the offset.
-H3_REPLACE_INT(820EC098, object_move_by, {
+// Makes a part of a physics body faster or slower: adds to the velocity it has now.
+//   In:  r3 body; r4 which part; r5 what to add {x, y, z}
+//   Out: r3 = sub_820E8F68's answer
+// (name unconfirmed)
+H3_REPLACE_INT(820EC098, physics_body_part_add_velocity, {
+    // Do the maths as the game's normal code does: keep very small numbers instead of making them 0
     ppc::FlushModeOff flushModeOff(ctx);
     uint32_t offset = ctx.r5.u32;
+    // Get the present velocity into a place on the stack
     GuestFrame buffer(ctx, base, 32);
-    uint32_t position = buffer.Address(0);
-    uint32_t object = Call(ctx, base, sub_8209CE30, ctx.r3.u32, ctx.r4.u32, position);
+    uint32_t velocity = buffer.Address(0);
+    uint32_t body = Call(ctx, base, sub_8209CE30, ctx.r3.u32, ctx.r4.u32, velocity);
+    // Add to it, for x, y and z
     for (uint32_t i = 0; i < 12; i += 4)
-        StoreFloat(position + i, Single(Real(offset + i) + Real(position + i)));
-    ctx.r3.u64 = object;
-    ctx.r5.u64 = position;
-    sub_820E8F68(ctx, base);  // r4 as sub_8209CE30 leaves it
+        StoreFloat(velocity + i, Single(Real(offset + i) + Real(velocity + i)));
+    // Call the next one by hand: it also uses r4, which still has what the call above left in it
+    ctx.r3.u64 = body;
+    ctx.r5.u64 = velocity;
+    sub_820E8F68(ctx, base);  // sets the velocity, unless the body is fixed; r4 as sub_8209CE30 leaves it
     return ctx.r3.u32;
 })
 
-// sound_channel_is_audible(r3 channel) -> bool: sub_820FA928 of it.
+// Tells whether sub_820FA928 says yes about a sound channel: probably that its sound is loaded.
+//   In:  r3 channel handle
+//   Out: r3 = 1 or 0
+// (name unconfirmed: "audible" is a guess)
 H3_REPLACE_INT(8213ADB8, sound_channel_is_audible, {
     return True(Call(ctx, base, sub_820FA928, SoundChannel(ctx.r3.u32))) ? 1u : 0u;
 })
 
-// skinning_matrices_set(r3 matrices, r4 count) -> the 255 at 0x82804480,
-// the rest zero.
+// Copies the matrices that bend a model's surface along with its bones to where the graphics code reads them.
+//   In:  r3 the matrices (32 bytes each); r4 how many, up to 255
+//   Out: r3 = where they are now; the unused ones are 0
+// (name unconfirmed)
 H3_REPLACE_INT(8210ECF8, skinning_matrices_set, {
-    constexpr uint32_t kMatrices = 0x82804480;  // lis -32128 + 17536
+    constexpr uint32_t kMatrices = 0x82804480;  // room for node matrices
+    // Copy the ones we have
     uint32_t count = ctx.r4.u32;
     Call(ctx, base, sub_82107D58, ctx.r3.u32, count, kMatrices);
+    // Make the rest 0, so that nothing of an earlier model is left
     if (count != 255)
         Call(ctx, base, sub_820800C8, kMatrices + count * 32, 0u, (255 - count) * 32);
     return kMatrices;
 })
 
-// async_result_get(r3 out of 8 bytes, r4 task {u8 +8 has one}) -> r3:
-// sub_82086780's, or zeros.
+// Gives the result of something that runs in the background.
+//   In:  r3 where to write it (8 bytes); r4 the task {+8 it has a result}
+//   Out: r3 = r3; the result is 0 when there is none
+// (name unconfirmed)
 H3_REPLACE_INT(82086A60, async_result_get, {
+    // Without a result both words stay 0
     uint32_t out = ctx.r3.u32, task = ctx.r4.u32, low = 0, high = 0;
     if (Load8(task + 8) != 0)
     {
+        // The function writes the result to the stack and says where it is
         GuestFrame buffer(ctx, base, 32);
         uint32_t result = Call(ctx, base, sub_82086780, buffer.Address(0), task);
         low = Load32(result);
@@ -277,19 +355,26 @@ H3_REPLACE_INT(82086A60, async_result_get, {
     return out;
 })
 
-// object_is_hidden_or_dormant(r3, r4) -> bool: without sub_8209C9F8, or with
-// sub_8209CA90.
-H3_REPLACE_INT(8209C990, object_is_hidden_or_dormant, {
+// Tells whether two teams are on the same side: they are allies, or at least not enemies.
+//   In:  r3 and r4 the teams
+//   Out: r3 = 1 or 0
+// (name unconfirmed)
+H3_REPLACE_INT(8209C990, teams_are_friendly, {
+    // (These two are teams, not objects)
     uint32_t object = ctx.r3.u32, other = ctx.r4.u32;
     return !True(Call(ctx, base, sub_8209C9F8, object, other)) || True(Call(ctx, base, sub_8209CA90, object, other)) ? 1u : 0u;
 })
 
-// actor_set_target(r3 actor, r4 prop ref or NONE) -> r3: +1196, with
-// sub_820B3C10 for the old and the new.
+// Gives an actor a new target.
+//   In:  r3 actor handle; r4 prop reference handle, or NONE for no target
+//   Out: r3 = what sub_820B3C10 answers for the last one it was told about, or the actor handle
+// (name unconfirmed)
 H3_REPLACE_INT(820B4F08, actor_set_target, {
     uint32_t actor = ctx.r3.u32, target = ctx.r4.u32, data = TlsElement(ctx, tls::kActors, actor, kActorSize);
+    // Write the new one, but remember the old one
     uint32_t old = Load32(data + 1196), result = actor;
     Store32(data + 1196, target);
+    // Tell sub_820B3C10 about both, if there are any
     if (old != kNone)
         result = Call(ctx, base, sub_820B3C10, actor, old, kNone);
     if (target != kNone)
@@ -297,45 +382,65 @@ H3_REPLACE_INT(820B4F08, actor_set_target, {
     return result;
 })
 
-// prop_ref_clear(r3 actor, r4 prop ref) -> r3: its firing position (+20)
-// given back, its weight (+24) 0.0, out of use (u8 +28).
+// Makes an actor forget what it knows about something.
+//   In:  r3 actor handle; r4 prop reference handle
+//   Out: r3 = sub_820B3C10's answer
+// (name unconfirmed)
 H3_REPLACE_INT(820C7FD0, prop_ref_clear, {
     uint32_t actor = ctx.r3.u32, handle = ctx.r4.u32, reference = TlsElement(ctx, kPropRefs, handle, kPropRefSize);
+    // Give back its own memory of the thing (+20)
     if (Load32(reference + 20) != kNone)
         Call(ctx, base, sub_82120020, Load32(reference + 20));
+    // Then make it worth nothing: weight 0.0, and not known at all
     Store32(reference + 24, Load32(kZero));
     Store8(reference + 28, 0);
     return Call(ctx, base, sub_820B3C10, actor, handle, kNone);
 })
 
-// simulation_view_flush(r3 view) -> r3: sends what waits (u8 +20).
+// Finishes the network message that was being written, and sends it.
+//   In:  r3 view: the connection to another console {+20 something waits, +1584 the message}
+//   Out: r3 = the answer of the function that sends it, or the view when nothing waited
+// (name unconfirmed)
 H3_REPLACE_INT(82126AC8, simulation_view_flush, {
     uint32_t view = ctx.r3.u32, message = view + 1584;
+    // Nothing waits
     if (Load8(view + 20) == 0)
         return view;
+    // A 0 bit marks the end of the message; then fill up the last byte
     uint32_t stream = Call(ctx, base, sub_82221398, message, 0u);
     Call(ctx, base, sub_820A2DC0, stream, 0u);
+    // Send it over the connection at +8
     uint32_t result = Call(ctx, base, sub_823EE168, Load32(view + 8), message, view + 1560, 0u);
     Store8(view + 20, 0);
     return result;
 })
 
-// sound_is_spatial(r3 {u16 flags}, r4 sound tag) -> bool: flag 0x10 or 0x20,
-// or its class (68 bytes; s16 +12 of the tag) lacks 0x10.
+// Tells whether a sound comes from a place in the world, or plays the same everywhere (such as music).
+//   In:  r3 {flags}; r4 the sound's tag
+//   Out: r3 = 1 when one of the flags says so, or when the sound's class doesn't have flag 0x10
+// (name unconfirmed)
 H3_REPLACE_INT(8213D510, sound_is_spatial, {
+    // 0x30 is flags 0x10 and 0x20 together: either of them settles it
     if ((Load16(ctx.r3.u32) & 0x30) != 0)
         return 1;
+    // Otherwise the class of the sound (68 bytes each, in the sound classes tag) decides
     int32_t kind = Short(objects::RawTagAddress(ctx.r4.u32) + 12);
     return (Load32(Load32(Load32(0x827E3640) + 16) + uint32_t(kind * 68)) & 0x10) != 0 ? 0u : 1u;
 })
 
-// d3d_set_event_kind(r3 device, r4 kind) -> the cursor left: register
-// 0x0F01's bits 12 and 13 (+10916).
+// Tells the GPU, through the list of commands it reads, to change bits 12 and 13 of its register 0x0F01.
+//   In:  r3 the graphics device; r4 the two bits
+//   Out: r3 = where the next command goes
+// (name unconfirmed)
 H3_REPLACE_INT(82195710, d3d_set_event_kind, {
+    // +48 is where the next command goes, and +56 where the memory for commands ends
     uint32_t device = ctx.r3.u32, cursor = Load32(device + 48);
+    // Change only bits 12 and 13 (0x3000) of our copy of the register
     Store32(device + 10916, (Load32(device + 10916) & ~0x3000u) | (ctx.r4.u32 << 12 & 0x3000));
+    // No room: send off what is there and go on in new memory
     if (cursor > Load32(device + 56))
         cursor = Call(ctx, base, sub_82147618, device);
+    // Two commands of two words each: which register, and its new value. 1480 is register 0x05C8, 3841 is 0x0F01
     Store32(cursor + 4, 1480);
     Store32(cursor + 8, 0x20000);
     Store32(cursor + 12, 3841);
@@ -344,29 +449,38 @@ H3_REPLACE_INT(82195710, d3d_set_event_kind, {
     return cursor + 16;
 })
 
-// cluster_part_is_resident(r3 query, r4 u16 part) -> bool: a part (64
-// bytes) with flag 1 (u16 +32) whose resource (s16 +34) sub_8221C490 finds.
+// Tells whether the resource of one part of something is loaded.
+//   In:  r3 {+4, +8 which list, +24 the resources}; r4 the part's number
+//   Out: r3 = 1 or 0; 0 when the part doesn't have a resource
+// (name unconfirmed)
 H3_REPLACE_INT(820866C8, cluster_part_is_resident, {
+    // Go from table to table to the part (64 bytes)
     uint32_t query = ctx.r3.u32, table = Load32(Load32(query + 4) + 12);
     uint32_t entry = Load32(table + uint32_t(int32_t(int16_t(uint16_t(Load32(query + 8)))) * 8) + 4);
     uint32_t part = Load32(entry + 92) + (ctx.r4.u32 & 0xFFFF) * 64;
+    // Flag 1 says that it has a resource
     if ((Load16(part + 32) & 1) == 0)
         return 0;
     return Call(ctx, base, sub_8221C490, Load32(query + 24), Short(part + 34)) != kNone ? 1u : 0u;
 })
 
-// game_may_pause() -> bool: no game runs, or nothing is queued (+8 of
-// 0x83142B28's).
+// Tells whether nothing speaks against pausing: no game is running, or nothing waits to be done.
+//   Out: r3 = 1 or 0
+// (name unconfirmed)
 H3_REPLACE_INT(8208CC70, game_may_pause, {
+    // No game is running
     if (!GameIsRunning(objects::TlsSlot(ctx, 128)))
         return 1;
-    return Load32(Load32(0x83142B28) + 8) == 0 ? 1u : 0u;  // lis -31980 + 11048
+    return Load32(Load32(0x83142B28) + 8) == 0 ? 1u : 0u;
 })
 
-// saved_film_find(r3 films of 1060 bytes, r4, r5, r6) -> the first of 32
-// that sub_82095EA0 matches, or 0.
+// Finds a saved film in a list of 32.
+//   In:  r3 the list (1060 bytes each); r4 to r6 what sub_82095EA0 compares with
+//   Out: r3 = the entry's address, or 0
+// (name unconfirmed)
 H3_REPLACE_INT(82095E28, saved_film_find, {
     uint32_t films = ctx.r3.u32, a = ctx.r4.u32, b = ctx.r5.u32, c = ctx.r6.u32;
+    // Ask about one after the other, and stop at the first that fits
     for (uint32_t film = films; film < films + 32 * 1060; film += 1060)
         if (True(Call(ctx, base, sub_82095EA0, film, a, b, c)))
             return film;

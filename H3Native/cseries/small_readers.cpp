@@ -1,8 +1,9 @@
-// Very small functions without stores of their own (docs/ROADMAP.md 6.3 /
-// 6.4; all over the game's code): constants, fields, comparisons for sorts
-// and searches, bits of numbers. Decompiled with H3_REPLACE_INT (replace.h);
-// those that leave an argument on the stack as H3_REPLACE_STORES. Names are
-// guesses ("name unconfirmed").
+// Very small functions: constants, single fields, and comparisons for sorting and searching (docs/ROADMAP.md 6.3 and
+// 6.4).
+//
+// They are used all over the game, often through tables of functions, so it isn't always known what for. The
+// answer is in r3 unless the comment says otherwise. A few leave a number on the stack, as the original does.
+// H3Native/README.md explains how to read these functions; names are guesses.
 
 #include "cseries/store_overlay.h"
 #include "objects/object_reads.h"
@@ -21,115 +22,210 @@ namespace
     using objects::Load8;
 
     constexpr uint32_t kNone = 0xFFFFFFFF;
-    constexpr uint32_t kRealZero = 0x8202251C;  // lis -32254 + 9500: 0.0
+    constexpr uint32_t kRealZero = 0x8202251C;  // 0.0
     // String ids of the same kind: 0x10000 + a number.
     constexpr uint32_t kStringSet = 0x10000;
 
+    // Reads a float from the game's memory
     double Real(uint32_t address) { return double(objects::LoadFloat(address)); }
 }
 
-// game_type_is_4() -> whether the game globals' (TLS 128) byte +20 is 4.
+// Tells whether a byte of the game globals (+20) is 4.
+// (name unconfirmed: what 4 stands for isn't known)
 H3_REPLACE_INT(820A7860, game_globals_type_is_4, { return Load8(objects::TlsSlot(ctx, 128) + 20) == 4 ? 1u : 0u; })
 
-// behavior_wait_result(r4 state) -> -1 while its byte +36 is set, else -2.
+// What an AI behaviour that only waits answers: NONE ("still busy") while its flag at +36 is on, else -2.
+//   In:  r4 the behaviour's state
+// (name unconfirmed)
 H3_REPLACE_INT(820D2C50, behavior_wait_result, { return Load8(ctx.r4.u32 + 36) != 0 ? kNone : uint32_t(-2); })
 
-// int_to_long(r4) -> r4 sign-extended to 64 bits.
+// Makes a 64-bit number of a 32-bit one, keeping its sign.
+//   In:  r4 the number
+// (name unconfirmed)
 H3_REPLACE_INT64(82101958, int_to_long, { return uint64_t(int64_t(ctx.r4.s32)); })
 
-// byte_4_is_zero(r3 record).
+// Tells whether the byte at +4 of a record is 0.
+// (name unconfirmed)
 H3_REPLACE_INT(821037B8, byte_4_is_zero, { return Load8(ctx.r3.u32 + 4) == 0 ? 1u : 0u; })
 
-// queue_is_full(r3 queue) -> one more than its count (+20) reaches +12.
+// Tells whether a queue has no room for one more.
+//   In:  r3 queue {+12 its limit, +20 how many are in it}
+// (name unconfirmed)
 H3_REPLACE_INT(82107328, queue_is_full, {
+    // Would one more reach the limit?
     return int32_t(Load32(ctx.r3.u32 + 20) + 1) >= int32_t(Load32(ctx.r3.u32 + 12)) ? 1u : 0u;
 })
 
-// words_equal(r3, r4).
+// Tells whether two numbers (r3 and r4) are the same.
+// (name unconfirmed)
 H3_REPLACE_INT(8211C3D0, words_equal, { return ctx.r3.u32 == ctx.r4.u32 ? 1u : 0u; })
 
-// Constants: an element's size, none, a behavior's result, string ids.
+// Always answers 48: the size of something, asked through a table of functions.
+// (name unconfirmed)
 H3_REPLACE_INT(821C1248, element_size_48, { return 48u; })
+
+// Always answers NONE.
+// (name unconfirmed)
 H3_REPLACE_INT(821C1258, none_get, { return kNone; })
+
+// Always answers -2, one of the results an AI behaviour can give.
+// (name unconfirmed)
 H3_REPLACE_INT(82572E60, behavior_result_done, { return uint32_t(-2); })
+
+// Always answers the same string id (the number the game uses in place of a text): 690 of set 1.
+// (name unconfirmed)
 H3_REPLACE_INT(824C6BC8, string_id_690, { return kStringSet | 690; })
+
+// Always answers string id 699 of set 1.
+// (name unconfirmed)
 H3_REPLACE_INT(824C6BE8, string_id_699, { return kStringSet | 699; })
+
+// Answers string id 707 of set 1 when r4 (its lowest byte) isn't 0, else 712.
+// (name unconfirmed)
 H3_REPLACE_INT(824C6BA8, string_id_707_or_712, { return kStringSet | ((ctx.r4.u32 & 0xFF) != 0 ? 707u : 712u); })
 
-// short_table_bytes(r3 count) -> 4 bytes for each (u16).
+// Gives how many bytes a table takes: 4 for each entry.
+//   In:  r3 address of the number of entries (16 bits)
+// (name unconfirmed)
 H3_REPLACE_INT(821F19C8, short_table_bytes, { return uint32_t(Load16(ctx.r3.u32)) * 4; })
 
-// Comparisons for tables: equal words; a key below (-1), at (0) or above (1)
-// an entry's; the difference; the larger real first; a real +4 in order.
+// Tells whether two entries of a table have the same first word.
+//   In:  r3 and r4 the entries
+// (name unconfirmed)
 H3_REPLACE_INT(821F19D8, entry_words_equal, { return Load32(ctx.r3.u32) == Load32(ctx.r4.u32) ? 1u : 0u; })
+
+// Compares a key with a table entry's, for searching in a sorted table.
+//   In:  r3 the key; r4 the entry
+//   Out: r3 = -1 when the key is lower, 0 when it is the same, 1 when it is higher
+// (name unconfirmed)
 H3_REPLACE_INT(821F2678, key_compare, {
+    // Compared as numbers without a sign
     uint32_t key = ctx.r3.u32, entry = Load32(ctx.r4.u32);
     return key < entry ? kNone : key == entry ? 0u : 1u;
 })
+
+// Compares two entries by their first word, for sorting from low to high.
+//   In:  r3 and r4 the entries
+//   Out: r3 = the difference: negative, 0 or positive
+// (name unconfirmed)
 H3_REPLACE_INT(82337698, entry_words_compare, { return Load32(ctx.r3.u32) - Load32(ctx.r4.u32); })
+
+// Compares two entries by their first number (a float), for sorting from high to low.
+//   In:  r3 and r4 the entries
+//   Out: r3 = 1 when the first is higher, else -1
+// (name unconfirmed)
 H3_REPLACE_INT(82336BA0, entry_reals_compare_descending, { return Real(ctx.r3.u32) > Real(ctx.r4.u32) ? 1u : kNone; })
+
+// Compares two entries by the number (a float) at +4.
+//   In:  r3 and r4 the entries
+//   Out: r3 = 1 when the first is lower, else -1
+// (name unconfirmed)
 H3_REPLACE_INT(82562860, entry_reals_compare, { return Real(ctx.r3.u32 + 4) < Real(ctx.r4.u32 + 4) ? 1u : kNone; })
 
-// handle_or_flagged_index(r3 record, r4 index) -> +12 when its byte +3 is
-// set, else the index | 0x4000.
+// Gives a record's handle (+12) if it has one (+3 isn't 0), else an index marked with bit 14.
+//   In:  r3 record; r4 index
+// (name unconfirmed)
 H3_REPLACE_INT(821F9E48, handle_or_flagged_index, {
+    // 0x4000 is bit 14: it tells the caller that this is an index and not a handle
     return Load8(ctx.r3.u32 + 3) != 0 ? Load32(ctx.r3.u32 + 12) : ctx.r4.u32 | 0x4000;
 })
 
-// node_region_count(r3 object_regions_by_node's result, r4 node or NONE).
+// Gives how many regions (parts of a model that can be damaged or swapped) belong to one of its nodes (bones).
+//   In:  r3 the table object_regions_by_node made, 68 bytes per node; r4 node, or NONE
+// (name unconfirmed)
 H3_REPLACE_INT(822503E8, node_region_count, {
     uint32_t node = ctx.r4.u32;
+    // Node n is entry n + 1. "No node" has an entry of its own at the end, at 17476 = 257 * 68
     return Load32(ctx.r3.u32 + (node == kNone ? 17476 : (node + 1) * 68));
 })
 
-// Fields: s8 +26; +6040; u16 +4 of the fourth argument; the addresses of
-// parts at +212 and +200.
+// Gives the byte at +26 of a record, as a number from -128 to 127.
+// (name unconfirmed)
 H3_REPLACE_INT(8225F028, record_byte_26_get, { return uint32_t(int32_t(int8_t(Load8(ctx.r3.u32 + 26)))); })
+
+// Gives the word at +6040 of a record.
+// (name unconfirmed)
 H3_REPLACE_INT(824E9020, record_word_6040_get, { return Load32(ctx.r3.u32 + 6040); })
+
+// Gives the 16-bit number at +4 of its fourth argument (r6).
+// (name unconfirmed)
 H3_REPLACE_INT(824FD378, fourth_argument_short_4_get, { return uint32_t(Load16(ctx.r6.u32 + 4)); })
+
+// Gives the address of the part of a record that starts at +212.
+// (name unconfirmed)
 H3_REPLACE_INT(824E6578, record_part_212, { return ctx.r3.u32 + 212; })
+
+// Gives the address of the part of a record that starts at +200.
+// (name unconfirmed)
 H3_REPLACE_INT(824E8138, record_part_200, { return ctx.r3.u32 + 200; })
 
-// Whether a record's (r4) real at +16 / +24 is above 0.0.
+// Tells whether the number (a float) at +16 of a record (r4) is above 0.
+// (name unconfirmed)
 H3_REPLACE_INT(82557BD0, record_real_16_is_positive, { return Real(ctx.r4.u32 + 16) > Real(kRealZero) ? 1u : 0u; })
+
+// Tells whether the number (a float) at +24 of a record (r4) is above 0.
+// (name unconfirmed)
 H3_REPLACE_INT(82557C38, record_real_24_is_positive, { return Real(ctx.r4.u32 + 24) > Real(kRealZero) ? 1u : 0u; })
 
-// count_2_mode(r6 record) -> 2 when its s16 +2 is above 0, else 0.
+// Answers 2 when the 16-bit number at +2 of a record (r6) is above 0, else 0.
+// (name unconfirmed)
 H3_REPLACE_INT(82565068, count_2_mode, { return int16_t(Load16(ctx.r6.u32 + 2)) > 0 ? 2u : 0u; })
 
-// double_exponent_get(f1) -> its exponent (frexp's). Its home (sp + 16)
-// recorded.
+// Gives how large a number is, as a power of two.
+//   In:  f1 the number
+//   Out: r3 = its exponent, counted the way the C function frexp does (1.0 gives 1)
+// (name unconfirmed)
 H3_REPLACE_STORES(820C44D0, double_exponent_get, {
+    // Look at the number's raw 64 bits
     uint64_t bits;
     double value = ctx.f1.f64;
     std::memcpy(&bits, &value, sizeof(bits));
+    // The original puts the number on the stack to do that, and the check compares it
     stores.Store64(ctx.r1.u32 + 16, bits);
+    // Bits 52 to 62 are the exponent (0x7FF keeps 11 bits). It is stored with 1023 added, so 0 can stand for the
+    // smallest; taking off 1022 gives frexp's way of counting
     return uint32_t(int32_t(int16_t(uint16_t((bits >> 52 & 0x7FF) - 1022))));
 })
 
-// handle_type_offset(r3) -> 4 x its byte 1. Its home (sp + 20) recorded.
+// Turns the type in a handle (its second byte) into the place of that type in a table of words.
+//   In:  r3 handle
+//   Out: r3 = 4 times the type
+// (name unconfirmed)
 H3_REPLACE_STORES(8211C3C0, handle_type_offset, {
+    // The original leaves the handle on the stack, and the check compares it
     stores.Store32(ctx.r1.u32 + 20, ctx.r3.u32);
+    // >> 16 and & 0xFF keep the second byte from the top. Times 4 because each word is 4 bytes
     return (ctx.r3.u32 >> 16 & 0xFF) * 4;
 })
 
-// high_short_get(r3) -> its upper half, signed. Its home recorded.
+// Gives the upper half of a number, with its sign.
+//   In:  r3 the number
+// (name unconfirmed)
 H3_REPLACE_STORES(8224DF70, high_short_get, {
+    // The original leaves the number on the stack, and the check compares it
     stores.Store32(ctx.r1.u32 + 20, ctx.r3.u32);
+    // Moving down 16 bits as a signed number keeps the sign
     return uint32_t(ctx.r3.s32 >> 16);
 })
 
-// high_short_make(r3) -> the short as an upper half. sp - 16 recorded.
+// Moves a 16-bit number to the upper half.
+//   In:  r3 the number
+// (name unconfirmed)
 H3_REPLACE_STORES(8224DF80, high_short_make, {
+    // The original leaves the result on the stack, and the check compares it
     stores.Store32(ctx.r1.u32 - 16, ctx.r3.u32 << 16);
     return ctx.r3.u32 << 16;
 })
 
-// int_to_real_bits(r3) -> the bits of the number as a real. sp - 16
-// recorded.
+// Turns a whole number into a float, and gives the float's raw bits.
+//   In:  r3 the number
+//   Out: r3 = the bits
+// (name unconfirmed)
 H3_REPLACE_STORES(8224DED8, int_to_real_bits, {
     StoreOverlay memory(stores);
+    // Turn it into a float (Single rounds, because a float can't hold every large number), then take the raw bits
     uint32_t bits = objects::SingleBits(objects::Single(double(ctx.r3.s32)));
+    // The original leaves both on the stack, and the check compares them
     memory.Store32(ctx.r1.u32 - 12, ctx.r3.u32);
     memory.Store32(ctx.r1.u32 - 16, bits);
     return bits;

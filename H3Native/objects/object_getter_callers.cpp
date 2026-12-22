@@ -1,12 +1,7 @@
-// object_try_and_get_and_verify_type callers (docs/ROADMAP.md 6.4
-// objects; addresses 821B9-82200): a game-state target's root object
-// value (clearing the target mode when the object is gone) and an object
-// state slot's target set, decompiled as H3_REPLACE_STORES (replace.h).
-// The getter (820AC748, a verified H3_REPLACE_INT native, data_array.cpp)
-// is a frameless leaf, inlined as its original reads guest memory (the
-// type bit by slw: types past 31 give 0). Our frames (LR, saved
-// registers, back chain) are recorded. Reads that follow a store go
-// through a StoreOverlay. Names are guesses ("name unconfirmed").
+// The room that a script calls "seen", and something that an object's animation points at.
+//
+// These versions keep what they want to change in "stores", and it is written at the end.
+// H3Native/README.md explains how to read these functions; names are guesses.
 
 #include "cseries/data_array.h"
 #include "cseries/ppc_float.h"
@@ -27,14 +22,12 @@ namespace
     constexpr uint32_t kElements = 68;     // data array: the elements
     constexpr uint32_t kTlsObjects = 168;  // 16-byte object headers (+3 type, +12 data)
 
-    // Parent chains longer than this are stale (declined).
+    // A longer list can't be right: then the original function handles it
     constexpr uint32_t kMaxChain = 0x10000;
 
-    // lis -32134 - 11176 = 0x8279D458: three 300-byte object state kinds
-    // (+52 offset into the block, +56 count).
-    constexpr uint32_t kStateKinds = 0x8279D458;
+    constexpr uint32_t kStateKinds = 0x8279D458;  // the three kinds of animation states, 300 bytes for each: +52 where in the data
 
-    // object_try_and_get_and_verify_type (820AC748).
+    // An object's data, if the object still exists and is of one of the types in "mask"; or else 0
     uint32_t ObjectTry(const StoreOverlay& memory, const PPCContext& ctx, uint32_t handle, uint32_t mask)
     {
         uint32_t array = objects::TlsSlot(ctx, kTlsObjects);
@@ -44,24 +37,25 @@ namespace
         if (index >= int32_t(memory.Load32(array + 56)))
             return 0;
         uint32_t header = memory.Load32(array + 36) * uint32_t(index) + memory.Load32(array + kElements);
+        // The upper half of a handle has to be the element's number (salt), or it is an old handle
         int32_t salt = int16_t(memory.Load16(header));
         if (salt == 0 || salt != (int32_t(handle) >> 16))
             return 0;
+        // Is it one of the kinds wanted?
         if ((objects::ShiftBit(memory.Load8(header + 3)) & mask) == 0)
             return 0;
         return memory.Load32(header + 12);
     }
 }
 
-// target_root_value_get() -> a u16 or -1: LR, r30 / r31 and the 112-byte
-// frame recorded. TLS 128 + 0xFE3A s16 mode: 2 -> u16 at + 0xFE3C; 1 ->
-// the object handle at + 0xFE3C: gone (820AC748 with mask -1 gives 0) ->
-// mode = 0, -1; else the top of its parent chain (+16 links): its data
-// +4 bit 8 set and byte +28 != 0xFF -> u16 +28, else -1; other modes -> -1
-// (name unconfirmed).
-H3_REPLACE_STORES(821B9248, target_root_value_get, {
+// Gives the room that counts as seen although no player is there. A script can say so, with a room or with an
+// object: then it is the room that object is in.
+//   Out: r3 = where the room is (part of the level, room), or NONE
+// (name unconfirmed)
+H3_REPLACE_STORES(821B9248, scripted_visible_cluster_get, {
     StoreOverlay memory(stores);
     uint32_t sp = ctx.r1.u32;
+    // What the original function leaves on the stack
     memory.Store32(sp - 8, uint32_t(ctx.lr));
     cseries::StoreRegister(memory, sp - 24, ctx.r30.u64);
     cseries::StoreRegister(memory, sp - 16, ctx.r31.u64);
@@ -69,11 +63,14 @@ H3_REPLACE_STORES(821B9248, target_root_value_get, {
     uint32_t base = objects::TlsSlot(ctx, 128);
     uint32_t modeAddress = base + 0x10000 - 454;
     int32_t mode = int16_t(memory.Load16(modeAddress));
+    // 2: a room
     if (mode == 2)
         return uint32_t(memory.Load16(base + 0xFE3C));
+    // 1: an object
     if (mode != 1)
         return 0xFFFFFFFFu;
     uint32_t handle = memory.Load32(base + 0xFE3C);
+    // It no longer exists: forget it
     if (ObjectTry(memory, ctx, handle, 0xFFFFFFFF) == 0)
     {
         memory.Store16(modeAddress, 0);
@@ -81,6 +78,7 @@ H3_REPLACE_STORES(821B9248, target_root_value_get, {
     }
     uint32_t objectsData = memory.Load32(objects::TlsSlot(ctx, kTlsObjects) + kElements);
     uint32_t root = 0xFFFFFFFF;
+    // An object that is on another is where that one is: go up to the outermost
     for (uint32_t steps = 0; handle != 0xFFFFFFFF; steps++)
     {
         if (steps > kMaxChain)
@@ -89,23 +87,22 @@ H3_REPLACE_STORES(821B9248, target_root_value_get, {
         handle = memory.Load32(memory.Load32(objectsData + ((handle << 4) & 0xFFFF0) + 12) + 16);
     }
     uint32_t object = memory.Load32(memory.Load32(objects::TlsSlot(ctx, kTlsObjects) + kElements) + ((root << 4) & 0xFFFF0) + 12);
+    // Is it in the level at all?
     if (((memory.Load32(object + 4) >> 8) & 1) == 0 || memory.Load8(object + 28) == 0xFF)
         return 0xFFFFFFFFu;
     return uint32_t(memory.Load16(object + 28));
 })
 
-// object_state_slot_set_target(r3 object, r4 target, r5 source, f1
-// value) -> the object's data (820AC748, mask -1) or 0: LR, r31 and the
-// 96-byte frame recorded. TLS 4 byte +41 set, the object found, its
-// header's data u16 +336 != 0xFFFF; block = data + s16 +336 (nonzero);
-// kind = block +116 (unsigned <= 2), entry 0x8279D458 + 300 kind with
-// s32 +56 > 0; slot = block + entry +52 + 176 (nonzero): +72 = stfs f1,
-// +64 = r4, +68 = s8 r5 +15, byte +91 |= 4 (name unconfirmed).
+// Tells an object's animation at what it should point one of its limbs, and how strongly.
+//   In:  r3 object; r4 what; r5 {+15 which part of it}; f1 how strongly
+//   Out: r3 is what the original leaves there
+// (name unconfirmed)
 H3_REPLACE_STORES(822001F8, object_state_slot_set_target, {
     if (ppc::FlushModeOn())
         return std::nullopt;
     StoreOverlay memory(stores);
     uint32_t sp = ctx.r1.u32;
+    // What the original function leaves on the stack
     memory.Store32(sp - 8, uint32_t(ctx.lr));
     cseries::StoreRegister(memory, sp - 16, ctx.r31.u64);
     memory.Store32(sp - 96, sp);
@@ -115,9 +112,11 @@ H3_REPLACE_STORES(822001F8, object_state_slot_set_target, {
     uint32_t header = memory.Load32(objects::TlsSlot(ctx, kTlsObjects) + kElements) + ((ctx.r3.u32 << 4) & 0xFFFF0);
     if (memory.Load16(memory.Load32(header + 12) + 336) == 0xFFFF)
         return object;
+    // The part of the object's data that is for animations
     uint32_t block = object + uint32_t(int32_t(int16_t(memory.Load16(object + 336))));
     if (block == 0)
         return object;
+    // There are three kinds, and not all have such limbs
     uint32_t kind = memory.Load32(block + 116);
     int32_t source = int8_t(memory.Load8(ctx.r5.u32 + 15));
     if (kind > 2)
@@ -125,6 +124,7 @@ H3_REPLACE_STORES(822001F8, object_state_slot_set_target, {
     uint32_t entry = kStateKinds + kind * 300;
     if (entry == 0 || int32_t(memory.Load32(entry + 56)) <= 0)
         return object;
+    // Note it there
     uint32_t slot = memory.Load32(entry + 52) + block + 176;
     if (slot == 0)
         return object;

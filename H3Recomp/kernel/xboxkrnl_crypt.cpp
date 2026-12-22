@@ -1,3 +1,5 @@
+// In short: Checksums and secret codes. The game checks its own files with them.
+//
 // xboxkrnl XeCrypt exports. Reference: Xenia's xboxkrnl_crypt.cc.
 
 #include <ppc_recomp_shared.h>
@@ -24,6 +26,7 @@ namespace
     // XECRYPT_SHA_STATE at `state`.
     void ShaTransform(uint32_t state, const uint8_t* block)
     {
+        // This is the standard SHA-1 method: make 80 numbers from the 64 bytes...
         uint32_t w[80];
         for (int i = 0; i < 16; i++)
             w[i] = uint32_t(block[i * 4]) << 24 | uint32_t(block[i * 4 + 1]) << 16 | uint32_t(block[i * 4 + 2]) << 8 | block[i * 4 + 3];
@@ -34,6 +37,7 @@ namespace
         for (int i = 0; i < 5; i++)
             h[i] = GuestRef<uint32_t>(state + kShaState + i * 4);
 
+        // ...and stir them into five others, round by round
         uint32_t a = h[0], b = h[1], c = h[2], d = h[3], e = h[4];
         for (int i = 0; i < 80; i++)
         {
@@ -50,6 +54,7 @@ namespace
             a = t;
         }
 
+        // Add the result to what was there before
         h[0] += a; h[1] += b; h[2] += c; h[3] += d; h[4] += e;
         for (int i = 0; i < 5; i++)
             GuestRef<uint32_t>(state + kShaState + i * 4) = h[i];
@@ -68,6 +73,7 @@ namespace
     // Hashes `size` more bytes into a guest XECRYPT_SHA_STATE.
     void ShaUpdate(uint32_t state, const uint8_t* input, uint32_t size)
     {
+        // Collect the bytes until there are 64, then stir them in
         uint32_t count = GuestRef<uint32_t>(state + kShaCount);
         uint8_t* buffer = GuestPtr<uint8_t>(state + kShaBuffer);
         GuestRef<uint32_t>(state + kShaCount) = count + size;
@@ -92,6 +98,8 @@ namespace
     void ShaFinal(uint32_t state, uint8_t* out, uint32_t outSize)
     {
         // The count is 32-bit, as in the console's state struct.
+        // At the end come a 1 bit, zeros, and how many bits there were: so that it is a multiple of 64
+        // bytes again
         uint64_t bits = uint64_t(GuestRef<uint32_t>(state + kShaCount).get()) * 8;
         uint8_t padding[72] = { 0x80 };
         uint32_t used = GuestRef<uint32_t>(state + kShaCount).get() & 63;
@@ -100,6 +108,7 @@ namespace
             padding[padLength + i] = uint8_t(bits >> (56 - i * 8));
         ShaUpdate(state, padding, padLength + 8);
 
+        // The five numbers, the highest byte first, are the checksum
         uint8_t digest[20];
         for (int i = 0; i < 5; i++)
         {
@@ -229,6 +238,8 @@ namespace
         BigNum remainder(n + 1, 0);
         BigNum modulus(m);
         modulus.push_back(0);
+        // Divide as one does on paper, but bit by bit: bring down the next one, and take the divisor
+        // away when it fits
         for (size_t bit = n * 64; bit-- > 0;)
         {
             uint32_t carry = (product[bit / 32] >> (bit % 32)) & 1;
@@ -262,6 +273,7 @@ PPC_FUNC(__imp__XeCryptBnQw_SwapDwQwLeBe)
 // QWORD reserved, then the modulus (qwords long).
 PPC_FUNC(__imp__XeCryptBnQwNeRsaPubCrypt)
 {
+    // The key: how long it is, the exponent, and the large number
     uint32_t key = ctx.r5.u32;
     uint32_t qwords = GuestRef<uint32_t>(key + 0);
     uint32_t exponent = GuestRef<uint32_t>(key + 4);
@@ -271,6 +283,7 @@ PPC_FUNC(__imp__XeCryptBnQwNeRsaPubCrypt)
         return;
     }
 
+    // The method (RSA) only works with a message that is smaller than that number
     BigNum modulus = LoadQwNe(key + 0x10, qwords);
     BigNum message = LoadQwNe(ctx.r3.u32, qwords);
     if (GreaterOrEqual(message, modulus))
@@ -279,6 +292,8 @@ PPC_FUNC(__imp__XeCryptBnQwNeRsaPubCrypt)
         return;
     }
 
+    // Multiply the message with itself as often as the exponent says; after each step keep only the
+    // remainder. Going through the exponent's bits saves most of the work
     BigNum result(modulus.size(), 0);
     result[0] = 1;
     for (int bit = 31; bit >= 0; bit--)
@@ -298,8 +313,10 @@ namespace
     // withDigestInfo is false), 00, FF padding, 01, 00.
     void FormatPkcs1(const uint8_t* hash, bool withDigestInfo, uint8_t* out, uint32_t size)
     {
+        // Bytes that say "this is a SHA-1 checksum"
         constexpr uint8_t kSha1DigestInfo[] = { 0x30, 0x21, 0x30, 0x09, 0x06, 0x05, 0x2B, 0x0E,
             0x03, 0x02, 0x1A, 0x05, 0x00, 0x04, 0x14 };
+        // Everything is written back to front, because the numbers here begin with their lowest byte
         memset(out, 0xFF, size);
         out[size - 1] = 0x00;
         out[size - 2] = 0x01;
@@ -329,6 +346,7 @@ PPC_FUNC(__imp__XeCryptBnDwLePkcs1Verify)
         return;
     }
 
+    // Work out what it should be, once with and once without these bytes, and compare
     uint8_t expected[512];
     bool valid = false;
     for (bool withDigestInfo : { true, false })

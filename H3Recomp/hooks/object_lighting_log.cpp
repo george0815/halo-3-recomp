@@ -1,3 +1,5 @@
+// In short: For finding faults: writes down how each object is lit in certain ticks.
+//
 // H3_LOG_OBJLIGHT=<first tick>[-<last tick>] (debugging): logs every call of
 // the object lighting "geometry sampler" (sub_8215D3A0; MCC tag_test
 // FUN_140680f80 in render_objects_static_lighting.cpp) while the level's game
@@ -72,11 +74,13 @@ PPC_FUNC_IMPL(__imp__sub_8215D3A0);
 PPC_FUNC(sub_8215D3A0)
 {
     const Range& range = LogRange();
+    // Keep what it was given: the original may change the registers
     uint32_t args[8] = { ctx.r3.u32, ctx.r4.u32, ctx.r5.u32, ctx.r6.u32, ctx.r7.u32, ctx.r8.u32, ctx.r9.u32, ctx.r10.u32 };
     uint32_t caller = uint32_t(ctx.lr);
     __imp__sub_8215D3A0(ctx, base);
     if (!range.enabled)
         return;
+    // Only in the ticks that were asked for, and not without end
     uint32_t tick = GameTick(ctx);
     if (tick < range.first || tick > range.last)
         return;
@@ -91,10 +95,12 @@ PPC_FUNC(sub_8215D3A0)
     // the lighting output).
     for (uint32_t i = 0; i < 8; i++)
     {
+        // Leave out what can't be an address
         uint32_t a = args[i];
         if (a < 0x40000000 || a >= 0xC0000000 || (a & 3))
             continue;
         fprintf(stderr, "[objlight]   r%u:", 3 + i);
+        // r9 is where the result goes, so write down more of that
         uint32_t words = i == 6 ? 0x1F8 / 4 : 8;
         for (uint32_t w = 0; w < words; w++)
         {
@@ -125,6 +131,8 @@ PPC_FUNC(sub_8215CA08)
         return;
     fprintf(stderr, "[objstate] tick %u ret %u args %08X %08X %08X %08X %08X %08X\n", tick, ctx.r3.u32, args[0], args[1], args[2],
         args[3], args[4], args[5]);
+    // For each value that could be an address: what is there, and a little before it. Leave out 0 and
+    // what can't be a sensible number
     for (uint32_t i = 0; i < 6; i++)
     {
         uint32_t a = args[i];

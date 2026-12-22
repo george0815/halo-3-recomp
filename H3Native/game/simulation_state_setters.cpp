@@ -1,13 +1,9 @@
-// Small simulation state setters, third set (docs/ROADMAP.md 6.4;
-// addresses 820A-8256): a random seed advanced for pending requests, an
-// index range to bit mask, a weighted pick, bandwidth shares, a key table
-// entry, event filters, default options, main loop flag resets, stream
-// cursors, a hash table relocation and a few AI / object fields,
-// decompiled as H3_REPLACE_STORES (replace.h). All but 820A6118 (LR, a
-// 96-byte frame) are leaves; saved registers without a frame and red zone
-// conversions are recorded. Float natives decline when the host is in
-// flush mode and on NaN inputs. Reads that follow a store go through a
-// StoreOverlay. Names are guesses ("name unconfirmed").
+// Small functions that change the state of the simulation. They come from many places: random numbers, sets of bits,
+// the network's statistics, the main loop's flags, a hash table, a few fields of objects and actors.
+//
+// Random numbers in the game aren't really random: each one is worked out from the last (the "seed"), so a saved film
+// that starts with the same seed plays the same again. It only does so if every number is drawn at the same moment.
+// H3Native/README.md explains how to read these functions; names are guesses.
 
 #include "cseries/call_frame.h"
 #include "cseries/ppc_float.h"
@@ -46,35 +42,34 @@ namespace
     constexpr uint32_t kDataOffset = 68;  // data array: the elements
     constexpr uint32_t kRandomSeedSlot = 700;
 
-    // lis -32254 (0x82020000) + 9500 0.0, + 8700 1.0, + 11712 0.5, + 5400
-    // more 2.0; lis -32256 + 2868: 1 / 65535.
-    constexpr uint32_t kRealZero = 0x8202251C;
-    constexpr uint32_t kRealOne = 0x820221FC;
-    constexpr uint32_t kRealHalf = 0x82022DC0;
-    constexpr uint32_t kRealTwo = 0x820242D8;
-    constexpr uint32_t kRandomScale = 0x82000B34;
-    constexpr uint32_t kKeyTable = 0x82F02E40;      // lis -32016 (0x82F00000) + 11840
-    constexpr uint32_t kMainGlobals = 0x82948F78;   // lis -32107 (0x82950000) - 28808
+    constexpr uint32_t kRealZero = 0x8202251C;  // 0.0
+    constexpr uint32_t kRealOne = 0x820221FC;  // 1.0
+    constexpr uint32_t kRealHalf = 0x82022DC0;  // 0.5
+    constexpr uint32_t kRealTwo = 0x820242D8;  // 2.0
+    constexpr uint32_t kRandomScale = 0x82000B34;  // 1 / 65535
+    constexpr uint32_t kKeyTable = 0x82F02E40;  // a table of keys
+    constexpr uint32_t kMainGlobals = 0x82948F78;  // the main loop: what was asked of it
 
+    // The next seed. The two numbers are well known ("linear congruential generator")
     uint32_t RandomNext(uint32_t seed) { return seed * 0x0019660Du + 0x3C6EF35Fu; }
 
-    // A game is running: globals, flashlights allowed (+63520), not
-    // initializing (+0), a map loaded (+1).
+    // A game is running: globals, flashlights allowed (+63520), not initializing (+0), a map loaded (+1).
     bool GameRunning(uint32_t globals)
     {
         return globals != 0 && Load8(globals + 63520) != 0 && Load8(globals) == 0 && Load8(globals + 1) != 0;
     }
 }
 
-// requests_random_seed_advance(r3 requests {+8 mask of 16, 116-byte
-// entries with reals +28 / +32}) -> r3 as it came: in a running campaign,
-// each set request steps the random seed n times: n = (+32 above 0.0: 1,
-// below: 2, else 0) | (+28 above 0.0: 4, else 8). std r31 -8 (name
-// unconfirmed).
+// Draws as many random numbers as the pushes in some requests stand for, so that films stay in step.
+//   In:  r3 requests {+8 which of the 16 are in use, one bit each; 116 bytes each with two numbers at +28 and +32}
+//   Out: r3 as it came
+// (name unconfirmed)
 H3_REPLACE_STORES(821B98B8, requests_random_seed_advance, {
     StoreOverlay memory(stores);
+    // The original leaves a register on the stack
     Store64(memory, ctx.r1.u32 - 8, ctx.r31.u64);
     uint32_t globals = objects::TlsSlot(ctx, tls::kGameGlobals), requests = ctx.r3.u32;
+    // Only in the campaign (1)
     if (!GameRunning(globals) || Load32(globals + 16) != 1)
         return requests;
     uint32_t seedAddress = objects::TlsSlot(ctx, kRandomSeedSlot), seed = Load32(seedAddress), steps = 0;
@@ -84,6 +79,7 @@ H3_REPLACE_STORES(821B98B8, requests_random_seed_advance, {
         if ((Load32(requests + 8) & (1u << i)) == 0)
             continue;
         double first = double(objects::LoadFloat(requests + i * 116 + 32)), second = double(objects::LoadFloat(requests + i * 116 + 28));
+        // 1 or 2 for the sign of the first number, plus 4 or 8 for that of the second
         uint32_t count = (first > zero ? 1u : first < zero ? 2u : 0u) | (second > zero ? 4u : 8u);
         steps += count;
         while (count-- != 0)
@@ -94,48 +90,54 @@ H3_REPLACE_STORES(821B98B8, requests_random_seed_advance, {
     return requests;
 })
 
-// index_ranges_to_bits(r3 owner, r4 record, r5 bits, r6 first, r7 row, r8
-// {pairs, count} ranges, r9 {indices, count}) -> whether either list has
-// entries: for each pair of s16 bounds, the u16 values between those
-// entries of the record's (+68, 32 bytes) table +24 (two per row) set
-// their bits; so do the listed indices. Saves r26-r31 and LR without a
-// frame (name unconfirmed).
+// Turns on the bits for some lists of numbers: ranges in a table, and single ones.
+//   In:  r3 owner; r4 record; r5 the bits; r6 first entry; r7 row; r8 ranges {address, how many}; r9 numbers {the
+//        same}
+//   Out: r3 = 1 when there was anything to do, else 0
+// (name unconfirmed)
 H3_REPLACE_STORES(822AFF48, index_ranges_to_bits, {
     StoreOverlay memory(stores);
     uint32_t sp = ctx.r1.u32, bits = ctx.r5.u32, ranges = ctx.r8.u32, list = ctx.r9.u32;
+    // The original leaves its registers on the stack; so do we
     const PPCRegister* registers[] = { &ctx.r26, &ctx.r27, &ctx.r28, &ctx.r29, &ctx.r30, &ctx.r31 };
     for (uint32_t i = 0; i < 6; i++)
         Store64(memory, sp - 56 + i * 8, registers[i]->u64);
     memory.Store32(sp - 8, uint32_t(ctx.lr));
     uint32_t record = memory.Load32(ctx.r3.u32 + 68) + (ctx.r4.u32 << 5), row = ctx.r7.u32 * 2;
     uint32_t any = int32_t(memory.Load32(ranges + 4)) > 0 || int32_t(memory.Load32(list + 4)) > 0 ? 1 : 0;
+    // Turn on one bit of a word
     auto set = [&](uint32_t word, uint32_t bit) { memory.Store32(word, memory.Load32(word) | (1u << bit)); };
     for (int32_t i = 0; i < int32_t(memory.Load32(ranges + 4)); i += 2)
     {
+        // A range has two bounds, which are places in the record's table
         uint32_t pair = memory.Load32(ranges) + uint32_t(i) * 4, table = memory.Load32(record + 24);
         uint32_t low = uint32_t(int32_t(int16_t(memory.Load32(pair)))) + row + ctx.r6.u32;
         uint32_t high = uint32_t(int32_t(int16_t(memory.Load32(pair + 4)))) + row + ctx.r6.u32;
         int32_t from = memory.Load16(low * 2 + table), to = memory.Load16(high * 2 + table);
         for (int32_t value = from; value <= to; value++)
         {
+            // Between them the table is used once more. (index >> 3) without its lowest two bits is the address of
+            // the word
             uint32_t index = memory.Load16((uint32_t(int32_t(int16_t(value))) + row) * 2 + memory.Load32(record + 24));
             set(bits + ((index >> 3) & 0x1FFFFFFC), index & 31);
         }
     }
     for (int32_t i = 0; i < int32_t(memory.Load32(list + 4)); i++)
     {
+        // The single ones: >> 5 picks the word (32 bits in each), & 31 the bit
         int32_t index = int32_t(memory.Load32(memory.Load32(list) + uint32_t(i) * 4));
         set(bits + uint32_t(index >> 5) * 4, uint32_t(index) & 31);
     }
     return any;
 })
 
-// weighted_index_pick(r3 count, r4 entries (28 bytes, weight +24)) ->
-// index: -1 for none, 0 for one without a roll, else the first whose
-// running weight sum is at or past the roll x the total, or the last
-// (name unconfirmed).
+// Draws one of several things at random; one with twice the weight comes up twice as often.
+//   In:  r3 how many; r4 the things (28 bytes each, +24 weight)
+//   Out: r3 = which one, or -1 without any
+// (name unconfirmed)
 H3_REPLACE_STORES(82263AF8, weighted_index_pick, {
     int32_t count = ctx.r3.s32;
+    // Nothing to draw: there is none, or only one
     if (count <= 1)
         return count == 1 ? 0u : kNone;
     if (ppc::FlushModeOn())
@@ -143,16 +145,20 @@ H3_REPLACE_STORES(82263AF8, weighted_index_pick, {
     StoreOverlay memory(stores);
     auto weight = [&](int32_t i) { return double(memory.LoadFloat(ctx.r4.u32 + uint32_t(i) * 28 + 24)); };
     double total = double(memory.LoadFloat(kRealZero)), running = total;
+    // All weights together
     for (int32_t i = 0; i < count; i++)
         total = Single(weight(i) + total);
     if (std::isnan(total))
         return std::nullopt;
+    // The next random number. Only its upper 16 bits are used
     uint32_t seedAddress = objects::TlsSlot(ctx, kRandomSeedSlot), seed = RandomNext(memory.Load32(seedAddress));
     memory.Store32(seedAddress, seed);
     Store64(memory, ctx.r1.u32 - 16, seed >> 16);
+    // Make that 0 to 1, and then a part of all weights together
     double roll = Single(Single(Single(double(seed >> 16)) * double(memory.LoadFloat(kRandomScale))) * total);
     for (int32_t i = 0; i < count; i++)
     {
+        // Go through them, adding up the weights, until that is past the number
         running = Single(weight(i) + running);
         if (!(roll > running) || i == count - 1)
             return uint32_t(i);
@@ -160,24 +166,26 @@ H3_REPLACE_STORES(82263AF8, weighted_index_pick, {
     return kNone;
 })
 
-// bit_history_percentages(r3 session, r4 out a, r5 out b, r6 out c) ->
-// session + 0x21D80: the share of set bits, in percent, of the 128-bit
-// histories at +0x21D80 (a), the largest of those at +0x21D50 / +0x21D70
-// (b) and of those at +0x21D40 / +0x21D60 (c). Saves r27-r31 and LR
-// without a frame (name unconfirmed).
+// Works out three percentages for a connection: how many of the last 128 packets were sent, came late, and so on.
+//   In:  r3 session; r4, r5 and r6 where to put them
+//   Out: r3 = the address of one of the histories
+// (name unconfirmed: what each history stands for isn't known)
 H3_REPLACE_STORES(823D91D0, bit_history_percentages, {
     StoreOverlay memory(stores);
     uint32_t sp = ctx.r1.u32, histories = ctx.r3.u32 + 0x20000 + 7488;
+    // The original leaves its registers on the stack; so do we
     const PPCRegister* registers[] = { &ctx.r27, &ctx.r28, &ctx.r29, &ctx.r30, &ctx.r31 };
     for (uint32_t i = 0; i < 5; i++)
         Store64(memory, sp - 48 + i * 8, registers[i]->u64);
     memory.Store32(sp - 8, uint32_t(ctx.lr));
+    // A history has one bit for each packet. Count those that are on
     auto percent = [&](uint32_t address) {
         int set = 0;
         for (uint32_t i = 0; i < 16; i += 4)
             set += std::popcount(memory.Load32(address + i));
         return set * 100 / 128;
     };
+    // For two of the numbers there are two histories: take the larger
     int first = percent(histories + 64), even = std::max({ 0, percent(histories), percent(histories + 32) });
     int odd = std::max({ 0, percent(histories + 16), percent(histories + 48) });
     memory.Store32(ctx.r4.u32, uint32_t(first));
@@ -186,20 +194,21 @@ H3_REPLACE_STORES(823D91D0, bit_history_percentages, {
     return histories + 64;
 })
 
-// key_table_entry_set(r3 key record, r4 values) -> the entry's index or
-// -1 (r3 as it came outside a running multiplayer game that records or
-// plays; 0 when it doesn't): the 24-byte entry sub_82280130 finds in the
-// table at 0x82F02E40 gets +0 / +4 = the values' +4 / +8, +12 = the key,
-// byte +22 = 0, +23 = 1; table byte +396 = 0. LR and the 96-byte frame
-// recorded (name unconfirmed).
+// Puts a value into the multiplayer game's small table of keys and values.
+//   In:  r3 address of the key; r4 the value {+4, +8}
+//   Out: r3 = the entry's number, or -1 when it is full; as it came outside a running multiplayer game
+// (name unconfirmed)
 H3_REPLACE_STORES(820A6118, key_table_entry_set, {
     StoreOverlay memory(stores);
     uint32_t key = ctx.r3.u32, values = ctx.r4.u32, globals = objects::TlsSlot(ctx, tls::kGameGlobals);
+    // The original leaves its registers on the stack; so do we
     PushFrame(memory, ctx, 32, 96);
+    // Only in multiplayer (2)
     if (!GameRunning(globals) || Load32(globals + 16) != 2)
         return key;
     if ((Call(ctx, base, sub_820807A0) & 0xFF) == 0)
         return 0;
+    // Find a place for it
     uint32_t index = Call(ctx, base, sub_82280130, kKeyTable + 4);
     if (index != kNone)
     {
@@ -208,16 +217,19 @@ H3_REPLACE_STORES(820A6118, key_table_entry_set, {
         memory.Store32(entry + 4, memory.Load32(values + 8));
         memory.Store32(entry + 12, memory.Load32(key));
         memory.Store8(entry + 22, 0);
+        // In use now
         memory.Store8(entry + 23, 1);
     }
     memory.Store8(kKeyTable + 396, 0);
     return index;
 })
 
-// event_filter_check(r3 out byte, r4 filter {+8 ids, +72 count}, r5 id) ->
-// r3 as it came: 1, or 0 for eight fixed ids and the filter's own (name
-// unconfirmed).
+// Decides whether an event may be sent on.
+//   In:  r3 address of the answer (one byte); r4 filter {+8 kinds it stops, +72 how many}; r5 the event's kind
+//   Out: r3 as it came; the answer is 1 or 0
+// (name unconfirmed)
 H3_REPLACE_STORES(82260998, event_filter_check, {
+    // Eight kinds are never sent. (They are hashes of names)
     const uint32_t fixed[] = { 13535u << 16 | 21652, 12280u << 16 | 49516, 12280u << 16 | 49517, 12280u << 16 | 49519,
         uint32_t(-21179) << 16 | 54337, 14577u << 16 | 10093, 22412u << 16 | 61264, 28301u << 16 | 5691 };
     uint32_t id = ctx.r5.u32, filter = ctx.r4.u32;
@@ -226,6 +238,7 @@ H3_REPLACE_STORES(82260998, event_filter_check, {
     if (blocked)
         stores.Store8(ctx.r3.u32, 0);
     int32_t count = int32_t(Load32(filter + 72));
+    // Can't be right: let the original function handle it
     if (count > 0x10000)
         return std::nullopt;
     for (int32_t i = 0; i < count; i++)
@@ -237,12 +250,16 @@ H3_REPLACE_STORES(82260998, event_filter_check, {
     return ctx.r3.u32;
 })
 
-// player_traits_set_unchanged(r3 block (36 bytes)) -> r3 as it came: bytes
-// +3, +4, +5, +7 = 5, +18 / +19 = -2, the rest 0 (name unconfirmed).
+// Fills a player's traits with "unchanged", for rules that don't change anything.
+//   In:  r3 traits (36 bytes)
+//   Out: r3 as it came
+// (name unconfirmed)
 H3_REPLACE_STORES(82264088, player_traits_set_unchanged, {
     for (uint32_t i = 0; i < 36; i++)
     {
+        // That is 0 for most, 5 for four of them, and -2 (0xFE) for two
         uint8_t value = i == 3 || i == 4 || i == 5 || i == 7 ? 5 : i == 18 || i == 19 ? 0xFE : 0;
+        // These three are numbers of 16 bits
         if (i == 16 || i == 32 || i == 34)
             stores.Store16(ctx.r3.u32 + i++, 0);
         else
@@ -251,16 +268,19 @@ H3_REPLACE_STORES(82264088, player_traits_set_unchanged, {
     return ctx.r3.u32;
 })
 
-// main_pending_flags_clear() -> r3 as it came: of the main loop's globals,
-// flag byte +77 with its word +92 = NONE, +78 with +96 = NONE, +82 with
-// +100..+112 = 0, each only when set (name unconfirmed).
+// Makes the main loop forget what it was asked to do with the level's pieces.
+//   In:  nothing
+//   Out: r3 as it came
+// (name unconfirmed)
 H3_REPLACE_STORES(821AA2E8, main_pending_flags_clear, {
     for (uint32_t i = 0; i < 2; i++)
+        // Two requests, each with a number...
         if (Load8(kMainGlobals + 77 + i) != 0)
         {
             stores.Store8(kMainGlobals + 77 + i, 0);
             stores.Store32(kMainGlobals + 92 + i * 4, kNone);
         }
+    // ... and one with four sets of bits
     if (Load8(kMainGlobals + 82) != 0)
     {
         stores.Store8(kMainGlobals + 82, 0);
@@ -270,13 +290,15 @@ H3_REPLACE_STORES(821AA2E8, main_pending_flags_clear, {
     return ctx.r3.u32;
 })
 
-// stream_window_set(r3 stream, r4 out pair, r5 size) -> r3 as it came:
-// +0x2ACD0 and out = {the word at +0x2ACC0, the size}, built in the red
-// zone (name unconfirmed).
+// Sets which part of a stream (data that is read piece by piece) is looked at.
+//   In:  r3 stream; r4 where to put a copy {start, size}; r5 size
+//   Out: r3 as it came
+// (name unconfirmed)
 H3_REPLACE_STORES(821B2C28, stream_window_set, {
     StoreOverlay memory(stores);
     uint32_t sp = ctx.r1.u32, stream = ctx.r3.u32, size = ctx.r5.u32;
     uint32_t start = memory.Load32(stream + 0x2ACC0), rest = memory.Load32(stream + 0x2ACC4);
+    // The original builds it on the stack first
     memory.Store32(sp - 12, size);
     memory.Store32(sp - 8, start);
     memory.Store32(sp - 4, rest);
@@ -289,14 +311,16 @@ H3_REPLACE_STORES(821B2C28, stream_window_set, {
     return stream;
 })
 
-// stream_window_advance(r3 stream, r4 out pair) -> r3 as it came: as
-// above with the size up to the smaller of the filled end (+0x2ACC8 +
-// +0x2ACCC) and the limit +0x2ACD8 (name unconfirmed).
+// Makes the part that is looked at as large as possible: up to what is loaded, but not past the limit.
+//   In:  r3 stream; r4 where to put a copy {start, size}
+//   Out: r3 as it came
+// (name unconfirmed)
 H3_REPLACE_STORES(821B2C60, stream_window_advance, {
     StoreOverlay memory(stores);
     uint32_t sp = ctx.r1.u32, stream = ctx.r3.u32;
     uint32_t filled = memory.Load32(stream + 0x2ACCC) + memory.Load32(stream + 0x2ACC8);
     uint32_t end = std::min(filled, memory.Load32(stream + 0x2ACD8)), start = memory.Load32(stream + 0x2ACC0);
+    // The original builds it on the stack first
     memory.Store32(sp - 16, start);
     memory.Store32(sp - 12, end - start);
     for (uint32_t to : { stream + 0x2ACD0, ctx.r4.u32 })
@@ -307,18 +331,23 @@ H3_REPLACE_STORES(821B2C60, stream_window_advance, {
     return stream;
 })
 
-// tls716_byte_3878_set() -> r3 as it came: = 1 unless game globals s8 +20
-// is 2 to 5 (name unconfirmed).
-H3_REPLACE_STORES(82202E88, tls716_byte_3878_set, {
+// Turns on a flag of the cameras ("observer globals"), except when a film or a network client runs.
+//   In:  nothing
+//   Out: r3 as it came
+// (name unconfirmed: what the flag means isn't known)
+H3_REPLACE_STORES(82202E88, observer_globals_byte_3878_set, {
+    // +20 of the game globals says how the game runs; 2 to 5 don't need this
     int32_t kind = objects::LoadS8(objects::TlsSlot(ctx, tls::kGameGlobals) + 20);
     if (kind < 2 || kind > 5)
         stores.Store8(objects::TlsSlot(ctx, 716) + 3878, 1);
     return ctx.r3.u32;
 })
 
-// tls196_flag_4_set(r3 flags) -> r3: with 0x400 set, TLS 196 +9260 gets
-// 0x10 (name unconfirmed).
-H3_REPLACE_STORES(82219288, tls196_flag_4_set, {
+// Turns on flag 0x10 of the campaign's scoring when 0x400 is among the flags given.
+//   In:  r3 flags
+//   Out: r3 as it came
+// (name unconfirmed)
+H3_REPLACE_STORES(82219288, campaign_metagame_flag_4_set, {
     if ((ctx.r3.u32 & 0x400) != 0)
     {
         uint32_t flags = objects::TlsSlot(ctx, 196) + 9260;
@@ -327,11 +356,13 @@ H3_REPLACE_STORES(82219288, tls196_flag_4_set, {
     return ctx.r3.u32;
 })
 
-// delayed_index_add(r3 u16 index, f1 seconds) -> r3 as it came: the first
-// free (0xFFFF) of TLS 184's four 6-byte entries (+8) gets the index and
-// u16 +2 = minus the delay in ticks. Converts at -16 (name unconfirmed).
+// Has something happen in a cutscene after some time: puts it into one of four places.
+//   In:  r3 what; f1 after how many seconds
+//   Out: r3 as it came
+// (name unconfirmed)
 H3_REPLACE_STORES(8223F9F8, delayed_index_add, {
     uint32_t entries = objects::TlsSlot(ctx, 184) + 8, slot = 0;
+    // Find a free place (0xFFFF)
     while (slot < 4 && Load16(entries + slot * 6) != 0xFFFF)
         slot++;
     if (slot == 4)
@@ -342,29 +373,33 @@ H3_REPLACE_STORES(8223F9F8, delayed_index_add, {
     memory.Store16(entries + slot * 6, uint16_t(ctx.r3.u32));
     int32_t rate = objects::LoadS16(objects::TlsSlot(ctx, tls::kGameTimeGlobals) + 4);
     Store64(memory, ctx.r1.u32 - 16, uint64_t(int64_t(rate)));
+    // Seconds times ticks per second, plus a half to round to the nearest
     uint32_t ticks =
         uint32_t(objects::TruncateToInt32(Single(Single(double(rate)) * ctx.f1.f64 + double(objects::LoadFloat(kRealHalf)))));
     memory.Store32(ctx.r1.u32 - 16, ticks);
+    // The timer counts up to 0, so it starts below that
     memory.Store16(entries + slot * 6 + 2, uint16_t(0u - ticks));
     return ctx.r3.u32;
 })
 
-// hash_table_relocate(r3 table) -> r3 as it came: the table's element
-// pointers (+32 buckets from +64, the free list +60, each element's next
-// +8) move from the old element base +56 to the one behind the buckets,
-// which becomes +56; elements are +40 + 12 bytes, +36 of them (name
-// unconfirmed).
+// Repairs a hash table after it has been copied to another place in memory (when a saved game is loaded).
+//   In:  r3 table {+32 how many buckets, +36 how many elements, +40 their size, +56 where they were}
+//   Out: r3 as it came
+// (name unconfirmed)
 H3_REPLACE_STORES(82286FB0, hash_table_relocate, {
     StoreOverlay memory(stores);
     uint32_t table = ctx.r3.u32, stride = memory.Load32(table + 40) + 12;
     uint32_t buckets = memory.Load32(table + 32), elements = (buckets + 16) * 4 + table;
+    // Can't be right: let the original function handle it
     if (stride == 0 || int32_t(buckets) > 0x100000 || int32_t(memory.Load32(table + 36)) > 0x100000)
         return std::nullopt;
+    // An address that led into the old place: keep how far it was from the start, and count from the new place
     auto move = [&](uint32_t at) {
         uint32_t pointer = memory.Load32(at);
         if (pointer != 0)
             memory.Store32(at, (pointer - memory.Load32(table + 56)) / stride * stride + elements);
     };
+    // First the buckets, then the list of free elements, then each element's link to the next
     for (int32_t i = 0; i < int32_t(memory.Load32(table + 32)); i++)
         move(table + 64 + uint32_t(i) * 4);
     move(table + 60);
@@ -374,7 +409,10 @@ H3_REPLACE_STORES(82286FB0, hash_table_relocate, {
     return table;
 })
 
-// object_real_1704_set_one(r3 object) -> 1 (name unconfirmed).
+// Sets an object's number at +1704 to 1. What it means isn't known.
+//   In:  r3 object
+//   Out: r3 = 1
+// (name unconfirmed)
 H3_REPLACE_STORES(82382348, object_real_1704_set_one, {
     uint32_t headers = Load32(objects::TlsSlot(ctx, tls::kObjects) + kDataOffset);
     uint32_t data = Load32(headers + ((ctx.r3.u32 << 4) & 0x000FFFF0) + 12);
@@ -382,43 +420,54 @@ H3_REPLACE_STORES(82382348, object_real_1704_set_one, {
     return 1;
 })
 
-// tls108_wait_clear(r3 element) -> r3 as it came: +8 = 0; byte +29
-// without bit 7 gets bits 6 and 7 (name unconfirmed).
-H3_REPLACE_STORES(824FBDF0, tls108_wait_clear, {
+// Lets a script's thread go on that was waiting.
+//   In:  r3 thread (1316 bytes each)
+//   Out: r3 as it came
+// (name unconfirmed)
+H3_REPLACE_STORES(824FBDF0, hs_thread_wait_clear, {
     uint32_t element = Load32(objects::TlsSlot(ctx, 108) + kDataOffset) + (ctx.r3.u32 & 0xFFFF) * 1316;
     uint8_t flags = Load8(element + 29);
     stores.Store32(element + 8, 0);
+    // 0xC0 is both upper flags; 0x3F keeps the lower six
     if ((flags & 0x80) == 0)
         stores.Store8(element + 29, uint8_t(0xC0 | (flags & 0x3F)));
     return ctx.r3.u32;
 })
 
-// record_real_36_copy(r3 to, r4 from) -> r3: +36 = the other's real +4
-// (name unconfirmed).
+// Copies one number from one record to another.
+//   In:  r3 to (+36); r4 from (+4)
+//   Out: r3 as it came
+// (name unconfirmed)
 H3_REPLACE_STORES(8252AC08, record_real_36_copy, {
     stores.Store32(ctx.r3.u32 + 36, FloatRegisterBits(Load32(ctx.r4.u32 + 4)));
     return ctx.r3.u32;
 })
 
-// behavior_state_byte_36_clear(r4 state) -> 1 (name unconfirmed).
-H3_REPLACE_STORES(825404D8, behavior_state_byte_36_clear, {
+// Starts a behavior: clears the byte at +36 of its record.
+//   In:  r4 record
+//   Out: r3 = 1
+// (name unconfirmed)
+H3_REPLACE_STORES(825404D8, behavior_state_byte_clear, {
     stores.Store8(ctx.r4.u32 + 36, 0);
     return 1;
 })
 
-// real_to_short_2(r5 from, r6 to) -> 1: u16 +2 = the real +4 truncated,
-// through the red zone (-16) (name unconfirmed).
+// Turns a number with a point into a whole one of 16 bits.
+//   In:  r5 from (+4); r6 to (+2)
+//   Out: r3 = 1
+// (name unconfirmed)
 H3_REPLACE_STORES(82565048, real_to_short_2, {
     int32_t value = objects::TruncateToInt32(double(objects::LoadFloat(ctx.r5.u32 + 4)));
+    // The original leaves this on the stack too
     stores.Store64(ctx.r1.u32 - 16, uint64_t(int64_t(value)));
     stores.Store16(ctx.r6.u32 + 2, uint16_t(value));
     return 1;
 })
 
-// look_order_initialize(r3 actor, r4 unit, r5 source, r6 order) -> 0 for
-// the actor's own unit (+20) while it has a vehicle (+904), else 1: the
-// order's u16 +6 bits 5-7 = 5, +8 = 0, reals +12 / +16 = the source's +4 /
-// +8, u16 +2 = two seconds of ticks. Converts at -16 (name unconfirmed).
+// Makes an order for an actor to look in a direction for two seconds.
+//   In:  r3 actor; r4 unit; r5 the direction {+4, +8 two angles}; r6 where to put the order
+//   Out: r3 = 1, or 0 when the unit is the actor's own and sits in a vehicle
+// (name unconfirmed)
 H3_REPLACE_STORES(82566708, look_order_initialize, {
     uint32_t actor = Load32(objects::TlsSlot(ctx, tls::kActors) + kDataOffset) + (ctx.r3.u32 & 0xFFFF) * 2700;
     if (ctx.r4.u32 == Load32(actor + 20) && Load32(actor + 904) != kNone)
@@ -427,12 +476,14 @@ H3_REPLACE_STORES(82566708, look_order_initialize, {
         return std::nullopt;
     StoreOverlay memory(stores);
     uint32_t order = ctx.r6.u32, source = ctx.r5.u32, sp = ctx.r1.u32;
+    // 0xE0 is bits 5 to 7, which say what kind of order it is: 5
     memory.Store16(order + 6, uint16_t((memory.Load16(order + 6) & ~0xE0) | 0xA0));
     memory.Store16(order + 8, 0);
     memory.Store32(order + 12, FloatRegisterBits(memory.Load32(source + 4)));
     memory.Store32(order + 16, FloatRegisterBits(memory.Load32(source + 8)));
     int32_t rate = objects::LoadS16(objects::TlsSlot(ctx, tls::kGameTimeGlobals) + 4);
     Store64(memory, sp - 16, uint64_t(int64_t(rate)));
+    // 2 seconds times ticks per second, plus a half to round to the nearest
     uint32_t ticks = uint32_t(objects::TruncateToInt32(
         Single(Single(double(rate)) * double(objects::LoadFloat(kRealTwo)) + double(objects::LoadFloat(kRealHalf)))));
     memory.Store32(sp - 16, ticks);

@@ -1,5 +1,8 @@
-// Equipment definition lookups, decompiled to read the host tag cache
-// (docs/ROADMAP.md 6.3 milestone A; replace.h for the mechanism).
+// What the definition of a piece of equipment (bubble shield, power drain, ...) says about it.
+//
+// These functions read the definition ("tag") from the copy that this project has unpacked into C++ structures, so its
+// fields have names. When our copy can't answer, they let the original function handle it.
+// H3Native/README.md explains how to read these functions; names are guesses.
 
 #ifdef H3_HAVE_TAG_LAYOUTS
 
@@ -13,14 +16,15 @@ namespace
     constexpr uint32_t kEquipmentGroup = 0x65716970;  // 'eqip'
 }
 
-// equipment_definition_get_type(r3 equipment definition datum, r4 n) -> the
-// index of the n-th non-empty equipment type block (0 super shield .. 8 tree
-// of life), or NONE if there are fewer. Equipment normally has one type, so
-// n = 0 asks for "the" type.
+// Gives what kind of equipment a definition is for: 0 super shield, 1 powerup, ... 8 regenerator ("tree of life").
+//   In:  r3 the definition; r4 0 for the first kind it has, 1 for the second...
+//   Out: r3 = the kind, or NONE
+// (name unconfirmed)
 H3_REPLACE_INT(820E5898, equipment_definition_get_type, {
     const host::equipment* equipment = h3::native::tags::TagPartBySlot<host::equipment>(ctx.r3.u32 & 0xFFFF, kEquipmentGroup);
     if (!equipment)
         return std::nullopt;
+    // Each kind has its own list in the definition; the ones it isn't are empty
     const int32_t counts[] = {
         equipment->super_shield.storedCount,
         equipment->multiplayer_powerup.storedCount,
@@ -36,6 +40,7 @@ H3_REPLACE_INT(820E5898, equipment_definition_get_type, {
     int32_t found = 0;
     for (uint32_t type = 0; type < std::size(counts); type++)
     {
+        // Not this kind
         if (counts[type] == 0)
             continue;
         if (found == wanted)
@@ -45,9 +50,10 @@ H3_REPLACE_INT(820E5898, equipment_definition_get_type, {
     return 0xFFFFFFFFu;
 })
 
-// equipment_get_remaining_charges(r3 equipment object) -> its definition's
-// Charges minus the charges used (object data +380, a byte), or NONE for
-// unlimited charges (Charges -1).
+// Gives how often a piece of equipment can still be used.
+//   In:  r3 equipment
+//   Out: r3 = how often, or NONE when there is no limit
+// (name unconfirmed)
 H3_REPLACE_INT(820E5580, equipment_get_remaining_charges, {
     namespace objects = h3::native::objects;
     uint32_t data = objects::ObjectData(ctx, ctx.r3.u32);
@@ -56,6 +62,7 @@ H3_REPLACE_INT(820E5580, equipment_get_remaining_charges, {
     if (!equipment)
         return std::nullopt;
     int32_t charges = equipment->charges;
+    // -1 stands for "no limit"
     if (charges == -1)
         return 0xFFFFFFFFu;
     constexpr uint32_t kEquipmentChargesUsed = 380;

@@ -1,8 +1,8 @@
-// The scenario's structure BSPs, for readers on the host tag cache.
+// The parts of a level.
 //
-// The scenario lists its structure BSPs (+0x14, 0x6C-byte elements whose
-// first field references the 'sbsp' tag); which ones are loaded is a game
-// state bit mask (kActiveBspMask, one bit per BSP index 0-15).
+// A level is made of up to 16 parts, each with its own rooms, walls and light ("structure BSP"; a BSP is a way to
+// cut a room into halves again and again, to find out quickly where something is). Not all are loaded at the same
+// time: the game has a word with a bit for each. The level's definition (the "scenario") has the list of them.
 
 #pragma once
 
@@ -16,17 +16,14 @@ namespace h3::native::structures
     inline constexpr uint32_t kActiveBspMask = 0x828A1ECC;  // u32: bit i = structure BSP i is loaded
     inline constexpr uint32_t kMaxMaskedBsps = 16;
 
-    // Whether structure BSP index is loaded (bits past the mask's 16 read
-    // as not loaded).
+    // Whether this part of the level is loaded
     inline bool BspActive(int32_t index)
     {
         uint32_t mask = h3::GuestRef<uint32_t>(kActiveBspMask);
         return uint32_t(index) < kMaxMaskedBsps && (mask & (1u << index));
     }
 
-    // The scenario's BSP at index (no checks beyond the block's bounds,
-    // like the callers' own checks before it), or nullptr if the host copy
-    // can't say.
+    // The definition of a part of the level, from our copy; 0 when the copy can't say
     inline const tags::host::scenario_structure_bsp_tag* ScenarioBsp(int32_t index)
     {
         const tags::host::scenario_tag* scenario = tags::GlobalScenario();

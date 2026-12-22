@@ -1,3 +1,6 @@
+// In short: the game tells the graphics chip what to do by writing a list of commands. We play the chip here: we
+// read the list, and do what it says.
+
 #pragma once
 
 #include <cstdint>

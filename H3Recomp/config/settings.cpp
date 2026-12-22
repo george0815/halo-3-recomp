@@ -92,6 +92,7 @@ namespace h3::config
         // keys are ignored.
         void Apply(Settings& settings, const std::string& section, const std::string& key, const std::string& value)
         {
+            // Values that make no sense are brought into the allowed range
             if (section == "video")
             {
                 VideoSettings& video = settings.video;
@@ -129,6 +130,7 @@ namespace h3::config
                 ProfileSettings& profile = settings.profile;
                 if (key == "gamertag")
                     profile.gamertag = value.substr(0, kMaxGamertag);
+                // The other players on this PC: gamertag_2 to gamertag_4
                 else if (key.size() == 10 && key.rfind("gamertag_", 0) == 0 && key[9] >= '2' && key[9] <= '4')
                     profile.otherGamertags[size_t(key[9] - '2')] = value.substr(0, kMaxGamertag);
                 else if (key == "picture")
@@ -161,6 +163,7 @@ namespace h3::config
             else if (section == "debug")
             {
                 DebugSettings& debug = settings.debug;
+                // Switches for finding faults (see README): they are only noted here
                 if (key.rfind("H3_", 0) == 0)
                 {
                     if (!value.empty())
@@ -191,6 +194,7 @@ namespace h3::config
                 else if (key == "menu_cursor")
                     controls.menuCursor = ParseBool(value);
                 else
+                    // Everything else in this section is an action with its keys
                     for (size_t i = 0; i < kActionCount; i++)
                         if (key == kActions[i].key)
                             controls.bindings[i] = ParseBindings(value);
@@ -214,6 +218,7 @@ namespace h3::config
         // The default keyboard and mouse layout (also in the README,
         // "Controls"): WASD to move, mouse or IJKL to look, arrow keys for
         // the D-pad (menus).
+        // First the player's usual keys
         auto bind = [&](Action action, std::vector<std::string> keys) { settings.controls.bindings[size_t(action)] = std::move(keys); };
         bind(Action::MoveForward, { "W" });
         bind(Action::MoveBack, { "S" });
@@ -247,6 +252,7 @@ namespace h3::config
     // defaults, so old and new files both work.
     bool Load(const std::filesystem::path& path, Settings& settings)
     {
+        // What isn't in the file keeps its usual value
         settings = Defaults();
         std::ifstream file(path);
         if (!file)
@@ -254,14 +260,17 @@ namespace h3::config
         std::string line, section;
         while (std::getline(file, line))
         {
+            // One line after the other. Those with # or ; are only notes
             std::string text = Trim(line);
             if (text.empty() || text[0] == '#' || text[0] == ';')
                 continue;
+            // [video], [controls] and so on: what follows belongs to that
             if (text.front() == '[' && text.back() == ']')
             {
                 section = Trim(std::string_view(text).substr(1, text.size() - 2));
                 continue;
             }
+            // name = value
             size_t equals = text.find('=');
             if (equals == std::string::npos)
                 continue;
@@ -274,6 +283,7 @@ namespace h3::config
     // it over settings.ini, so a crash never leaves a half-written file.
     bool Save(const std::filesystem::path& path, const Settings& settings)
     {
+        // First put the whole text together
         std::ostringstream out;
         out << "# Halo 3 Recomp settings. Written by H3Launcher; safe to edit by hand.\n"
                "# Missing keys use their defaults.\n\n";

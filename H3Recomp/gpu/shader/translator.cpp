@@ -1,3 +1,6 @@
+// In short: Translates a program for the console's graphics chip into GLSL, a language for the PC's
+// graphics cards.
+//
 // Xenos microcode -> GLSL. Instruction semantics follow the notes in Xenia's
 // src/xenia/gpu/ucode.h (BSD license); see ucode.h here for the encodings.
 //
@@ -547,6 +550,8 @@ void main()
                 if (!isVertex)
                     if (const char* spec = debugSpec)
                     {
+                        // Only for looking for errors: is this one of the shaders that somebody wants
+                        // to look into?
                         uint64_t hash = 0xCBF29CE484222325ull;
                         for (uint32_t i = 0; i < count; i++)
                             for (int b = 3; b >= 0; b--)
@@ -554,6 +559,7 @@ void main()
                         char name[24];
                         snprintf(name, sizeof(name), "%016llx", (unsigned long long)hash);
                         std::string all(spec);
+                        // Each entry says "shader@place=what to show instead"
                         for (size_t start = 0; start < all.size();)
                         {
                             size_t end = all.find(';', start);
@@ -582,6 +588,8 @@ void main()
                     result.error = "shader too small";
                     return result;
                 }
+                // First find out what is in the shader, then write each command as text, and put
+                // everything around it
                 ScanControlFlow();
                 ScanFetches();
                 EmitBody();
@@ -601,6 +609,7 @@ void main()
             {
                 ScanControlFlow();
                 std::string out;
+                // The first part of a shader is a list: which commands to do, in which order
                 for (uint32_t i = 0; i < m_cfCount; i++)
                 {
                     const CfInstruction& cf = m_cf[i];
@@ -610,6 +619,7 @@ void main()
                         out += Format(" exec addr %u count %u seq %03X bool %u cond %u%s\n", cf.ExecAddress(),
                             cf.ExecCount(), cf.ExecSequence(), cf.BoolAddress(), cf.Condition(),
                             cf.EndsShader() ? " END" : "");
+                        // The commands themselves: 12 bytes each. Two bits say what kind it is
                         for (uint32_t j = 0; j < cf.ExecCount(); j++)
                         {
                             uint32_t slot = cf.ExecAddress() + j;
@@ -665,12 +675,14 @@ void main()
                 size_t at = 0;
                 while (true)
                 {
+                    // Look for r[number], and write rnumber instead
                     size_t found = body.find("r[", at);
                     if (found == std::string::npos)
                         break;
                     size_t digits = found + 2, end = digits;
                     while (end < body.size() && isdigit(uint8_t(body[end])))
                         end++;
+                    // Only if it isn't the end of another name, and if it is a plain number
                     bool name = found == 0 || !(isalnum(uint8_t(body[found - 1])) || body[found - 1] == '_');
                     if (!name || end == digits || end >= body.size() || body[end] != ']')
                     {
@@ -721,6 +733,7 @@ void main()
                 size_t at = 0;
                 while (true)
                 {
+                    // The same with these: put the new number in the place of the old one
                     size_t found = body.find(kToken, at);
                     if (found == std::string::npos)
                         break;
@@ -776,6 +789,7 @@ void main()
             // (in three-dword pairs), as Xenia and freedreno determine it.
             void ScanControlFlow()
             {
+                // We don't know how long the list is. But it ends where the first commands begin
                 uint32_t pairBound = m_count / 3;
                 for (uint32_t pair = 0; pair < pairBound; pair++)
                 {
@@ -785,6 +799,7 @@ void main()
                         if (instruction.IsExec())
                             pairBound = std::min(pairBound, instruction.ExecAddress());
                 }
+                // Two entries of the list share 12 bytes: take them apart
                 m_cf.clear();
                 for (uint32_t pair = 0; pair < pairBound; pair++)
                 {
@@ -801,6 +816,7 @@ void main()
             // separate pass over all exec clauses.
             void ScanFetches()
             {
+                // Go through all commands that fetch something
                 for (const CfInstruction& cf : m_cf)
                 {
                     if (!cf.IsExec())
@@ -814,6 +830,7 @@ void main()
                             continue;
                         const uint32_t* d = m_dwords + slot * 3;
                         FetchInstruction f{ { d[0], d[1], d[2] } };
+                        // Data for a point, or a texture: remember which one
                         if (f.Opcode() == FetchOpcode::VertexFetch)
                         {
                             if (!f.VertexIsMini())
@@ -872,6 +889,7 @@ void main()
             // state machine, one switch case per control flow instruction.
             void EmitBody()
             {
+                // First try to write it with if and for. That only works if the jumps are simple
                 m_structured = g_structuredControlFlow && StructuredRegion(0, m_cfCount, m_cfCount, false);
                 if (m_structured)
                 {
@@ -879,6 +897,7 @@ void main()
                     StructuredRegion(0, m_cfCount, m_cfCount, true);
                     return;
                 }
+                // Otherwise: one big switch that goes from case to case
                 m_indent = 2;
                 for (uint32_t i = 0; i < m_cfCount && m_error.empty(); i++)
                 {
@@ -954,6 +973,7 @@ void main()
                         i++;
                         continue;
 
+                    // Commands that are only done under a condition become an "if"
                     case CfOpcode::CondExec:
                     case CfOpcode::CondExecEnd:
                     case CfOpcode::CondExecPredClean:
@@ -987,6 +1007,8 @@ void main()
                             return false;
                         if (emit)
                         {
+                            // Becomes a "for". The constant says how often, where to begin, and how
+                            // far to go each time
                             Line("{");
                             m_indent++;
                             Line(Format("uint xe_loop%u = xe_sys.loops[%u][%u];", i, cf.LoopId() >> 2, cf.LoopId() & 3));
@@ -997,6 +1019,7 @@ void main()
                             Line("{");
                             m_indent++;
                         }
+                        // What is in the loop is done in the same way
                         if (!StructuredRegion(i + 1, after - 1, after - 1, emit))
                             return false;
                         if (emit)
@@ -1045,6 +1068,7 @@ void main()
                         uint32_t thenEnd = elseJump ? target - 1 : target;
                         uint32_t after = elseJump ? std::min(lastCf.TargetAddress(), end) : (elseEnd ? end : target);
                         uint32_t blockExit = after == end ? exit : after;
+                        // A jump over some commands becomes an "if" with the condition turned around
                         if (emit)
                         {
                             Line("if (!" + skip + ")");
@@ -1058,6 +1082,7 @@ void main()
                             m_indent--;
                             Line("}");
                         }
+                        // There is an "else", too
                         if (after > target)
                         {
                             if (emit)
@@ -1103,12 +1128,14 @@ void main()
                     Line(Format("pc = %u; break;", next));
                     return;
 
+                // Do these commands, then go on with the next entry
                 case CfOpcode::Exec:
                 case CfOpcode::ExecEnd:
                     EmitExec(cf);
                     Line(cf.EndsShader() ? "running = false; break;" : Format("pc = %u; break;", next));
                     return;
 
+                // The same, but only under a condition
                 case CfOpcode::CondExec:
                 case CfOpcode::CondExecEnd:
                 case CfOpcode::CondExecPredClean:
@@ -1133,6 +1160,7 @@ void main()
                     return;
                 }
 
+                // Begin a loop: remember where we are, and go on behind it if it is to run 0 times
                 case CfOpcode::LoopStart:
                     Line(Format("loopDepth++; loopSavedAL[loopDepth] = aL; loopIteration[loopDepth] = 0;"));
                     Line(Format("loopConstant[loopDepth] = xe_sys.loops[%u][%u];", cf.LoopId() >> 2, cf.LoopId() & 3));
@@ -1143,6 +1171,7 @@ void main()
                     Line(Format("pc = %u; break;", next));
                     return;
 
+                // Once more, or go on?
                 case CfOpcode::LoopEnd:
                 {
                     Line("loopIteration[loopDepth]++;");
@@ -1155,6 +1184,7 @@ void main()
                     return;
                 }
 
+                // Jump to another entry, or call it and come back later
                 case CfOpcode::CondCall:
                 case CfOpcode::CondJmp:
                 {
@@ -1174,6 +1204,7 @@ void main()
                     return;
                 }
 
+                // Back to where it was called from
                 case CfOpcode::Return:
                     Line(Format("if (callDepth >= 0) { pc = callStack[callDepth]; callDepth--; break; }"));
                     Line(Format("pc = %u; break;", next));
@@ -1285,6 +1316,8 @@ void main()
                 const std::string& a = s[0];
                 const std::string& b = s[1];
                 const std::string& c = s[2];
+                // One line of GLSL for each of the chip's commands. The xe_ functions do what the chip
+                // does with odd numbers
                 switch (alu.VectorOp())
                 {
                 case VectorOpcode::Add: return a + " + " + b;
@@ -1308,6 +1341,7 @@ void main()
                     return "vec4(xe_mul(" + a + ".x, " + b + ".x) + xe_mul(" + a + ".y, " + b + ".y) + " + c + ".x)";
                 case VectorOpcode::Cube: return "xe_cube(" + a + ")";
                 case VectorOpcode::Max4: return "xe_max4(" + a + ")";
+                // These compare, and remember the result for later conditions
                 case VectorOpcode::SetpEqPush:
                 case VectorOpcode::SetpNePush:
                 case VectorOpcode::SetpGtPush:
@@ -1319,6 +1353,7 @@ void main()
                     Line(Format("newP0 = (%s.w == 0.0 && %s.w %s 0.0);", a.c_str(), b.c_str(), compare));
                     return Format("vec4((%s.x == 0.0 && %s.x %s 0.0) ? 0.0 : %s.x + 1.0)", a.c_str(), b.c_str(), compare, a.c_str());
                 }
+                // These throw the dot away
                 case VectorOpcode::KillEq:
                 case VectorOpcode::KillGt:
                 case VectorOpcode::KillGe:
@@ -1345,6 +1380,7 @@ void main()
             std::string ScalarOperation(const AluInstruction& alu, const std::string& a, const std::string& b,
                 bool& writesA0, bool& writesPredicate, bool& kills)
             {
+                // Compare and remember, or compare and throw away
                 auto setp = [&](const std::string& condition, const std::string& otherwise) {
                     writesPredicate = true;
                     Line("newP0 = " + condition + ";");
@@ -1355,6 +1391,7 @@ void main()
                     Line("kill = kill || " + condition + ";");
                     return "(" + condition + " ? 1.0 : 0.0)";
                 };
+                // One line of GLSL for each command
                 switch (alu.ScalarOp())
                 {
                 case ScalarOpcode::Adds: return a + " + " + b;
@@ -1481,6 +1518,8 @@ void main()
 
                 // Read every operand before anything is written: the vector and
                 // scalar operations are co-issued.
+                // Each command can do two things at once: one with four numbers ("vector"), one with a
+                // single number ("scalar"). First read what both need...
                 uint32_t vectorOperands = VectorOperandCount(alu.VectorOp());
                 std::string vectorSources[3];
                 for (uint32_t i = 0; i < vectorOperands; i++)
@@ -1517,6 +1556,7 @@ void main()
                     scalarB = "sb";
                 }
 
+                // ...then calculate...
                 bool writesA0 = false, writesPredicate = false, kills = false;
                 std::string vector = VectorOperation(alu, vectorSources, writesA0, writesPredicate, kills);
                 Line("vec4 v = " + vector + ";");
@@ -1524,6 +1564,7 @@ void main()
                 Line("float s = " + scalar + ";");
                 if (alu.ScalarOp() != ScalarOpcode::RetainPrev)
                     Line("ps = s;");
+                // ...and limit the results to 0..1 if the command says so
                 if (alu.VectorClamp())
                     Line("v = clamp(v, 0.0, 1.0);");
                 if (alu.ScalarClamp())
@@ -1539,6 +1580,8 @@ void main()
                         uint32_t scalarMask = alu.ScalarResultMask();
                         uint32_t zeroMask = alu.Constant0Mask();
                         uint32_t oneMask = alu.Constant1Mask();
+                        // For each of the four numbers: does it get one from the vector, the scalar,
+                        // or simply 0 or 1?
                         for (uint32_t c = 0; c < 4; c++)
                         {
                             const char* value = nullptr;
@@ -1570,6 +1613,7 @@ void main()
                 }
                 else
                 {
+                    // Into a register: which of its four numbers get a new value?
                     uint32_t vectorMask = alu.VectorResultMask();
                     if (vectorMask)
                     {
@@ -1591,6 +1635,8 @@ void main()
                         Line(Format("%s.%s = vec4(s).%s;", reg.c_str(), mask.c_str(), mask.c_str()));
                     }
                 }
+                // Only now do the other results count, because the command itself still had to see the
+                // old ones
                 if (writesA0)
                     Line("a0 = newA0;");
                 if (writesPredicate)
@@ -1671,6 +1717,7 @@ void main()
                 uint32_t components = 0;
                 bool packed = false;
                 int widths[4] = {}, offsets[4] = {};
+                // How many numbers there are, and how many bits each one has
                 switch (f.VertexDataFormat())
                 {
                 case VertexFormat::F8_8_8_8:
@@ -1768,6 +1815,8 @@ void main()
                     if (wordCount == 2)
                         Line(Format("uint w1 = xe_vfetch(%u, address + 1);", constant));
                     std::string values[4];
+                    // Take each number out of its bits. If it isn't meant as a whole number, stretch
+                    // it to 0..1 or -1..1
                     for (uint32_t c = 0; c < 4; c++)
                     {
                         if (c >= components)
@@ -1941,6 +1990,7 @@ void main()
                         std::string arraySampler = Format("xe_texture%u", TextureBindingFor(f.TextureConstIndex(), f.TextureDim(), true));
                         uint32_t fc = f.TextureConstIndex();
                         Line("vec4 fetched;");
+                        // Which two layers lie next to the place, and how much of each?
                         Line(Format("uint layers = (xe_sys.tfetch[%u].w >> 16) & 0x7FFu;", fc));
                         Line("if (layers != 0u)");
                         Line("{");
@@ -2010,6 +2060,7 @@ void main()
                     // off and every shadow map texel edge became a hard step
                     // (blocky shadows, flicker as they move).
                     // H3_NO_WEIGHTS_OFFSET=1: the old behaviour (no offset).
+                    // Where between four dots does the place lie?
                     uint32_t binding = TextureBindingFor(f.TextureConstIndex(), f.TextureDim());
                     float ox = g_weightsOffset ? f.TextureOffset(0) : 0.0f;
                     float oy = g_weightsOffset && f.TextureDim() != TextureDimension::D1 ? f.TextureOffset(1) : 0.0f;
@@ -2024,6 +2075,7 @@ void main()
                             writes.c_str(), dst.c_str()));
                     return;
                 }
+                // Which of the smaller levels fits?
                 case FetchOpcode::GetTextureComputedLod:
                 {
                     std::string writes = DestinationWrites(f, "fetched");
@@ -2035,6 +2087,7 @@ void main()
                     }
                     return;
                 }
+                // How fast does the place change from one dot to the next?
                 case FetchOpcode::GetTextureGradients:
                 {
                     std::string writes = DestinationWrites(f, "fetched");

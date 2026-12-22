@@ -1,3 +1,5 @@
+// In short: Two mathematical functions that are missing on Windows.
+//
 // C library functions the recompiled code needs that the Windows C runtime
 // lacks (Windows builds only).
 //

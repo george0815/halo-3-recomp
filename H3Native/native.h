@@ -1,11 +1,7 @@
-// Switches every decompiled replacement honors (docs/ROADMAP.md 6.0,
-// replacement registry):
+// Switches for all our versions of the game's functions. They are read from the environment:
 //
-//   H3_ORIGINAL=<name>[,<name>...]  run the recompiled originals instead
-//                                   (* for all of them: what a call
-//                                   recording run uses)
-//   H3_CHECK_NATIVE=1               run both and report differences (the
-//                                   original's result is what the game gets)
+//   H3_ORIGINAL=<name>[,<name>...]  use the original of these functions (* for all)
+//   H3_CHECK_NATIVE=1               run both, and say when they do something different. The game gets the original's result
 
 #pragma once
 
@@ -25,29 +21,24 @@ namespace h3::hooks
 
 namespace h3::native
 {
-    // Replacements that also carry a game fix, kept native under
-    // H3_ORIGINAL=* (naming one explicitly still runs its original).
-    // weapon_barrel_can_fire holds the 60 Hz fire-rate fix
-    // (weapons/weapon_barrels.cpp): with the fixes off it computes exactly
-    // what the original does, with them on the original would desync films
-    // recorded with the fixes (oddball_lr broke at level tick 4101 in every
-    // call recording run).
+    // Replacements that also repair something in the game. They stay on even when all others are turned off with
+    // H3_ORIGINAL=* (but not when one is named there). weapon_barrel_can_fire has the repair that keeps weapons from
+    // firing too fast or too slowly at 60 ticks per second (weapons/weapon_barrels.cpp). Films that were recorded
+    // with it would go wrong without it
     inline bool KeptNativeUnderAll(const std::string& name)
     {
         return name == "weapon_barrel_can_fire";
     }
 
-    // Set by call replay (H3Recomp/debug/call_record.cpp) in a child that
-    // reruns a hung replacement's calls with only the originals: every
-    // replacement then runs its original.
+    // Set while recorded calls are played back, after one of our versions got stuck: then everything runs as in
+    // the original
     inline bool& ForceOriginal()
     {
         static bool force = false;
         return force;
     }
 
-    // Whether H3_ORIGINAL names this replacement (* for all of them, except
-    // KeptNativeUnderAll).
+    // Whether H3_ORIGINAL names this function (* means all, except KeptNativeUnderAll)
     inline bool UseOriginal(const char* name)
     {
         if (ForceOriginal())
@@ -58,9 +49,8 @@ namespace h3::native
         }();
         if (list.empty())
             return false;
-        // Decided once per name (per thread): searching a long list on
-        // every call slowed hot replacements enough to desync films during
-        // a bisect. Names are string literals, so the pointer is the key.
+        // Ask only once for each name, and remember it: this is called very often. The names never move, so their
+        // address is enough to find them again
         thread_local std::unordered_map<const char*, bool> decided;
         auto found = decided.find(name);
         if (found != decided.end())
@@ -70,27 +60,23 @@ namespace h3::native
         return original;
     }
 
-    // H3_CHECK_NATIVE=1: run each native replacement and the original side
-    // by side and log where they differ (tools/films/check_native.sh).
+    // H3_CHECK_NATIVE=1: run each of our versions and its original side by side, and say where they differ
+    // (tools/films/check_native.sh)
     inline bool CheckNative()
     {
         static const bool check = EnvFlag("H3_CHECK_NATIVE");
         return check;
     }
 
-    // Whether this replacement is checked against its original
-    // (H3_CHECK_NATIVE): not a KeptNativeUnderAll one while the 60 Hz
-    // content fixes are on, since its fix is behavior the original doesn't
-    // have; the original standing would drop the fix and desync films
-    // recorded with it (oddball_lr under run_library.sh --native).
+    // Whether this replacement is compared with its original. Not those of KeptNativeUnderAll while their repair is
+    // on: there the original does something else on purpose
     inline bool CheckNativeFor(const char* name)
     {
         return CheckNative() && !(KeptNativeUnderAll(name) && h3::hooks::ContentFixes());
     }
 
-    // H3_CHECK_NATIVE bookkeeping for one replacement: counts checked calls
-    // (reporting at powers of ten, as a sign of life) and reports the first
-    // differences.
+    // Counts how often a function was compared, and says when something was different. Now and then it also says how
+    // many there were so far, so that one sees that it still works
     class NativeCheck
     {
     public:
@@ -100,8 +86,7 @@ namespace h3::native
             List().push_back(this);
         }
 
-        // Every NativeCheck constructed so far (they're function statics, so
-        // a replacement shows up once its first call ran), for totals.
+        // All that were made so far. Each is made when its function is called for the first time
         static std::vector<NativeCheck*>& List()
         {
             static std::vector<NativeCheck*> list;
@@ -116,13 +101,15 @@ namespace h3::native
         uint32_t Calls() const { return m_calls.load(); }
         uint32_t Differed() const { return m_reports.load(); }
 
-        // Returns whether native and original agree; logs if they don't.
+        // Whether ours and the original's are the same; if not, it says so
         template <typename Describe>
         bool Compare(bool same, Describe&& describe)
         {
+            // Count the call, and print what was different, but not more than the first 20 times
             uint32_t n = ++m_calls;
             if (!same && m_reports++ < kMaxReports)
                 fprintf(stderr, "[native] %s: %s\n", m_name, describe().c_str());
+            // A line at 1, 10, 100... calls shows that the function is being checked
             for (uint32_t p = 1; p <= 10000000; p *= 10)
                 if (n == p)
                     fprintf(stderr, "[native] %s: %u calls checked, %u differed\n", m_name, n, m_reports.load());

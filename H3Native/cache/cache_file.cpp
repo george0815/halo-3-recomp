@@ -1,4 +1,4 @@
-// Native Halo 3 cache file reader (layout: cache_file.h).
+// Reads the files of Halo 3's levels. cache_file.h explains how such a file looks.
 
 #include "cache/cache_file.h"
 
@@ -15,7 +15,7 @@ namespace h3::native::cache
         constexpr uint32_t kTagsMagic = GroupTag("tags");
         constexpr uint32_t kVersion = 11;
 
-        // Header field offsets (cache_file.h).
+        // Where things are at the beginning of the file (cache_file.h has the list)
         constexpr uint32_t kHeaderVersion = 0x004;
         constexpr uint32_t kHeaderFileSize = 0x008;
         constexpr uint32_t kHeaderTagIndex = 0x010;
@@ -34,23 +34,20 @@ namespace h3::native::cache
         constexpr uint32_t kHeaderSections = 0x47C;
         constexpr uint32_t kHeaderFoot = 0x2FFC;
 
-        // Tag index header and table entries.
+        // Sizes of the tag table and its entries
         constexpr uint32_t kIndexHeaderBytes = 0x28;
         constexpr uint32_t kIndexChecksum = 0x20;
         constexpr uint32_t kIndexMagic = 0x24;
         constexpr uint32_t kGroupBytes = 16;
         constexpr uint32_t kTagBytes = 8;
         constexpr uint32_t kGlobalTagBytes = 8;
-        // Sanity limits: a datum index has 16 bits of slot; Halo 3 has ~180 groups.
+        // More than this can't be right
         constexpr uint32_t kMaxTags = 0x10000;
         constexpr uint32_t kMaxGroups = 0x1000;
 
-        // String id sets (namespaces). The table holds set 0's first
-        // kSet0StaticCount strings, then sets 1-8, then the rest of set 0
-        // (map-specific strings). kSetStarts: where each set's index 0 is
-        // in the table (set 0's rest: index - kSet0StaticCount + start).
-        // Found by resolving the tag groups' names; sets 2-8 as documented
-        // by Assembly (Blamite H3_StringIDs.xml).
+        // The names are in groups. The table first has the names of group 0 that every level has, then groups 1
+        // to 8, then those of group 0 that only this level has. kSetStarts says where each group begins. (Found
+        // by trying it with the names of the kinds; groups 2 to 8 are from the notes of the Assembly project)
         constexpr uint32_t kStringIdIndexMask = 0xFFFF;
         constexpr uint32_t kStringIdSetShift = 16;
         constexpr uint32_t kStringIdSetMask = 0xFF;
@@ -58,20 +55,19 @@ namespace h3::native::cache
         constexpr uint32_t kSetStarts[] = { 0xC11, 0x4B7, 0xA7D, 0xB0F, 0xBAF, 0xB63, 0xBBF, 0xBF0, 0xC04 };
         constexpr uint32_t kSetCount = sizeof(kSetStarts) / sizeof(kSetStarts[0]);
 
-        // Big-endian 32/16-bit values from file bytes (the cache file is the
-        // 360's byte order).
+        // Numbers from the file: the highest byte comes first
         uint32_t Be32(const uint8_t* p) { return uint32_t(p[0]) << 24 | uint32_t(p[1]) << 16 | uint32_t(p[2]) << 8 | p[3]; }
         uint16_t Be16(const uint8_t* p) { return uint16_t(p[0] << 8 | p[1]); }
 
-        // A char[bytes] header field, which may fill the field with no terminator.
+        // A text with a fixed length; it may fill all of it, without a 0 at the end
         std::string FixedString(const uint8_t* p, size_t bytes)
         {
             const char* text = reinterpret_cast<const char*>(p);
             return std::string(text, strnlen(text, bytes));
         }
 
-        // Sets *error when the caller asked for it; always false, so a check can
-        // `return Fail(error, "...")`.
+        // Notes what went wrong, if the caller wants to know. It always returns false, so that one can write:
+        // return Fail(error, "...")
         bool Fail(std::string* error, std::string message)
         {
             if (error)
@@ -80,7 +76,7 @@ namespace h3::native::cache
         }
     }
 
-    // A group tag's four characters, most significant byte first.
+    // The four letters, the highest byte first
     std::string GroupTagString(uint32_t tag)
     {
         std::string text(4, ' ');
@@ -89,8 +85,7 @@ namespace h3::native::cache
         return text;
     }
 
-    // Opens the file and parses it (Load); null, with the reason in *error,
-    // if it isn't a readable Halo 3 cache file.
+    // Opens the file and reads it. 0 when it can't be used; then "error" says why
     std::unique_ptr<CacheFile> CacheFile::Open(const std::string& path, std::string* error)
     {
         std::unique_ptr<CacheFile> file(new CacheFile());
@@ -112,23 +107,25 @@ namespace h3::native::cache
             fclose(m_file);
     }
 
-    // size bytes at a file offset; false if the file is shorter.
+    // Reads bytes from a place in the file. False when the file isn't that long
     bool CacheFile::ReadAt(uint32_t offset, void* out, size_t size) const
     {
         return fseek(m_file, long(offset), SEEK_SET) == 0 && fread(out, 1, size, m_file) == size;
     }
 
-    // A string table (string ids, tag names): count offsets into one block
-    // of null-terminated strings; an offset outside the block leaves "".
+    // Reads a list of names: first for each where its text begins, then all texts, one after the other. "" when
+    // that place isn't in there
     bool CacheFile::ReadStringTable(uint32_t count, uint32_t indexOffset, uint32_t tableOffset, uint32_t tableSize,
         std::vector<std::string>* out) const
     {
         std::vector<uint8_t> index(size_t(count) * 4), table(tableSize);
+        // Two parts: where each text begins, and all the texts one after another
         if (!ReadAt(indexOffset, index.data(), index.size()) || !ReadAt(tableOffset, table.data(), table.size()))
             return false;
         out->assign(count, std::string());
         for (uint32_t i = 0; i < count; i++)
         {
+            // A place outside the table: this text stays empty
             int32_t offset = int32_t(Be32(&index[i * 4]));
             if (offset < 0 || uint32_t(offset) >= tableSize)
                 continue;
@@ -138,20 +135,23 @@ namespace h3::native::cache
         return true;
     }
 
-    // Reads the header (checks its head/foot magic and version 11, Halo 3
-    // retail), the string id and tag name tables, and the tag index (groups,
-    // tag instances, global tags). On failure *error says which part.
+    // Reads the beginning of the file (is it one of Halo 3's?), the lists of names, and the tag table. When
+    // something is wrong, "error" says what
     bool CacheFile::Load(std::string* error)
     {
+        // The header is at the beginning of the file. It starts with 'head' and ends with 'foot'
         uint8_t h[kHeaderBytes];
         if (!ReadAt(0, h, sizeof(h)))
             return Fail(error, "file too short for a cache file header");
         if (Be32(h) != kHeadMagic || Be32(h + kHeaderFoot) != kFootMagic)
             return Fail(error, "not a cache file (no head/foot)");
         Header& header = m_header;
+        // Other Halo games use the same kind of file with other version numbers
         header.version = Be32(h + kHeaderVersion);
         if (header.version != kVersion)
             return Fail(error, "cache file version " + std::to_string(header.version) + ", expected 11 (Halo 3 retail)");
+        // Take the values out of the header. "Be32" reads a number the way the console writes it: the highest byte
+        // first
         header.fileSize = Be32(h + kHeaderFileSize);
         header.tagIndexAddress = Be32(h + kHeaderTagIndex);
         header.build = FixedString(h + kHeaderBuild, kBuildBytes);
@@ -159,14 +159,18 @@ namespace h3::native::cache
         header.name = FixedString(h + kHeaderName, kNameBytes);
         header.scenarioPath = FixedString(h + kHeaderScenarioPath, kScenarioPathBytes);
         header.virtualBase = Be32(h + kHeaderVirtualBase);
+        // Where the pieces of the definitions are in memory, and how large they are
         for (size_t i = 0; i < header.partitions.size(); i++)
             header.partitions[i] = { Be32(h + kHeaderPartitions + i * 8), Be32(h + kHeaderPartitions + i * 8 + 4) };
+        // The file has sections (texts, pictures and sounds, definitions, languages). For each: how to get from an
+        // address to a place in the file
         for (size_t i = 0; i < header.sections.size(); i++)
         {
             header.sections[i].offsetMask = Be32(h + kHeaderOffsetMasks + i * 4);
             header.sections[i].address = Be32(h + kHeaderSections + i * 8);
             header.sections[i].size = Be32(h + kHeaderSections + i * 8 + 4);
         }
+        // Where the lists of texts are
         header.stringIdCount = Be32(h + kHeaderStringIds);
         header.stringTableSize = Be32(h + kHeaderStringIds + 4);
         header.stringIndexAddress = Be32(h + kHeaderStringIds + 8);
@@ -176,10 +180,12 @@ namespace h3::native::cache
         header.tagNameTableSize = Be32(h + kHeaderTagNames + 8);
         header.tagNameIndexAddress = Be32(h + kHeaderTagNames + 12);
 
-        // The shared maps hold resources only: no tag index.
+        // The shared files only have pictures and sounds: no definitions
         if (header.tagIndexAddress == 0)
             return true;
 
+        // Read the two lists of texts: short names that the game uses as numbers ("string ids"), and the names of the
+        // definitions
         const SectionBounds& debug = header.sections[size_t(Section::Debug)];
         if (!ReadStringTable(header.stringIdCount, debug.FileOffset(header.stringIndexAddress),
                 debug.FileOffset(header.stringTableAddress), header.stringTableSize, &m_strings))
@@ -188,19 +194,23 @@ namespace h3::native::cache
                 debug.FileOffset(header.tagNameTableAddress), header.tagNameTableSize, &m_tagNames))
             return Fail(error, "can't read the tag name table");
 
+        // Read the table of definitions. It begins with a small header: how many there are, and where
         uint8_t ih[kIndexHeaderBytes];
         if (!ReadTagData(header.tagIndexAddress, ih, sizeof(ih)) || Be32(ih + kIndexMagic) != kTagsMagic)
             return Fail(error, "no tag index header ('tags') at the header's tag index address");
         uint32_t groupCount = Be32(ih + 0x00), groupTable = Be32(ih + 0x04);
         uint32_t tagCount = Be32(ih + 0x08), tagTable = Be32(ih + 0x0C);
         uint32_t globalCount = Be32(ih + 0x10), globalTable = Be32(ih + 0x14);
+        // Numbers this large can only come from a broken file
         if (groupCount > kMaxGroups || tagCount > kMaxTags || globalCount > kMaxGroups)
             return Fail(error, "implausible tag index counts");
         m_index.checksum = Be32(ih + kIndexChecksum);
 
+        // One buffer that is large enough for each of the three tables
         std::vector<uint8_t> raw(size_t(std::max({ groupCount * kGroupBytes, tagCount * kTagBytes, globalCount * kGlobalTagBytes })));
         if (!ReadTagData(groupTable, raw.data(), groupCount * kGroupBytes))
             return Fail(error, "can't read the tag group table");
+        // The kinds of definitions (weapon, vehicle...). Each knows its parent kinds too
         for (uint32_t i = 0; i < groupCount; i++)
         {
             const uint8_t* g = &raw[i * kGroupBytes];
@@ -208,6 +218,7 @@ namespace h3::native::cache
         }
         if (!ReadTagData(tagTable, raw.data(), tagCount * kTagBytes))
             return Fail(error, "can't read the tag table");
+        // The definitions themselves: which kind, a number to recognise it by, and where it is
         for (uint32_t i = 0; i < tagCount; i++)
         {
             const uint8_t* t = &raw[i * kTagBytes];
@@ -215,6 +226,7 @@ namespace h3::native::cache
         }
         if (!ReadTagData(globalTable, raw.data(), globalCount * kGlobalTagBytes))
             return Fail(error, "can't read the global tag table");
+        // And those that there is only one of, such as the level itself: they can be found by their kind
         for (uint32_t i = 0; i < globalCount; i++)
         {
             const uint8_t* g = &raw[i * kGlobalTagBytes];
@@ -223,7 +235,7 @@ namespace h3::native::cache
         return true;
     }
 
-    // A datum index is salt << 16 | slot: the slot's tag if the salt matches.
+    // The number is in the lower half of the handle, the salt in the upper one
     const TagInstance* CacheFile::Tag(uint32_t datum) const
     {
         uint32_t slot = datum & 0xFFFF;
@@ -235,7 +247,7 @@ namespace h3::native::cache
         return &tag;
     }
 
-    // The group with this tag (a linear search: a map has ~180 groups).
+    // Look at each one: there are only about 180
     const TagGroup* CacheFile::Group(uint32_t groupTag) const
     {
         for (const TagGroup& group : m_index.groups)
@@ -244,8 +256,8 @@ namespace h3::native::cache
         return nullptr;
     }
 
-    // Group inheritance: a "proj" tag is also an "obje" (its parent), as the
-    // game's tag_get accepts.
+    // A kind can be built on another one, and that one on a third: a 'proj' (projectile) is also an 'obje'
+    // (object)
     bool CacheFile::IsA(const TagInstance& tag, uint32_t groupTag) const
     {
         if (tag.groupIndex >= m_index.groups.size())
@@ -261,14 +273,13 @@ namespace h3::native::cache
         return slot < m_tagNames.size() ? m_tagNames[slot] : kNone;
     }
 
-    // A string id's text. The ids index one table, but in sets: set 0 starts
-    // with its static strings, and each set's dynamic strings start at
-    // kSetStarts[set] (see the constants above).
+    // First which group, then which name in it (see kSetStarts above)
     std::string CacheFile::StringId(uint32_t id) const
     {
         uint32_t index = id & kStringIdIndexMask;
         uint32_t set = (id >> kStringIdSetShift) & kStringIdSetMask;
         uint32_t entry;
+        // Group 0 is special: its first names are fixed, the others are from the level
         if (set == 0)
             entry = index < kSet0StaticCount ? index : index - kSet0StaticCount + kSetStarts[0];
         else if (set < kSetCount)
@@ -278,8 +289,7 @@ namespace h3::native::cache
         return entry < m_strings.size() ? m_strings[entry] : std::to_string(set) + ":" + std::to_string(index);
     }
 
-    // Tag data lives at virtualBase.. in memory and at the tag section's file
-    // offset in the file: the same distance in both.
+    // In the memory and in the file the definitions are in the same order, so only the beginning is different
     std::optional<uint32_t> CacheFile::TagFileOffset(uint32_t address) const
     {
         const SectionBounds& tags = m_header.sections[size_t(Section::Tags)];
@@ -288,7 +298,7 @@ namespace h3::native::cache
         return tags.FileOffset(tags.address) + (address - m_header.virtualBase);
     }
 
-    // Fails if any of the range is outside the tag section.
+    // False when some of it doesn't belong to the definitions
     bool CacheFile::ReadTagData(uint32_t address, void* out, size_t size) const
     {
         std::optional<uint32_t> offset = TagFileOffset(address);

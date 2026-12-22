@@ -1,11 +1,9 @@
-// The game's sin and cos (sub_82081358 / sub_82081428), decompiled in
-// cseries/real_math_double.cpp (docs/ROADMAP.md 6.2). Their PPC_FUNCs
-// belong to hooks (hooks/object_lighting_log.cpp: H3_CHECK_TRIG;
-// hooks/player_effects.cpp: cos also carries the 60 Hz impulse fix keyed
-// on its caller), so a replacement can't take the symbol: the hooks call
-// these instead of the recompiled original. Each runs like an
-// H3_REPLACE_DOUBLE (H3_ORIGINAL=sin / =cos, H3_CHECK_NATIVE, the original
-// on NaN or flush-to-zero), so original is the recompiled __imp__ entry.
+// The game's sine and cosine. Our versions are in cseries/real_math_double.cpp.
+//
+// They are declared here because two files in H3Recomp/hooks/ already stand in for these functions
+// (object_lighting_log.cpp and player_effects.cpp, which has a repair for 60 ticks per second). Those call ours.
+// "original" is the recompiled function; it runs when H3_ORIGINAL=sin or =cos says so, or when our version can't
+// give the same result.
 
 #pragma once
 

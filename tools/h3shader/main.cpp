@@ -1,3 +1,5 @@
+// In short: Tries out the shader translator without starting the game.
+//
 // Shader translator test harness.
 //
 //   h3shader [--disasm | --compute] <out dir> <shader.bin>...

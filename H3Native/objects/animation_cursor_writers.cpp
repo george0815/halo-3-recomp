@@ -1,12 +1,7 @@
-// Animation cursor writers (docs/ROADMAP.md 6.4 simulation, animation): a
-// fraction quantized into a cursor's u16 (lazy global scale, as
-// 820F0868's) and a two-pass event cursor over binary-searched tables,
-// decompiled as H3_REPLACE_STORES(_DOUBLE) (replace.h). 8210F2F8 calls the
-// pure leaf 820E8850 (binary search by word key), inlined here with its
-// red-zone save; no body calls anything. 822FD460 declines when the host
-// is in flush mode (ppc::FlushModeOn). Reads that follow a store go
-// through a StoreOverlay; known stack writes are recorded. Names are
-// guesses ("name unconfirmed").
+// Where something is in its animation, and the events of an animation (a step is heard, a shell falls out).
+//
+// These versions keep what they want to change in "stores", and it is written at the end.
+// H3Native/README.md explains how to read these functions; names are guesses.
 
 #include "cseries/ppc_float.h"
 #include "cseries/store_overlay.h"
@@ -24,24 +19,20 @@ namespace
     using h3::native::cseries::StoreOverlay;
     using objects::Single;
 
-    // lis -32254 (0x82020000) + 8700: 1.0; + 9500: 0.0.
-    constexpr uint32_t kRealOne = 0x820221FC;
-    constexpr uint32_t kRealZero = 0x8202251C;
-    // lis -32131 (0x827D0000) - 30568 / - 30572: the lazy scale's guard
-    // word (bit 0) and value; lis -32256 (0x82000000) + 2460: its initial
-    // value (8192.0).
-    constexpr uint32_t kScaleGuard = 0x827C8898;
-    constexpr uint32_t kScaleValue = 0x827C8894;
-    constexpr uint32_t kScaleInitial = 0x8200099C;
+    constexpr uint32_t kRealOne = 0x820221FC;  // 1.0
+    constexpr uint32_t kRealZero = 0x8202251C;  // 0.0
+    constexpr uint32_t kScaleGuard = 0x827C8898;  // whether that factor is worked out
+    constexpr uint32_t kScaleValue = 0x827C8894;  // a factor, worked out the first time
+    constexpr uint32_t kScaleInitial = 0x8200099C;  // 8192.0
 
     // Bounds for loops the originals don't bound (garbage counts).
     constexpr uint32_t kMaxSearchSteps = 64;
     constexpr uint32_t kMaxCursorSteps = 1u << 17;
 
+    // Reads a float from the game's memory
     double Real(uint32_t address) { return double(objects::LoadFloat(address)); }
 
-    // __savegprlr_N: rN .. r31 at -8 x (33 - N) .. -16 from the caller's
-    // r1, LR (r12) at -8.
+    // What the original function leaves on the stack: its registers from "first" on, and the return address
     void SaveGprLr(GuestStores& stores, const PPCContext& ctx, int first)
     {
         const PPCRegister* registers[] = { &ctx.r14, &ctx.r15, &ctx.r16, &ctx.r17, &ctx.r18, &ctx.r19, &ctx.r20, &ctx.r21,
@@ -51,12 +42,12 @@ namespace
         stores.Store32(ctx.r1.u32 - 8, uint32_t(ctx.lr));
     }
 
-    // 820E8850: table +0 s32 count, +4 entries (stride bytes, s32 key at
-    // +0); binary search (signed keys, mid = (low + high) >> 1, the last
-    // step when high == low) -> the entry or 0. nullopt past the step cap.
+    // Finds an entry in a sorted table: look in the middle, then go on in the half where it has to be. 0 when
+    // there is none
     std::optional<uint32_t> SearchByKey(const StoreOverlay& memory, uint32_t table, int32_t key, uint32_t stride)
     {
         uint32_t found = 0;
+        // The list is in order: look in the middle, and go on in the half where it must be
         int32_t low = 0;
         int32_t high = int32_t(memory.Load32(table) - 1);
         bool last = false;
@@ -66,9 +57,12 @@ namespace
                 return std::nullopt;
             int32_t sum = int32_t(uint32_t(high) + uint32_t(low));
             uint32_t entries = memory.Load32(table + 4);
+            // Only one is left
             last = uint32_t(high) - uint32_t(low) == 0;
+            // Look in the middle, and go on in the half where it has to be
             int32_t mid = sum >> 1;
             uint32_t entry = uint32_t(mid) * stride + entries;
+            // The list is sorted, so half of what is left can be skipped every time
             int32_t value = int32_t(memory.Load32(entry));
             if (value == key)
                 found = entry;
@@ -83,12 +77,10 @@ namespace
     }
 }
 
-// animation_cursor_set_fraction(r3 cursor, f1 fraction) -> f1 clamped:
-// u16 +2 = u16 +0, u16 +4 / +6 = 0, byte +9 = 0; f1 clamped to [0.0, 1.0]
-// (NaN -> 0.0); u16 +0 = the low half of fctiwz(single(scale x f1)), the
-// scale lazily set from 8192.0 (guard 0x827C8898 bit 0, value
-// 0x827C8894). The fctiwz double goes through -16(r1): recorded. f1 is
-// returned clamped as the original leaves it (name unconfirmed).
+// Sets where something is in its animation, as a part of the whole.
+//   In:  r3 cursor {+0 now, +2 before, +4 and +6 rest, +9 a flag}; f1 where, 0 to 1
+//   Out: f1 as it is used: kept between 0 and 1
+// (name unconfirmed)
 H3_REPLACE_STORES_DOUBLE(822FD460, animation_cursor_set_fraction, {
     if (ppc::FlushModeOn())
         return std::nullopt;
@@ -99,6 +91,7 @@ H3_REPLACE_STORES_DOUBLE(822FD460, animation_cursor_set_fraction, {
     stores.Store8(cursor + 9, 0);
     double f1 = ctx.f1.f64;
     double low = Real(kRealZero);
+    // Keep it between 0 and 1
     if (f1 > low)
     {
         double high = Real(kRealOne);
@@ -107,6 +100,7 @@ H3_REPLACE_STORES_DOUBLE(822FD460, animation_cursor_set_fraction, {
     }
     else
         f1 = low;
+    // It is stored as 0 to 8192. The first call sets this number up
     uint32_t guard = objects::Load32(kScaleGuard);
     double scale;
     if ((guard & 1) == 0)
@@ -118,23 +112,21 @@ H3_REPLACE_STORES_DOUBLE(822FD460, animation_cursor_set_fraction, {
     else
         scale = Real(kScaleValue);
     int32_t quantized = ppc::Fctiwz(Single(scale * f1));
+    // The original leaves its numbers on the stack; so do we
     stores.Store64(ctx.r1.u32 - 16, uint64_t(int64_t(quantized)));
     stores.Store16(cursor + 0, uint16_t(uint32_t(quantized)));
     return f1;
 })
 
-// animation_event_cursor_next(r3 owner, r4 cursor) -> r3 0 / 1: cursor
-// +8 s16 index, +10 s16 pass (0: key cursor +12, 1: key 200, searched in
-// the owner's +92 table, 40-byte entries, by 820E8850), +0 / +4 the
-// result. index + 1 (or 0 after a pass change) below the found entry's +16
-// count -> +0 / +4 = the words of its +20 list's 8-byte item, u16 +8 =
-// the index, r3 = 1; otherwise the pass advances (a failed search or a
-// pass other than 0 / 1 resets the index to 0, a spent entry keeps it)
-// until it reaches 2 -> r3 = 0. Frame of 128: __savegprlr_27 and back
-// chain, plus 820E8850's std r31 (= r4) at -136 per search (recorded)
-// (name unconfirmed).
+// Goes on to the next of the sounds (or the like) that a kind of event has. First those of this kind, then those that
+// are for all (200).
+//   In:  r3 owner {+92 table: for each kind a list}; r4 cursor {+0 and +4 what was found, +8 which one, +10 0 this
+//        kind, 1 all, +12 kind}
+//   Out: r3 = 1, or 0 at the end
+// (name unconfirmed)
 H3_REPLACE_STORES(8210F2F8, animation_event_cursor_next, {
     uint32_t owner = ctx.r3.u32, cursor = ctx.r4.u32, sp = ctx.r1.u32;
+    // What the original function leaves on the stack
     SaveGprLr(stores, ctx, 27);
     stores.Store32(sp - 128, sp);
     StoreOverlay memory(stores);
@@ -144,6 +136,7 @@ H3_REPLACE_STORES(8210F2F8, animation_event_cursor_next, {
     {
         if (steps >= kMaxCursorSteps)
             return std::nullopt;
+        // Both are done
         if (pass() >= 2)
             return 0;
         uint32_t entry = 0;
@@ -152,8 +145,9 @@ H3_REPLACE_STORES(8210F2F8, animation_event_cursor_next, {
             int32_t kind = pass();
             if (uint32_t(kind) <= 1)
             {
+                // Find the list
                 int32_t key = kind == 0 ? int32_t(memory.Load32(cursor + 12)) : 200;
-                memory.Store32(sp - 136, uint32_t(ctx.r4.u64 >> 32));  // std r31,-8(r1) in 820E8850
+                memory.Store32(sp - 136, uint32_t(ctx.r4.u64 >> 32));
                 memory.Store32(sp - 132, ctx.r4.u32);
                 std::optional<uint32_t> found = SearchByKey(memory, owner + 92, key, 40);
                 if (!found)
@@ -162,6 +156,7 @@ H3_REPLACE_STORES(8210F2F8, animation_event_cursor_next, {
             }
             if (entry != 0)
                 break;
+            // There is none: on to the second one, from the beginning
             memory.Store16(cursor + 10, uint16_t(uint32_t(kind + 1)));
             index = 0;
             if (pass() >= 2)
@@ -169,6 +164,7 @@ H3_REPLACE_STORES(8210F2F8, animation_event_cursor_next, {
             if (++steps >= kMaxCursorSteps)
                 return std::nullopt;
         }
+        // Is there another one in the list?
         if (index < int32_t(memory.Load32(entry + 16)))
         {
             uint32_t item = memory.Load32(entry + 20) + uint32_t(index) * 8;
@@ -178,6 +174,7 @@ H3_REPLACE_STORES(8210F2F8, animation_event_cursor_next, {
             memory.Store32(cursor + 4, second);
             return 1;
         }
+        // No: on to the second one
         memory.Store16(cursor + 10, uint16_t(memory.Load16(cursor + 10) + 1));
     }
 })

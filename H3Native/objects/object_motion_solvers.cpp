@@ -1,15 +1,8 @@
-// Object motion solvers (docs/ROADMAP.md 6.4 simulation, objects): the
-// motion profile catch-up solve (823243D8's neighbour), an object's
-// velocity integration from its definition's rate, a stepped approach to a
-// target inside a range, a definition-gated real reset and a timed value
-// raise, decompiled as H3_REPLACE_STORES (replace.h). Float steps follow
-// the listings one single-precision rounding at a time (fmadds / fmsubs as
-// the recompiler writes them: the double expression, then rounded); NaN
-// per `fcmpu` + branch sense; operand order kept. None of them calls
-// anything. Float natives with arithmetic decline when the host is in
-// flush mode (ppc::FlushModeOn): the originals turn it off first. Reads
-// that follow a store go through a StoreOverlay; known stack writes are
-// recorded. Names are guesses ("name unconfirmed").
+// Movements that have to be done at a certain time, values that go to a goal, and two small things.
+//
+// These versions keep what they want to change in "stores", and it is written at the end. They round after each step like
+// the original, so that the results are the same to the last bit.
+// H3Native/README.md explains how to read these functions; names are guesses.
 
 #include "cseries/ppc_float.h"
 #include "cseries/store_overlay.h"
@@ -30,42 +23,34 @@ namespace
     using objects::Single;
     using objects::SingleBits;
 
-    // lis -32254 (0x82020000) + 8700: 1.0; + 9500: 0.0; + 11712: 0.5;
-    // + 18700: 1e-4; 0x8202490C - 1588: 2.0, + 22680: 4.0.
-    constexpr uint32_t kRealOne = 0x820221FC;
-    constexpr uint32_t kRealZero = 0x8202251C;
-    constexpr uint32_t kRealHalf = 0x82022DC0;
-    constexpr uint32_t kRealEpsilon = 0x8202490C;
-    constexpr uint32_t kRealTwo = 0x820242D8;
-    constexpr uint32_t kRealFour = 0x8202A1A4;
-    // lis -32253 (0x82030000) + 10552: -1.0; + 14428: 0.2.
-    constexpr uint32_t kRealMinusOne = 0x82032938;
-    constexpr uint32_t kRealFifth = 0x8203385C;
-    // lis -32140 (0x82740000) - 12244: a runtime real (1.3 in the image).
-    constexpr uint32_t kRaiseScale = 0x8273D02C;
+    constexpr uint32_t kRealOne = 0x820221FC;  // 1.0
+    constexpr uint32_t kRealZero = 0x8202251C;  // 0.0
+    constexpr uint32_t kRealHalf = 0x82022DC0;  // 0.5
+    constexpr uint32_t kRealEpsilon = 0x8202490C;  // 0.0001
+    constexpr uint32_t kRealTwo = 0x820242D8;  // 2.0
+    constexpr uint32_t kRealFour = 0x8202A1A4;  // 4.0
+    constexpr uint32_t kRealMinusOne = 0x82032938;  // -1.0
+    constexpr uint32_t kRealFifth = 0x8203385C;  // 0.2
+    constexpr uint32_t kRaiseScale = 0x8273D02C;  // how much higher is "clearly higher" (1.3)
 
+    // Reads a float from the game's memory
     double Real(uint32_t address) { return double(objects::LoadFloat(address)); }
     double Real(const StoreOverlay& memory, uint32_t address) { return double(memory.LoadFloat(address)); }
 }
 
-// motion_profile_catch_up(r3 a, r4 b, f2 speed) -> r3 as it came: both
-// profiles' byte +0 clear, and one of them behind the other (sums +16 +
-// +20 + +28, a's taken when a's +16 is above 0.0 and its sum is below
-// b's, else b's when b's +16 is above 0.0 and b's sum is below a's;
-// nothing otherwise, NaN included): the behind one's accelerating phase is re-solved for the
-// difference d. With duration t = +16, acceleration a = +12, start speed
-// v0 = +8: v1 = |a t + v0|, cruise = (+20 + d) x speed; the root x =
-// (sqrt(cruise^2 - 4 (-(v1 d) speed)) - cruise) / (2 speed), capped at
-// +28 when t is above +28, else at t. x not above 0.0: nothing; else t' =
-// t - x, v = t' a + v0; |v| below 1e-4 ->
-// +16 / +28 / +20 = 0.0 and byte +0 = 1; else +16 = t', +28 = +28 - x, +20
-// = ((a x + 2 v) x) / v (name unconfirmed).
+// Two movements shall end at the same time; let the one that would be done sooner take longer. Each has three
+// phases: getting faster, going evenly, getting slower.
+//   In:  r3 and r4 the two {+0 done, +8 speed at first, +12 how fast it gets faster, +16 how long, +20 how long
+//        evenly, +28 how long it gets slower}; f2 how fast at most
+//   Out: r3 as it came
+// (name unconfirmed)
 H3_REPLACE_STORES(82324270, motion_profile_catch_up, {
     if (ppc::FlushModeOn())
         return std::nullopt;
     uint32_t a = ctx.r3.u32, b = ctx.r4.u32;
     if (objects::Load8(a) != 0 || objects::Load8(b) != 0)
         return ctx.r3.u32;
+    // How long does each take in all?
     double f13 = Single(Real(a + 28) + Real(a + 20));
     double f12 = Single(Real(b + 28) + Real(b + 20));
     double f0 = Real(a + 16);
@@ -74,6 +59,7 @@ H3_REPLACE_STORES(82324270, motion_profile_catch_up, {
     f13 = Single(f13 + f0);
     f12 = Single(f12 + f11);
     uint32_t profile;
+    // The one that is done sooner; f12 = by how much
     if (f0 > f7 && f13 < f12)
     {
         profile = a;
@@ -81,6 +67,7 @@ H3_REPLACE_STORES(82324270, motion_profile_catch_up, {
     }
     else
     {
+        // The other way round: is the second one done sooner?
         if (!(f11 > f7))
             return ctx.r3.u32;
         if (!(f12 < f13))
@@ -90,15 +77,19 @@ H3_REPLACE_STORES(82324270, motion_profile_catch_up, {
     }
     if (profile == 0)
         return ctx.r3.u32;
+    // By how much less must it get faster? That gives an equation with x^2, solved with the formula from school:
+    // (sqrt(b^2 - 4ac) - b) / 2a
     double speed = ctx.f2.f64;
     f13 = Real(profile + 16);
     f11 = Real(profile + 12);
     double f9 = Real(profile + 8);
+    // Put a, b and c together from the profile's numbers. The order of the steps is the original's
     double f5 = Single(f11 * f13 + f9);
     f0 = Single(Real(profile + 20) + f12);
     double f8 = Real(kRealTwo);
     double f6 = Single(speed * f8);
     double f10 = Real(profile + 28);
+    // The result can't be more than the smaller one of these two
     bool longer = f13 > f10;
     f0 = Single(f0 * speed);
     f5 = ppc::Abs(f5);
@@ -106,17 +97,22 @@ H3_REPLACE_STORES(82324270, motion_profile_catch_up, {
     f12 = ppc::Neg(f12);
     f5 = Single(f12 * speed);
     f12 = Single(f5 * Real(kRealFour));
+    // b * b - 4 * a * c, its root, minus b, divided by 2 * a
     f12 = Single(f0 * f0 - f12);
     f12 = Single(std::sqrt(f12));
     f0 = Single(f12 - f0);
     f0 = Single(f0 / f6);
     f12 = longer ? f10 : f13;
+    // Not more than there is of the phase
     if (f0 > f12)
         f0 = longer ? f10 : f13;
+    // Nothing to change
     if (!(f0 > f7))
         return ctx.r3.u32;
+    // Get faster for a shorter time; how fast is it then?
     f12 = Single(f13 - f0);
     f13 = Single(f12 * f11 + f9);
+    // It doesn't move at all: done
     if (ppc::Abs(f13) < Real(kRealEpsilon))
     {
         uint32_t zero = SingleBits(f7);
@@ -126,8 +122,10 @@ H3_REPLACE_STORES(82324270, motion_profile_catch_up, {
         stores.Store8(profile + 0, 1);
         return ctx.r3.u32;
     }
+    // And with this speed: how long must it go evenly to get just as far?
     f9 = Single(f13 * f8);
     stores.Store32(profile + 16, SingleBits(f12));
+    // What is left for the last phase
     f12 = Single(f10 - f0);
     stores.Store32(profile + 28, SingleBits(f12));
     f12 = Single(f11 * f0 + f9);
@@ -137,35 +135,34 @@ H3_REPLACE_STORES(82324270, motion_profile_catch_up, {
     return ctx.r3.u32;
 })
 
-// object_integrate_rate_vector(r3 object) -> r3 as it came: the
-// definition (tag of word +0) with +908 bit 0 set and bit 4 clear: the
-// three reals +28 / +32 / +36 += +52 / +56 / +60 x the definition's +920
-// (fmadds each) (name unconfirmed).
+// Moves something on by one step, with its own velocity (if its definition says that it moves by itself).
+//   In:  r3 {+0 definition, +28 place, +52 velocity}
+//   Out: r3 as it came
+// (name unconfirmed)
 H3_REPLACE_STORES(823451D8, object_integrate_rate_vector, {
     if (ppc::FlushModeOn())
         return std::nullopt;
     uint32_t object = ctx.r3.u32;
     uint32_t definition = objects::RawTagAddress(objects::Load32(object + 0));
     uint32_t flags = objects::Load32(definition + 908);
+    // Does it move, and not in another way?
     if ((flags & 1) == 0 || (flags & 0x10) != 0)
         return ctx.r3.u32;
     StoreOverlay memory(stores);
     double rate = Real(memory, definition + 920);
     for (uint32_t o = 0; o < 12; o += 4)
     {
+        // Place + velocity * time
         double value = Single(Real(memory, object + 52 + o) * rate + Real(memory, object + 28 + o));
         memory.Store32(object + 28 + o, SingleBits(value));
     }
     return ctx.r3.u32;
 })
 
-// value_step_toward_target(r3 value, r4 range (+0 high, +4 low), f1
-// target, f2 rate, f3 dt) -> r3: 1 when the value already equals the
-// target. Else direction s = 1.0 when target - value is above 0.0 (else
-// -1.0, NaN included); value += s x rate x dt, stored, then clamped to the
-// range (below low -> low; else above high -> high; NaN stays). If the
-// direction toward the target is still s (0.0 counts as different) r3 =
-// 0; else value = target and r3 = 1 (name unconfirmed).
+// Moves a value a bit nearer to a goal, and keeps it between two limits.
+//   In:  r3 value; r4 {greatest, least}; f1 goal; f2 how fast; f3 how much time
+//   Out: r3 = 1 when it is there, else 0
+// (name unconfirmed)
 H3_REPLACE_STORES(82577F38, value_step_toward_target, {
     if (ppc::FlushModeOn())
         return std::nullopt;
@@ -174,13 +171,16 @@ H3_REPLACE_STORES(82577F38, value_step_toward_target, {
     StoreOverlay memory(stores);
     double f0 = Single(target - Real(memory, value));
     double f12 = Real(kRealZero);
+    // It is there already
     if (f0 == f12)
         return 1;
+    // Up or down?
     double f9 = Real(kRealOne), f10 = Real(kRealMinusOne);
     double f11 = f0 > f12 ? f9 : f10;
     f0 = Single(f11 * ctx.f2.f64);
     f0 = Single(f0 * ctx.f3.f64 + Real(memory, value));
     memory.Store32(value, SingleBits(f0));
+    // Keep it between the limits
     uint32_t low = memory.Load32(range + 4);
     if (f0 < double(memory.LoadFloat(range + 4)))
         memory.Store32(value, objects::FloatRegisterBits(low));
@@ -190,6 +190,7 @@ H3_REPLACE_STORES(82577F38, value_step_toward_target, {
         if (f0 > double(memory.LoadFloat(range + 0)))
             memory.Store32(value, objects::FloatRegisterBits(high));
     }
+    // Is the goal on the other side now? Then it went too far: stop right there
     f0 = Single(target - Real(memory, value));
     if (f0 != f12)
         f0 = f0 > f12 ? f9 : f10;
@@ -199,14 +200,16 @@ H3_REPLACE_STORES(82577F38, value_step_toward_target, {
     return 1;
 })
 
-// object_reset_real_88_if_defined(r3 object) -> r3 as it came: the
-// definition (tag of word +0) whose +64 tag's +60 is not NONE (each step
-// stopping at NONE): +88 = 1.0 (name unconfirmed).
+// Sets a value of something back to 1, if its definition has a certain part.
+//   In:  r3 {+0 definition, +88 value}
+//   Out: r3 as it came
+// (name unconfirmed: what it is for isn't known)
 H3_REPLACE_STORES(82320998, object_reset_real_88_if_defined, {
     uint32_t object = ctx.r3.u32;
     uint32_t tag = objects::Load32(object + 0);
     if (tag == objects::kNone)
         return ctx.r3.u32;
+    // From one definition to the next; stop when there is none
     uint32_t child = objects::Load32(objects::RawTagAddress(tag) + 64);
     if (child == objects::kNone)
         return ctx.r3.u32;
@@ -216,15 +219,11 @@ H3_REPLACE_STORES(82320998, object_reset_real_88_if_defined, {
     return ctx.r3.u32;
 })
 
-// timed_value_raise(r3 record, f1 value) -> r3 as it came: f1 == 0.0 does
-// nothing; with byte +25 set, f1 not above +32 (NaN too) does nothing.
-// Otherwise,
-// when the record's start tick +168 is NONE, or the ticks since it (game
-// time TLS 188 +12 - +168) are above fctiwz(single(ticks per second) x 0.2
-// + 0.5), or f1 is above +172 x the runtime real 0x8273D02C (`blelr`:
-// NaN returns): +32 = f1,
-// byte +25 = 1. The s16 ticks per second (std) and the fctiwz word
-// (stfiwx) go through -16(r1): recorded (name unconfirmed).
+// Notes a value (how strong a hit was, for example), if it is a good deal higher than the last or the last one is
+// long ago.
+//   In:  r3 {+25 there is one, +32 the value, +168 since when, +172 the last one}; f1 value
+//   Out: r3 as it came
+// (name unconfirmed)
 H3_REPLACE_STORES(82249E28, timed_value_raise, {
     if (ppc::FlushModeOn())
         return std::nullopt;
@@ -232,6 +231,7 @@ H3_REPLACE_STORES(82249E28, timed_value_raise, {
     double value = ctx.f1.f64;
     if (value == Real(kRealZero))
         return ctx.r3.u32;
+    // There is a higher one already
     if (objects::Load8(record + 25) != 0 && !(value > Real(record + 32)))
         return ctx.r3.u32;
     uint32_t start = objects::Load32(record + 168);
@@ -240,11 +240,14 @@ H3_REPLACE_STORES(82249E28, timed_value_raise, {
         uint32_t time = objects::TlsSlot(ctx, tls::kGameTimeGlobals);
         int32_t ticksPerSecond = objects::LoadS16(time + 4);
         int32_t elapsed = int32_t(objects::Load32(time + 12) - start);
+        // The original leaves its numbers on the stack; so do we
         stores.Store64(ctx.r1.u32 - 16, uint64_t(int64_t(ticksPerSecond)));
+        // A fifth of a second in ticks. Plus a half to round to the nearest
         double f12 = Single(double(int64_t(ticksPerSecond)));
         double f0 = Single(f12 * Real(kRealFifth) + Real(kRealHalf));
         int32_t ticks = ppc::Fctiwz(f0);
         stores.Store32(ctx.r1.u32 - 16, uint32_t(ticks));
+        // Not long ago: it has to be clearly higher
         if (!(elapsed > ticks))
         {
             double limit = Single(Real(record + 172) * Real(kRaiseScale));

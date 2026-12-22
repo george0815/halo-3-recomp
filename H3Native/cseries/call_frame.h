@@ -1,7 +1,9 @@
-// The stack stores of a recompiled function's prologue (docs/ROADMAP.md
-// 6.2, cseries), for H3_REPLACE_STORES bodies whose originals have a
-// frame: what they leave below the caller's stack pointer is recorded like
-// any other store, so a native leaves the same stale stack behind.
+// What a function leaves on the stack.
+//
+// A function on the console begins by storing the registers that it wants to use on the stack, and at the end it
+// gets them back. The numbers stay there, and later another function may read them by mistake (the game really does
+// that). So a version of ours leaves the same numbers there; these helpers do that. They go into the "stores" like
+// any other change (replace.h).
 
 #pragma once
 
@@ -13,17 +15,15 @@
 
 namespace h3::native::cseries
 {
-    // A 64-bit store (std), high word first.
+    // Stores 64 bits, the upper half first, as this processor does
     inline void Store64(StoreOverlay& memory, uint32_t address, uint64_t value)
     {
         memory.Store32(address, uint32_t(value >> 32));
         memory.Store32(address + 4, uint32_t(value));
     }
 
-    // rN .. r31 at -8 x (33 - N) .. -16 (first = N, 14 to 31; 32: none) and
-    // LR at -8, as __savegprlr_N leaves them (a function without a frame of
-    // its own does only this). Uses ctx's registers: call it before
-    // changing them.
+    // What a function leaves on the stack when it saves registers: the last ones, from "first" to 31 (32:
+    // none), and the return address. It uses the registers as they are now, so call it before changing them
     inline void SaveRegisters(StoreOverlay& memory, const PPCContext& ctx, int first)
     {
         const PPCRegister* registers[] = { &ctx.r14, &ctx.r15, &ctx.r16, &ctx.r17, &ctx.r18, &ctx.r19, &ctx.r20, &ctx.r21,
@@ -34,9 +34,8 @@ namespace h3::native::cseries
         memory.Store32(sp - 8, uint32_t(ctx.lr));
     }
 
-    // The same and the back chain at -bytes, as with stwu or the short
-    // prologues (stw r12 / std r30 / std r31). Returns the new stack
-    // pointer.
+    // The same, and it takes room on the stack ("bytes"). At the new top it notes where the old one was.
+    // Returns the new top
     inline uint32_t PushFrame(StoreOverlay& memory, const PPCContext& ctx, int first, uint32_t bytes)
     {
         uint32_t sp = ctx.r1.u32;

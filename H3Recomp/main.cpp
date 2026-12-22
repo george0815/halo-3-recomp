@@ -1,3 +1,6 @@
+// In short: Here everything begins: this makes the window, gets all parts ready, loads the game and
+// starts it.
+//
 // Entry point of the runtime. Sets up the host side (guest memory, window,
 // GPU and XMA workers, the folders that stand in for the 360's disc and hard
 // drive), loads default.xex, and runs the game's entry point on its own
@@ -86,6 +89,7 @@ int main(int argc, char* argv[])
 #endif
             }
         }
+        // Switches from the settings file. Those that are set from outside are stronger
         for (const auto& [name, value] : settings.debug.environment)
         {
 #ifdef _WIN32

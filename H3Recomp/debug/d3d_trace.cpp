@@ -81,6 +81,7 @@ namespace h3::d3dtrace
         {
             std::vector<Stats> merged(kFunctionCount);
             {
+                // Each thread has counted for itself: add everything up
                 std::lock_guard lock(g_registryMutex);
                 for (ThreadStats* thread : g_registry)
                 {
@@ -99,6 +100,7 @@ namespace h3::d3dtrace
                 }
             }
 
+            // Then one paragraph for each function: how often it was called, by whom, and with what
             FILE* out = fopen("d3d_trace.txt", "w");
             if (!out)
                 return;
@@ -127,6 +129,7 @@ namespace h3::d3dtrace
     // (arguments, f1) in the 50 frames before the report frame.
     void Enter(size_t index, PPCContext& ctx)
     {
+        // Count the call, and note who made it
         ThreadStats& thread = Current();
         Stats& s = thread.stats[index];
         uint32_t frame = g_frame.load(std::memory_order_relaxed);
@@ -136,6 +139,8 @@ namespace h3::d3dtrace
             s.window++;
         s.callers[uint32_t(ctx.lr)]++;
         int slot = -1;
+        // For the first few in the last 50 pictures, also note what the function was given. What it
+        // gives back is added later
         if (sampling && s.samples.size() < kSamples)
         {
             slot = int(s.samples.size());

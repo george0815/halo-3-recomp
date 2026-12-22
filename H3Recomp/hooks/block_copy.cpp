@@ -1,3 +1,6 @@
+// In short: The game copies its whole state (4 MB) once in each tick. As recompiled code that was
+// very slow, so here the PC's own memcpy does it.
+//
 // Native replacement for the game's VMX block copy, sub_825A18C0 (a
 // hand-written copy in 128-byte blocks: lvx loads, dcbz128 on each
 // destination line, stvlx stores).

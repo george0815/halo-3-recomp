@@ -1,5 +1,8 @@
-// Render model ('mode') lookups, decompiled to read the host tag cache
-// (docs/ROADMAP.md 6.3 milestone A; replace.h for the mechanism).
+// Getting ready to draw a model.
+//
+// This function reads the definitions ("tags") from the copy that this project has unpacked into C++ structures, not from
+// the game's own memory. When our copy can't answer, it lets the original function handle it.
+// H3Native/README.md explains how to read these functions; names are guesses.
 
 #ifdef H3_HAVE_TAG_LAYOUTS
 
@@ -13,10 +16,11 @@ namespace
     constexpr uint32_t kNone = 0xFFFFFFFF;
 }
 
-// render_model_count_permutation_nodes(r3 render model datum, r5 guest u8
-// per region: the mesh (per mesh node map index) drawn, 255 for none) ->
-// 1 if the model has node maps, else its node count, plus the node map
-// size of each region's mesh. The datum isn't checked.
+// Counts how many node matrices are needed to draw a model. The graphics chip can only take so many at once; so large
+// models have a list for each piece, with only the nodes that this piece uses.
+//   In:  r3 model; r5 for each region which piece is drawn (one byte each), 255 for none
+//   Out: r3 = how many
+// (name unconfirmed)
 H3_REPLACE_INT(8215AD58, render_model_count_permutation_nodes, {
     constexpr uint16_t kHasNodeMaps = 1u << 2;
     if (ctx.r3.u32 == kNone)
@@ -25,6 +29,7 @@ H3_REPLACE_INT(8215AD58, render_model_count_permutation_nodes, {
     if (!tag)
         return std::nullopt;
     const auto& model = tag->render_model;
+    // Without such lists: all nodes
     uint32_t count = (model.flags & kHasNodeMaps) ? 1u : uint32_t(model.nodes.storedCount);
     const auto& nodeMaps = model.render_geometry.per_mesh_node_map;
     if (nodeMaps.storedCount <= 0)
@@ -32,6 +37,7 @@ H3_REPLACE_INT(8215AD58, render_model_count_permutation_nodes, {
     int32_t regions = model.regions.storedCount;
     for (int32_t i = 0; i < regions; i++)
     {
+        // With them: add up those of all pieces that are drawn
         uint8_t mesh = h3::GuestRef<uint8_t>(ctx.r5.u32 + uint32_t(i));
         if (mesh == 255)
             continue;

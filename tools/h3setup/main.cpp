@@ -1,3 +1,5 @@
+// In short: The installer: makes a game that runs on this PC out of the player's own disc image.
+//
 // h3setup: turns the player's own Halo 3 disc image into a playable install.
 //
 //   h3setup check <iso>            is this a supported Halo 3 disc?
@@ -87,6 +89,7 @@ namespace
     // found; true if supported.
     bool Check(h3setup::Iso& iso)
     {
+        // The game itself is in this file
         const h3setup::IsoEntry* xex = iso.Find("/default.xex");
         if (!xex || xex->directory)
         {
@@ -99,6 +102,7 @@ namespace
             fprintf(stderr, "error: can't read default.xex from the image\n");
             return false;
         }
+        // Is it one of those that we know? The checksum says it
         h3setup::Sha1 sha1;
         sha1.Update(data.data(), data.size());
         std::string hash = sha1.Hex();
@@ -154,6 +158,7 @@ namespace
                 done += entry.size;
                 continue;
             }
+            // Copy it, and say how far we are. (The launcher reads these lines)
             bool ok = iso.Extract(entry, destination, [&](uint64_t bytes) {
                 int percent = total ? int((before + bytes) * 100 / total) : 100;
                 if (percent != lastPercent)
@@ -217,6 +222,7 @@ namespace
         const std::filesystem::path& output, const std::filesystem::path& build, const std::filesystem::path& tools,
         const std::filesystem::path& context, bool executable)
     {
+        // The settings for the translation, and the tables that belong to them
         std::string config = ReadText(source);
         std::filesystem::path tables = source.parent_path() / (source.stem().string() + "_switch_tables.toml");
         if (config.empty() || !std::filesystem::exists(tables) || !std::filesystem::exists(input))
@@ -224,12 +230,14 @@ namespace
             fprintf(stderr, "error: missing %s, its jump tables or %s\n", Utf8(source).c_str(), Utf8(input).c_str());
             return false;
         }
+        // Begin with an empty folder
         std::error_code ec;
         std::filesystem::path configDirectory = build / "config";
         std::filesystem::create_directories(configDirectory, ec);
         std::filesystem::remove_all(output, ec);
         std::filesystem::create_directories(output, ec);
         std::filesystem::copy_file(tables, configDirectory / tables.filename(), std::filesystem::copy_options::overwrite_existing, ec);
+        // Put in where everything is on this PC
         SetPath(config, "file_path", input, configDirectory);
         SetPath(config, "out_directory_path", output, configDirectory);
         SetPath(config, "switch_table_file_path", configDirectory / tables.filename(), configDirectory);
@@ -243,6 +251,7 @@ namespace
 #else
         const char* suffix = "";
 #endif
+        // Translate it, then make the empty functions for what the game takes from the console
         std::filesystem::path recomp = tools / ("XenonRecomp" + std::string(suffix)), info = tools / ("h3xexinfo" + std::string(suffix));
         return Run({ Utf8(recomp), Utf8(written), Utf8(context) }, build / "recompile.log") &&
             Run({ Utf8(info), Utf8(input), "--stubs", Utf8(output / "import_stubs.cpp") }, build / "stubs.log");
@@ -265,6 +274,7 @@ namespace
             fprintf(stderr, "error: no ppc_context.h in %s\n", Utf8(configs).c_str());
             return 1;
         }
+        // First the game, then its additional modules
         if (!RecompileOne(configs / "halo3.toml", game / "default.xex", build / "ppc", build, tools, context, true))
             return 1;
         printf("progress recompile 20\n");
@@ -318,6 +328,7 @@ namespace
         std::error_code ec;
         std::filesystem::create_directories(log.parent_path(), ec);
         std::filesystem::remove(log, ec);
+        // The game itself prepares them. It runs beside us...
         printf("progress shaders 0\n");
         fflush(stdout);
         int status = -1;
@@ -328,6 +339,7 @@ namespace
             finished = true;
         });
         std::string last;
+        // ...and we read in its log how far it has come
         while (!finished)
         {
             std::this_thread::sleep_for(std::chrono::milliseconds(500));
@@ -375,6 +387,7 @@ int main(int argcNarrow, char** argvNarrow)
     }
 #endif
     int argc = int(argv.size());
+    // The first word says what to do
     if (argc < 3)
         return Usage();
     std::string command = argv[1];
@@ -397,10 +410,12 @@ int main(int argcNarrow, char** argvNarrow)
         else
             positional.push_back(FromUtf8(arg));
     }
+    // One step alone...
     if (command == "build" && positional.size() == 1)
         return h3setup::Build(positional[0], package, jobs);
     if (command == "sdk" && positional.size() == 1)
         return h3setup::FetchSdk(positional[0], package, acceptMicrosoft);
+    // ...or all of them, one after the other
     if (command == "install" && positional.size() == 2)
     {
         if (!OpenIso(iso, positional[0]) || !Check(iso))

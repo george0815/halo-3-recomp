@@ -1,13 +1,10 @@
-// Game option and engine record writers (docs/ROADMAP.md 6.4 simulation;
-// addresses 8208-823C): validated copies of small option blocks (the
-// game variants' traits), their defaults, a player's event slots, a
-// countdown byte pair, a normalized blend, a bit iterator over six masks
-// and a few counters, decompiled as H3_REPLACE_STORES (replace.h). None
-// calls anything; 82087F58 saves r29-r31 and LR without a frame, 82276BA8
-// r30 / r31, 8212CD58 converts at -16: all recorded. Float natives
-// decline when the host is in flush mode and on NaN inputs. Reads that
-// follow a store go through a StoreOverlay. Names are guesses ("name
-// unconfirmed").
+// Settings of game variants (the rules of a multiplayer game), and a few small counters and flags of the engine.
+//
+// "Traits" are what a rule can change about a player: how strong the shield is, how fast one runs, which weapons one
+// starts with. Every trait is a small number, where 0 means "unchanged". The copy functions check each number against
+// the highest one that is allowed. `force` says that 0 and wrong numbers have to be written too (as 0), instead of
+// leaving the old value alone.
+// H3Native/README.md explains how to read these functions; names are guesses.
 
 #include "cseries/ppc_float.h"
 #include "cseries/store_overlay.h"
@@ -39,30 +36,26 @@ namespace
     constexpr uint32_t kNone = 0xFFFFFFFF;
     constexpr uint32_t kDataOffset = 68;  // data array: the elements
 
-    // lis -32254 (0x82020000) + 9500: 0.0, - 800: 1.0.
-    constexpr uint32_t kRealZero = 0x8202251C;
-    constexpr uint32_t kRealOne = 0x820221FC;
-    // lis -32132 (0x827C0000) + 24320: 11 pointers by game engine.
-    constexpr uint32_t kGameEngines = 0x827C5F00;
-    // lis -32139 (0x82750000) - 18160 + 0x10000 + 1764 / + 1744.
-    constexpr uint32_t kStackedCount = 0x8275BFF4;
-    constexpr uint32_t kStackedEntries = 0x8275BFE0;
-    // lis -32107 (0x82950000) - 25872 / - 28808; lis -32118 (0x828A0000) +
-    // 7896.
-    constexpr uint32_t kMainThreadOnly = 0x82949AF0;
-    constexpr uint32_t kMainGlobals = 0x82948F78;
-    constexpr uint32_t kReasonMask = 0x828A1ED8;
+    constexpr uint32_t kRealZero = 0x8202251C;  // 0.0
+    constexpr uint32_t kRealOne = 0x820221FC;  // 1.0
+    constexpr uint32_t kGameEngines = 0x827C5F00;  // the kinds of multiplayer games: for each, where its functions are
+    constexpr uint32_t kStackedCount = 0x8275BFF4;  // how many are on that stack
+    constexpr uint32_t kStackedEntries = 0x8275BFE0;  // the entries of a stack, 20 bytes each
+    constexpr uint32_t kMainThreadOnly = 0x82949AF0;  // whether only the main thread may do this
+    constexpr uint32_t kMainGlobals = 0x82948F78;  // the main loop: what was asked of it
+    constexpr uint32_t kReasonMask = 0x828A1ED8;  // which reasons count: a bit for each
 
-    // One option copied when it is at most the limit (0 only with force);
-    // above it, 0 with force, else left alone.
+    // One option copied when it is at most the limit (0 only with force); above it, 0 with force, else left alone.
     void CopyOption8(StoreOverlay& memory, uint32_t to, uint32_t from, uint32_t limit, bool force)
     {
+        // Too high: 0 with force, else nothing. In range: write it, but 0 ("unchanged") only with force
         uint8_t value = memory.Load8(from);
         if (value > limit ? force : (value != 0 || force))
             memory.Store8(to, value > limit ? 0 : value);
     }
     void CopyOption16(StoreOverlay& memory, uint32_t to, uint32_t from, uint32_t limit, bool force)
     {
+        // The same for a number of 16 bits
         uint16_t value = memory.Load16(from);
         if (value > limit ? force : (value != 0 || force))
             memory.Store16(to, value > limit ? 0 : value);
@@ -70,15 +63,17 @@ namespace
 
     void CopyOptionS8(StoreOverlay& memory, uint32_t to, uint32_t from, bool force)
     {
+        // -3 and up are allowed; -2 means "unchanged" here (0xFE is -2 in 8 bits)
         int8_t option = int8_t(memory.Load8(from));
         if (option >= -3 ? force || option != -2 : force)
             memory.Store8(to, option >= -3 ? uint8_t(option) : 0xFE);
     }
 
-    // The bodies of the five trait copies (82265A98, 82265ED8 with its LR
-    // and 96-byte frame at sp, 82266558, 82266698, 82266828).
+    // The five groups of a player's settings, each with its own copy function. With "force" all are copied, or
+    // else only those that are set
     void WeaponTraits(StoreOverlay& memory, uint32_t to, uint32_t from, bool force)
     {
+        // Which byte, and the highest number it can have. The order is the original's
         const uint32_t options[][2] = { { 0, 12 }, { 1, 9 }, { 2, 5 }, { 4, 5 }, { 3, 2 } };
         for (const auto& option : options)
             CopyOption8(memory, to + option[0], from + option[0], option[1], force);
@@ -87,8 +82,10 @@ namespace
     }
     void SpawnTraits(StoreOverlay& memory, uint32_t sp, uint32_t lr, uint32_t to, uint32_t from, bool force)
     {
+        // The original leaves these on the stack: where it returns to, and where the stack was
         memory.Store32(sp - 8, lr);
         memory.Store32(sp - 96, sp);
+        // The number before "force" is the highest value that the option can have
         CopyOption8(memory, to + 4, from + 4, 12, force);
         CopyOptionS8(memory, to + 2, from + 2, force);
         CopyOptionS8(memory, to + 3, from + 3, force);
@@ -96,6 +93,7 @@ namespace
         for (uint32_t offset : { 6u, 5u, 7u })
             CopyOption8(memory, to + offset, from + offset, 2, force);
     }
+    // How much a player can take: shield and health
     void ShieldTraits(StoreOverlay& memory, uint32_t to, uint32_t from, bool force)
     {
         CopyOption8(memory, to + 0, from + 0, 10, force);
@@ -103,20 +101,22 @@ namespace
         CopyOption8(memory, to + 2, from + 2, 3, force);
         memory.Store8(to + 3, 0);
     }
+    // How a player moves: speed, how strongly they are pulled down, and whether they can use vehicles
     void MovementTraits(StoreOverlay& memory, uint32_t to, uint32_t from, bool force)
     {
         const uint32_t limits[] = { 4, 3, 4, 13 };
         for (uint32_t i = 0; i < 4; i++)
             CopyOption8(memory, to + i, from + i, limits[i], force);
     }
+    // What a player sees on the motion tracker
     void SensorTraits(StoreOverlay& memory, uint32_t to, uint32_t from, bool force)
     {
         CopyOption16(memory, to + 0, from + 0, 4, force);
         CopyOption16(memory, to + 2, from + 2, 7, force);
     }
 
-    // An s8 team-like option: 0 and up, -1, -2 ("unchanged") and -3 are
-    // valid; -2 is only stored with force, which also turns others into -2.
+    // An s8 team-like option: 0 and up, -1, -2 ("unchanged") and -3 are valid; -2 is only stored with force, which
+    // also turns others into -2.
     void SetOptionS8(GuestStores& stores, uint32_t to, uint32_t value, bool force)
     {
         int8_t option = int8_t(value);
@@ -130,45 +130,61 @@ namespace
     }
 }
 
-// trait_byte_2_set / trait_byte_3_set(r3 traits, r4 s8 value, r5 bool
-// force) -> r3 as it came (names unconfirmed).
+// Sets the trait at +2 (a number from -3 up). See SetOptionS8 above.
+//   In:  r3 traits; r4 the number; r5 1 to force it
+//   Out: r3 as it came
+// (name unconfirmed)
 H3_REPLACE_STORES(82266410, trait_byte_2_set, {
     SetOptionS8(stores, ctx.r3.u32 + 2, ctx.r4.u32, (ctx.r5.u32 & 0xFF) != 0);
     return ctx.r3.u32;
 })
+
+// The same for the trait at +3.
+//   In:  r3 traits; r4 the number; r5 1 to force it
+//   Out: r3 as it came
+// (name unconfirmed)
 H3_REPLACE_STORES(822664D8, trait_byte_3_set, {
     SetOptionS8(stores, ctx.r3.u32 + 3, ctx.r4.u32, (ctx.r5.u32 & 0xFF) != 0);
     return ctx.r3.u32;
 })
 
-// shield_traits_copy(r3 to, r4 from, r5 bool force) -> r3 as it came:
-// three options (at most 10, 5, 3), byte +3 = 0 (name unconfirmed).
+// Copies the traits about shields and health, and checks them.
+//   In:  r3 to; r4 from; r5 1 to force them
+//   Out: r3 as it came
+// (name unconfirmed)
 H3_REPLACE_STORES(82266558, shield_traits_copy, {
     StoreOverlay memory(stores);
     ShieldTraits(memory, ctx.r3.u32, ctx.r4.u32, (ctx.r5.u32 & 0xFF) != 0);
     return ctx.r3.u32;
 })
 
-// movement_traits_copy(r3 to, r4 from, r5 bool force) -> r3 as it came:
-// four options (at most 4, 3, 4, 13) (name unconfirmed).
+// Copies the traits about moving (speed, jumping...), and checks them.
+//   In:  r3 to; r4 from; r5 1 to force them
+//   Out: r3 as it came
+// (name unconfirmed)
 H3_REPLACE_STORES(82266698, movement_traits_copy, {
     StoreOverlay memory(stores);
     MovementTraits(memory, ctx.r3.u32, ctx.r4.u32, (ctx.r5.u32 & 0xFF) != 0);
     return ctx.r3.u32;
 })
 
-// sensor_traits_copy(r3 to, r4 from, r5 bool force) -> r3 as it came: two
-// u16 options (at most 4, 7) (name unconfirmed).
+// Copies the traits about the motion sensor (the radar), and checks them.
+//   In:  r3 to; r4 from; r5 1 to force them
+//   Out: r3 as it came
+// (name unconfirmed)
 H3_REPLACE_STORES(82266828, sensor_traits_copy, {
     StoreOverlay memory(stores);
     SensorTraits(memory, ctx.r3.u32, ctx.r4.u32, (ctx.r5.u32 & 0xFF) != 0);
     return ctx.r3.u32;
 })
 
-// player_traits_set_defaults(r3 traits (28 bytes)) -> r3 as it came (name
-// unconfirmed).
+// Fills a player's traits with the normal rules of the game.
+//   In:  r3 traits (28 bytes)
+//   Out: r3 as it came
+// (name unconfirmed)
 H3_REPLACE_STORES(822669C0, player_traits_set_defaults, {
     uint32_t traits = ctx.r3.u32;
+    // Eight bytes, a number of 16 bits, fourteen bytes and two more numbers. 0xFF is -1
     const uint8_t first[] = { 4, 7, 1, 2, 2, 0, 0, 0 };
     for (uint32_t i = 0; i < 8; i++)
         stores.Store8(traits + i, first[i]);
@@ -176,19 +192,24 @@ H3_REPLACE_STORES(822669C0, player_traits_set_defaults, {
     const uint8_t second[] = { 0xFF, 0xFF, 6, 2, 1, 1, 5, 3, 3, 0, 1, 2, 1, 1 };
     for (uint32_t i = 0; i < 14; i++)
         stores.Store8(traits + 10 + i, second[i]);
+    // Both of these are 16-bit numbers
     stores.Store16(traits + 24, 3);
     stores.Store16(traits + 26, 3);
     return traits;
 })
 
-// option_flags_copy(r3 to, r4 from) -> r3 as it came: u16 +2 when at most
-// 2, then bits 0-4 of u16 +0 one at a time (name unconfirmed).
+// Copies a setting with five yes / no answers and one choice.
+//   In:  r3 to; r4 from {+0 the answers, one bit each; +2 the choice, 0 to 2}
+//   Out: r3 as it came
+// (name unconfirmed)
 H3_REPLACE_STORES(82264418, option_flags_copy, {
     StoreOverlay memory(stores);
     uint32_t to = ctx.r3.u32, from = ctx.r4.u32;
     uint16_t kind = memory.Load16(from + 2);
+    // A choice above 2 isn't allowed: leave the old one
     if (kind <= 2)
         memory.Store16(to + 2, kind);
+    // The original copies the bits one by one, and stores each time
     for (uint32_t bit = 1; bit <= 16; bit <<= 1)
     {
         bool set = (memory.Load16(from) & bit) != 0;
@@ -198,36 +219,41 @@ H3_REPLACE_STORES(82264418, option_flags_copy, {
     return to;
 })
 
-// player_event_slot_take(r3 player, r4 byte kind) -> the event's number
-// or -1 (no multiplayer engine, no player): the first of the player's
-// eight 8-byte slots (+808) that is free or older than 60 seconds, else
-// the oldest, gets the engine globals' next number (+63908), the kind and
-// the time. Saves r30 / r31 (name unconfirmed).
+// Takes a place in a player's list of eight recent events (somebody shot them, for example).
+//   In:  r3 player, or NONE; r4 kind of event
+//   Out: r3 = the event's number, or -1 without a player or outside multiplayer
+// (name unconfirmed)
 H3_REPLACE_STORES(82276BA8, player_event_slot_take, {
+    // The original leaves two registers on the stack
     stores.Store64(ctx.r1.u32 - 16, ctx.r30.u64);
     stores.Store64(ctx.r1.u32 - 8, ctx.r31.u64);
     uint32_t engine = objects::TlsSlot(ctx, tls::kGameEngineGlobals);
     int32_t kind = int32_t(Load32(engine + 0x13D4C));
+    // Is there a multiplayer game going on?
     if (kind < 1 || kind > 10 || Load32(kGameEngines + uint32_t(kind) * 4) == 0 || ctx.r3.u32 == kNone)
         return kNone;
     uint32_t player = Load32(objects::TlsSlot(ctx, tls::kPlayers) + kDataOffset) + (ctx.r3.u32 & 0xFFFF) * 880;
     uint32_t time = objects::TlsSlot(ctx, tls::kGameTimeGlobals), now = Load32(time + 12);
+    // Events older than a minute can go (ticks per second times 60)
     int32_t limit = LoadS16(time + 4) * 60, oldest = 0;
     uint32_t chosen = 0;
     for (uint32_t i = 0; i < 8; i++)
     {
         int32_t age = int32_t(now - Load32(player + 808 + i * 8 + 4));
+        // This place is free, or its event is too old
         if (Load16(player + 808 + i * 8) == 0xFFFF || age > limit)
         {
             chosen = i;
             break;
         }
+        // Remember the oldest, for the case that there is no better one
         if (age > oldest)
         {
             chosen = i;
             oldest = age;
         }
     }
+    // Every event gets a number of its own
     uint32_t counter = engine + 65536 - 1628;
     uint16_t number = Load16(counter);
     stores.Store16(counter, uint16_t(number + 1));
@@ -237,10 +263,10 @@ H3_REPLACE_STORES(82276BA8, player_event_slot_take, {
     return number;
 })
 
-// countdown_bytes_update(r3 record) -> r3 as it came: s8 +21 counts down;
-// at 0 the pending byte +22 moves to +20 and the count restarts at half a
-// second of ticks, or without one +20 and +21 become 0 (name
-// unconfirmed).
+// Counts a short timer down, and then shows the next thing that waits. See CountdownBytesUpdate in game_time.
+//   In:  r3 record {+20 what is shown, +21 ticks left, +22 what comes next}
+//   Out: r3 as it came
+// (name unconfirmed)
 H3_REPLACE_STORES(8212CD58, countdown_bytes_update, {
     StoreOverlay memory(stores);
     if (!h3::native::game::CountdownBytesUpdate(memory, ctx, ctx.r1.u32, ctx.r3.u32))
@@ -248,10 +274,13 @@ H3_REPLACE_STORES(8212CD58, countdown_bytes_update, {
     return ctx.r3.u32;
 })
 
-// vector3d_blend_normalize(r3 a, r4 b, f1 t, r6 out) -> r3 as it came:
-// a x (1.0 - t) + b x t, then over its length unless that is 0.0 (name
-// unconfirmed).
+// Mixes two directions, and makes the result one long.
+//   In:  r3 a; r4 b; f1 how much of b, 0 to 1; r6 where to put the result
+//   Out: r3 as it came
+// (name unconfirmed)
 H3_REPLACE_STORES(8219CC18, vector3d_blend_normalize, {
+    // This version only knows the maths with very small numbers kept: let the original function handle the other
+    // case
     if (ppc::FlushModeOn())
         return std::nullopt;
     StoreOverlay memory(stores);
@@ -260,17 +289,21 @@ H3_REPLACE_STORES(8219CC18, vector3d_blend_normalize, {
     double t = ctx.f1.f64, one = real(kRealOne), rest = Single(one - t);
     for (uint32_t i = 0; i < 12; i += 4)
     {
+        // a * (1 - t) + b * t, for x, y and z
         double value = Single(real(a + i) * rest + Single(real(b + i) * t));
         if (std::isnan(value))
             return std::nullopt;
         memory.Store32(out + i, SingleBits(value));
     }
     double x = real(out + 0), y = real(out + 4), z = real(out + 8);
+    // The length, squared
     double squared = Single(y * y);
     squared = Single(x * x + squared);
     squared = Single(z * z + squared);
+    // A length of 0 can't be made 1
     if (squared == real(kRealZero))
         return ctx.r3.u32;
+    // Divide each number by the length
     double scale = Single(one / Single(std::sqrt(squared)));
     if (std::isnan(scale))
         return std::nullopt;
@@ -285,13 +318,16 @@ H3_REPLACE_STORES(8219CC18, vector3d_blend_normalize, {
     return ctx.r3.u32;
 })
 
-// changed_bit_iterator_next(r3 iterator {word, words, bits}, r4 masks, r5
-// out index) -> bool: the next set bit of a word combined from six masks
-// (+4, +12, +20, +28, +36, +44 of r4); out = its index. Saves r29-r31 and
-// LR without a frame (name unconfirmed).
+// Goes on to the next bit in a comparison of six sets of bits: which pieces of a level have to be loaded or
+// dropped.
+//   In:  r3 cursor {+0 word, +4 how many words, +8 bits left in the present one}; r4 the six sets; r5 where to put
+//        it
+//   Out: r3 = 1 and the bit's number, or 0 when there are no more
+// (name unconfirmed)
 H3_REPLACE_STORES(82087F58, changed_bit_iterator_next, {
     StoreOverlay memory(stores);
     uint32_t sp = ctx.r1.u32, iterator = ctx.r3.u32, masks = ctx.r4.u32;
+    // The original leaves its registers on the stack; so do we
     const PPCRegister* registers[] = { &ctx.r29, &ctx.r30, &ctx.r31 };
     for (uint32_t i = 0; i < 3; i++)
     {
@@ -301,6 +337,7 @@ H3_REPLACE_STORES(82087F58, changed_bit_iterator_next, {
     memory.Store32(sp - 8, uint32_t(ctx.lr));
     uint32_t word = memory.Load32(iterator), bits = memory.Load32(iterator + 8);
     int32_t words = int32_t(memory.Load32(iterator + 4));
+    // The present word is used up: look for the next one with bits in it
     if (bits == 0)
     {
         auto mask = [&](uint32_t offset) { return memory.Load32(memory.Load32(masks + offset) + word * 4); };
@@ -311,6 +348,7 @@ H3_REPLACE_STORES(82087F58, changed_bit_iterator_next, {
             memory.Store32(iterator, ++word);
             if (int32_t(word) >= words)
                 break;
+            // Put the six sets together. (`&` is "both", `|` is "either", `^` is "different", `~` is "not")
             uint32_t a = mask(4), b = mask(12), e = mask(20), c = mask(28), d = mask(36), f = mask(44);
             uint32_t outside = a & ~b, kept = ((c & b) | outside) & d;
             bits = ((kept & b) ^ f) | ((b & e) ^ f);
@@ -322,29 +360,39 @@ H3_REPLACE_STORES(82087F58, changed_bit_iterator_next, {
     if (int32_t(word) >= int32_t(memory.Load32(iterator + 4)))
         return 0;
     bits = memory.Load32(iterator + 8);
+    // `bits & (bits - 1)` drops the lowest bit that is on; `bits & -bits` keeps only that one
     memory.Store32(iterator + 8, bits & (bits - 1));
     uint32_t lowest = bits & (0u - bits);
+    // Its number: 32 for each word before, and its place in the word
     memory.Store32(ctx.r5.u32, word * 32 - uint32_t(std::countl_zero(lowest)) + 31);
     return 1;
 })
 
-// stacked_entry_push() -> the next 20-byte entry (0x8275BFE0); the count
-// goes up. stacked_entry_pop() -> r3 as it came: down (names
-// unconfirmed).
+// Takes the next entry of a small stack (20 bytes each).
+//   In:  nothing
+//   Out: r3 = the entry
+// (name unconfirmed: what the stack is for isn't known)
 H3_REPLACE_STORES(821BA870, stacked_entry_push, {
     uint32_t count = Load32(kStackedCount);
     stores.Store32(kStackedCount, count + 1);
     return kStackedEntries + count * 20;
 })
+
+// Gives the last entry of that stack back.
+//   In:  nothing
+//   Out: r3 as it came
+// (name unconfirmed)
 H3_REPLACE_STORES(821BA8B0, stacked_entry_pop, {
     stores.Store32(kStackedCount, Load32(kStackedCount) - 1);
     return ctx.r3.u32;
 })
 
-// main_suspend_count_change(r3 bool up) -> r3 as it came: +120 of the
-// main loop's globals up or down, from the main thread only (TLS 116 ==
-// 1) while 0x82949AF0 is set (name unconfirmed).
+// Counts how many things want the main loop to pause: one more, or one less.
+//   In:  r3 1 for one more, 0 for one less
+//   Out: r3 as it came
+// (name unconfirmed)
 H3_REPLACE_STORES(821A9C08, main_suspend_count_change, {
+    // Sometimes only the main thread (number 1) may do this
     if (Load32(kMainThreadOnly) != 0 && objects::TlsSlot(ctx, tls::kThreadIndex) != 1)
         return ctx.r3.u32;
     uint32_t count = Load32(kMainGlobals + 120);
@@ -352,10 +400,12 @@ H3_REPLACE_STORES(821A9C08, main_suspend_count_change, {
     return ctx.r3.u32;
 })
 
-// main_reason_bit_set(r3 bit) -> r3 as it came: a bit of the mask at
-// 0x828A1ED8 joins +108 and leaves +112; byte +82 = whether any of +100,
-// +104, +108, +112 has bits (name unconfirmed).
+// Notes for the main loop that a piece of the level (BSP) has to be dropped, and no longer to be loaded.
+//   In:  r3 which one
+//   Out: r3 as it came
+// (name unconfirmed)
 H3_REPLACE_STORES(821A9DA8, main_reason_bit_set, {
+    // Only those in the mask at 0x828A1ED8 count
     uint32_t bit = objects::ShiftBit(ctx.r3.u32) & Load32(kReasonMask);
     if (bit == 0)
         return ctx.r3.u32;
@@ -363,55 +413,63 @@ H3_REPLACE_STORES(821A9DA8, main_reason_bit_set, {
     uint32_t set = Load32(kMainGlobals + 108) | bit, waiting = Load32(kMainGlobals + 112) & ~bit;
     stores.Store32(kMainGlobals + 108, set);
     stores.Store32(kMainGlobals + 112, waiting);
+    // +82 says whether there is anything to do at all
     bool any = Load32(kMainGlobals + 100) != 0 || Load32(kMainGlobals + 104) != 0 || set != 0 || waiting != 0;
     stores.Store8(kMainGlobals + 82, any ? 1 : 0);
     return ctx.r3.u32;
 })
 
-// nonce_slot_clear_if_equal(r3 session, r4 slot, r5 8 bytes) -> r3 as it
-// came: the 16-byte slot at +0x68338 whose first 8 bytes equal them is
-// zeroed (its last word twice, as the original does) (name unconfirmed).
+// Clears a slot of a session if it has a certain number in it. (A "nonce" is a number that is used only once, so that
+// nobody can send an old message again.)
+//   In:  r3 session; r4 which slot (16 bytes each); r5 address of the number (8 bytes)
+//   Out: r3 as it came
+// (name unconfirmed)
 H3_REPLACE_STORES(823CEF48, nonce_slot_clear_if_equal, {
     uint32_t slot = ctx.r3.u32 + (ctx.r4.u32 << 4) + 0x70000 - 31944;
+    // Compare it byte by byte
     for (uint32_t i = 0; i < 8; i++)
         if (Load8(ctx.r5.u32 + i) != Load8(slot + i))
             return ctx.r3.u32;
     for (uint32_t i = 0; i < 16; i += 4)
         stores.Store32(slot + i, 0);
+    // The original clears the last word twice
     stores.Store32(slot + 12, 0);
     return ctx.r3.u32;
 })
 
-// weapon_traits_copy(r3 to, r4 from, r5 bool force) -> r3 as it came:
-// options +0, +1, +2, +4, +3 (at most 12, 9, 5, 5, 2), bytes +5 to +7 = 0
-// (name unconfirmed).
+// Copies the traits about weapons and damage, and checks them.
+//   In:  r3 to; r4 from; r5 1 to force them
+//   Out: r3 as it came
+// (name unconfirmed)
 H3_REPLACE_STORES(82265A98, weapon_traits_copy, {
     StoreOverlay memory(stores);
     WeaponTraits(memory, ctx.r3.u32, ctx.r4.u32, (ctx.r5.u32 & 0xFF) != 0);
     return ctx.r3.u32;
 })
 
-// spawn_traits_copy(r3 to, r4 from, r5 bool force) -> r3 as it came:
-// option +4 (at most 12), the s8 ones +2 and +3, u16 +0 and +6, +5, +7 (at
-// most 2). LR and the 96-byte frame recorded (name unconfirmed).
+// Copies the traits about what one starts with (weapons, grenades), and checks them.
+//   In:  r3 to; r4 from; r5 1 to force them
+//   Out: r3 as it came
+// (name unconfirmed)
 H3_REPLACE_STORES(82265ED8, spawn_traits_copy, {
     StoreOverlay memory(stores);
     SpawnTraits(memory, ctx.r1.u32, uint32_t(ctx.lr), ctx.r3.u32, ctx.r4.u32, (ctx.r5.u32 & 0xFF) != 0);
     return ctx.r3.u32;
 })
 
-// player_traits_copy(r3 to, r4 optional from, r5 bool force) -> to + 24,
-// or r3 as it came without a source: the five groups of the 28 bytes copied
-// (+0 weapon, +8 spawn, +16 shield, +20 movement, +24 sensor traits);
-// without a source and forced, all 0 but +10 / +11 = -2. LR, r31 and the
-// 96-byte frame recorded (name unconfirmed).
+// Copies all traits of a player, and checks them.
+//   In:  r3 to; r4 from, or 0 to only clear them; r5 1 to force them
+//   Out: r3 = the last group's address, or as it came without a source
+// (name unconfirmed)
 H3_REPLACE_STORES(82266A50, player_traits_copy, {
     StoreOverlay memory(stores);
     uint32_t sp = ctx.r1.u32, frame = sp - 96, to = ctx.r3.u32, from = ctx.r4.u32;
     bool force = (ctx.r5.u32 & 0xFF) != 0;
+    // The original leaves these on the stack: a register it needs, where it returns to, and where the stack was
     stores.Store64(sp - 16, ctx.r31.u64);
     memory.Store32(sp - 8, uint32_t(ctx.lr));
     memory.Store32(frame, sp);
+    // The five groups, one after the other
     if (from != 0)
     {
         WeaponTraits(memory, to, from, force);
@@ -421,6 +479,7 @@ H3_REPLACE_STORES(82266A50, player_traits_copy, {
         SensorTraits(memory, to + 24, from + 24, force);
         return to + 24;
     }
+    // No source: "unchanged" everywhere, which is 0, or -2 (0xFE) for two of them. Three are numbers of 16 bits
     for (uint32_t i = 0; i < 28 && force; i++)
         if (i == 8 || i == 24 || i == 26)
             memory.Store16(to + i++, 0);

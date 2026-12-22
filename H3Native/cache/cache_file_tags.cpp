@@ -1,24 +1,23 @@
-// Loading and unloading a map's tags, decompiled in place (docs/ROADMAP.md
-// 6.3): cache_files.c's tag load and unload. What they call (header read
-// and checks, the physical allocator, the DVD/HDD read, SHA-1 and RSA,
-// progress and error UI) is still recompiled and called as such
-// (guest_call.h).
+// Loading and unloading the definitions ("tags") of a level.
 //
-//   sub_821A11D0  cache_file_tags_load(scenario path) -> bool
+// This replaces two of the game's functions:
+//   sub_821A11D0  cache_file_tags_load(path of the level), gives 1 or 0
 //   sub_821A17E8  cache_file_tags_unload()
 //
-// The cache file globals (kGlobals):
-//   +0       u8      tags loaded
-//   +4       u32     the tag section's memory (physical allocation)
-//   +16      12 KB   the map's header (cache/cache_file.h has the layout)
-//   +0x3010  u32     the loaded tag index header (in the tag section)
+// What they call is still the game's own code: reading from the disc, getting memory, checking the signature,
+// telling the player that something is wrong.
 //
-// After a load the native tag cache converts the whole map
-// (tags::OnTagsLoaded); an unload drops it. H3_ORIGINAL=cache_file_tags
-// runs the recompiled pair instead (both or neither: they share state).
+// What the game knows about the loaded file (kGlobals):
+//   +0       whether it is loaded
+//   +4       where the definitions are in the memory
+//   +16      the beginning of the file (12 KB; cache/cache_file.h explains it)
+//   +0x3010  where the tag table is
 //
-// Checked: the Sierra 117 film replays tick for tick the same as with the
-// originals, and H3_CHECK_TAGS compares the loaded index with the file.
+// After loading, our own copies of all definitions are made (tags/tag_cache.h); after unloading they are dropped.
+// H3_ORIGINAL=cache_file_tags runs both originals instead. (One alone wouldn't work.)
+//
+// Checked with a whole film of the first level, which plays just as with the originals. H3_CHECK_TAGS=1 compares
+// the loaded table with the file.
 
 #include "guest_call.h"
 #include "memory.h"
@@ -56,15 +55,15 @@ namespace h3::native::cache
 {
     namespace
     {
-        // The cache file globals and offsets in them.
-        constexpr uint32_t kGlobals = 0x82945F50;
+        // What the game knows about the loaded file, and where it is in there
+        constexpr uint32_t kGlobals = 0x82945F50;  // the loaded level's file: whether it is loaded, +4 where its definitions are, +40 how large that is
         constexpr uint32_t kLoaded = 0;            // u8
         constexpr uint32_t kTagMemory = 4;         // u32
         constexpr uint32_t kHeader = 16;           // the map's header
         constexpr uint32_t kHeaderBytes = 12288;
         constexpr uint32_t kTagIndex = 12304;      // u32: the loaded tag index header
 
-        // Header fields (cache_file.h).
+        // Where things are at the beginning of the file (cache_file.h has the list)
         constexpr uint32_t kHeaderTagIndex = 0x10;
         constexpr uint32_t kHeaderTagSectionOffset = 0x14;
         constexpr uint32_t kHeaderTagSectionSize = 0x18;
@@ -74,7 +73,7 @@ namespace h3::native::cache
         constexpr uint32_t kHeaderSignature = 0x36C;   // 256-byte RSA signature
         constexpr uint32_t kPartitionCount = 6;
 
-        // Tag index header (cache_file.h).
+        // The same for the tag table
         constexpr uint32_t kIndexTagCount = 0x08;
         constexpr uint32_t kIndexTagTable = 0x0C;
         constexpr uint32_t kIndexGlobalCount = 0x10;
@@ -84,13 +83,13 @@ namespace h3::native::cache
         constexpr uint32_t kIndexMagic = 0x24;
         constexpr uint32_t kTagsMagic = 0x74616773;    // 'tags'
 
-        // What a load publishes.
+        // What the rest of the game gets to know after loading
         constexpr uint32_t kTagTable = 0x827CFF0C;        // u32: the tag table (tag_get reads it)
-        constexpr uint32_t kTagTableDescriptor = 0x829DF558;     // +8 kind, +12 address
+        constexpr uint32_t kTagTableDescriptor = 0x829DF558;  // the description of the tag table
         constexpr uint32_t kTagTableDescriptorKind = 0x00475449;  // "GTI"
-        constexpr uint32_t kTagTableDescriptorPointer = 0x828C29B4;
-        constexpr uint32_t kScenarioDatum = 0x8274B794;
-        constexpr uint32_t kGlobalsDatum = 0x8274B798;
+        constexpr uint32_t kTagTableDescriptorPointer = 0x828C29B4;  // where the description of the tag table is
+        constexpr uint32_t kScenarioDatum = 0x8274B794;  // number of the level's file in the tag table
+        constexpr uint32_t kGlobalsDatum = 0x8274B798;  // number of the file with the game's globals in the tag table
         constexpr uint32_t kGlobalsTag = 0x827CF604;     // u32: 'matg' data address
         constexpr uint32_t kScenarioTag = 0x827CFF08;    // u32: 'scnr' data address
         constexpr uint32_t kGlobalsReference = 1272;     // a datum in 'matg' (whose tag's +80, +84 are copied)
@@ -98,7 +97,7 @@ namespace h3::native::cache
         constexpr uint32_t kScnr = 0x73636E72, kMatg = 0x6D617467;
         constexpr uint32_t kNone = 0xFFFFFFFF;
 
-        // Physical allocation of the tag section: kind 5, read-write.
+        // How the memory is wanted: of kind 5, for reading and writing
         constexpr uint32_t kAllocationKind = 5;
         constexpr uint32_t kPageReadWrite = 4;
         constexpr uint32_t kPageReadOnlyProtect = 1028;  // the tag index's partition, after the load
@@ -106,9 +105,9 @@ namespace h3::native::cache
         constexpr uint32_t kReadKindTags = 2;
         constexpr uint32_t kPageSize = 4096;
 
-        // Loading progress (UI).
-        constexpr uint32_t kProgress = 0x827DB5EC;  // +12 u8 enabled, +16 u32 stage
-        // The signature check's work buffer (13,680 bytes, sub_821A1060).
+        // How far the loading has come, for the display
+        constexpr uint32_t kProgress = 0x827DB5EC;  // how far the loading has come
+        // Room for checking the file's signature
         constexpr uint32_t kWorkHeader = 0;          // the header copy (12 KB)
         constexpr uint32_t kWorkVerified = 12288;    // u8
         constexpr uint32_t kWorkRegionSizes = 12292; // 3 x u32, then 3 x u32 addresses
@@ -120,27 +119,26 @@ namespace h3::native::cache
         constexpr uint32_t kRegions = 3;
         constexpr uint32_t kDigestBytes = 20;
         constexpr uint32_t kHashChunk = 1 << 20;
-        // Failure reporting.
+        // Telling somebody when it goes wrong
         constexpr uint32_t kReportFailures = 0x82949AF0;  // u32: nonzero to report
         constexpr uint32_t kTlsGameState = 116, kTlsError = 152;
         constexpr uint32_t kQuietState = 3;
         constexpr uint32_t kErrorReportBytes = 160;
-        // Something the previous map left open (closed before and after).
-        constexpr uint32_t kPendingHandle = 0x829DB9B0;
-        // Interop definitions: +44 the unregister callback.
-        constexpr uint32_t kInteropDefinitions = 0x82746030;
+        // Something that the level before has left open
+        constexpr uint32_t kPendingHandle = 0x829DB9B0;  // a file that still has to be closed
+        // Things that the graphics chip knows about: +44 the function that makes it forget one
+        constexpr uint32_t kInteropDefinitions = 0x82746030;  // for each kind of data, where its description is
         constexpr uint32_t kInteropUnregister = 44;
 
-        // Guest memory word access (big-endian, through GuestRef).
+        // Read and write a word in the game's memory
         uint32_t Load32(uint32_t address) { return GuestRef<uint32_t>(address); }
         void Store32(uint32_t address, uint32_t value) { GuestRef<uint32_t>(address) = value; }
-        // A field of the loaded map's header (copied into the cache file globals).
+        // Something from the beginning of the loaded file
         uint32_t Header(uint32_t field) { return Load32(kGlobals + kHeader + field); }
-        // A TLS slot of the calling thread (r13 points at its TLS block).
+        // A place in the current thread's own list of addresses. r13 always points to that list
         uint32_t Tls(PPCContext& ctx, uint32_t slot) { return Load32(Load32(ctx.r13.u32) + slot); }
 
-        // A global tag's datum by group, or NONE (the last match wins, as in
-        // the original's loop).
+        // Finds a definition that there is only one of, by its kind; or NONE
         uint32_t FindGlobalTag(uint32_t index, uint32_t group)
         {
             uint32_t datum = kNone;
@@ -152,34 +150,39 @@ namespace h3::native::cache
             return datum;
         }
 
-        // A tag's data address from the tag table by slot (no salt check).
+        // Where a definition's data is (without checking the salt)
         uint32_t TagAddress(uint32_t table, uint32_t datum) { return Load32(table + (datum & 0xFFFF) * 8 + 4); }
 
-        // Hashes the header copy and the tag section's two halves, signs the
-        // three digests' digest against the header's signature. True if it
-        // verifies (the work buffer's flag is set too).
+        // Checks that nobody has changed the file: works out a checksum of its beginning and of both halves of
+        // the definitions (SHA-1), and compares it with the file's signature
         bool VerifySignature(PPCContext& ctx, uint8_t* base)
         {
             Call(ctx, base, sub_821A9940);
+            // Memory to work in, for the length of this function
             uint32_t work = Call(ctx, base, sub_821A1060);
             if (!work)
                 return false;
             uint32_t digests = work + kWorkDigests;
             GuestRef<uint8_t>(work + kWorkVerified) = 0;
+            // The original fills it with these patterns first, so that memory that was never written is easy to see.
+            // So do we
             memset(GuestPtr<uint8_t>(digests), 0xBB, kRegions * kDigestBytes);
             for (uint32_t i = 0; i < kDigestBytes; i += 4)
                 Store32(work + kWorkDigest + i, 0xCCCCCCCC);
             memset(GuestPtr<uint8_t>(work + kWorkSignature), 0xDD, 256);
+            // The beginning of the file is checked as well
             memcpy(GuestPtr<uint8_t>(work + kWorkHeader), GuestPtr<uint8_t>(kGlobals + kHeader), kHeaderBytes);
             Call(ctx, base, sub_821F5E98, work + kWorkHeader);
 
-            // Regions: the header copy, partitions 0-2, partitions 3-5.
+            // What the checksums are of: the beginning of the file, and the pieces 0 to 2 and 3 to 5
             uint32_t partitionSize[kPartitionCount];
             for (uint32_t p = 0; p < kPartitionCount; p++)
                 partitionSize[p] = Header(kHeaderPartitions + p * 8 + 4);
             uint32_t tagMemory = Load32(kGlobals + kTagMemory);
+            // The sizes of the two halves
             uint32_t low = partitionSize[0] + partitionSize[1] + partitionSize[2];
             uint32_t high = partitionSize[3] + partitionSize[4] + partitionSize[5];
+            // So there are three regions, each with a size and an address
             uint32_t sizes[kRegions] = { kHeaderBytes, low, high };
             uint32_t addresses[kRegions] = { work + kWorkHeader, tagMemory, tagMemory + low };
             for (uint32_t i = 0; i < kRegions; i++)
@@ -187,12 +190,14 @@ namespace h3::native::cache
                 Store32(work + kWorkRegionSizes + i * 4, sizes[i]);
                 Store32(work + kWorkRegionAddresses + i * 4, addresses[i]);
             }
+            // Work out the checksum (SHA-1) of each region
             for (uint32_t i = 0; i < kRegions; i++)
             {
                 int32_t remaining = int32_t(Load32(work + kWorkRegionSizes + i * 4));
                 uint32_t at = Load32(work + kWorkRegionAddresses + i * 4);
                 if (!(Call(ctx, base, sub_8219F0C0, work + kWorkSha, 1024, 1) & 0xFF))
                     continue;
+                // In small pieces, with a break after each: that way the loading screen keeps moving
                 while (remaining > 0)
                 {
                     int32_t chunk = remaining > int32_t(kHashChunk) ? int32_t(kHashChunk) : remaining;
@@ -203,17 +208,20 @@ namespace h3::native::cache
                 }
                 Call(ctx, base, sub_8259E500, work + kWorkSha, digests + i * kDigestBytes);
             }
+            // Then one checksum over the three checksums. That is the one that was signed
             Call(ctx, base, sub_8219F058, digests, kRegions * kDigestBytes, 1, work + kWorkDigest);
+            // The signature is in the file's header. Only the makers of the game could make one that fits
             memcpy(GuestPtr<uint8_t>(work + kWorkSignature), GuestPtr<uint8_t>(kGlobals + kHeader + kHeaderSignature), 256);
             Call(ctx, base, sub_821A9940);
             work = Call(ctx, base, sub_821A1060);
+            // Does the signature fit the checksum?
             bool verified = Call(ctx, base, sub_8219F1D0, work + kWorkDigest, work + kWorkSignature) & 0xFF;
             if (verified)
                 GuestRef<uint8_t>(work + kWorkVerified) = 1;
             return verified;
         }
 
-        // Closes what kPendingHandle holds, if anything.
+        // Closes what is still open
         void ClosePending(PPCContext& ctx, uint8_t* base)
         {
             if (Load32(kPendingHandle) != kNone)
@@ -223,55 +231,59 @@ namespace h3::native::cache
             }
         }
 
-        // cache_file_tags_load: reads and verifies the map's header (its build
-        // must be one this executable accepts), allocates the tag section and
-        // reads it, checks the tag index and write-protects the partitions,
-        // finds the scenario and copies the globals tag's fields. On failure it
-        // reports the error as the original does (unless quiet), forgets the
-        // tag section (unfreed, as in the original), closes a pending read
-        // and returns false.
+        // Loads a level's definitions. It reads the beginning of the file (does it fit to this version of the
+        // game?), gets memory and reads all definitions into it, checks the table, and protects the memory.
+        // Then it tells the rest of the game where the level and the globals are. When something goes wrong, it
+        // says so like the original, and forgets the memory
         bool LoadTags(PPCContext& ctx, uint8_t* base, uint32_t path)
         {
             bool headerRead = false, ok = false;
             uint32_t scenario = kNone;
             Call(ctx, base, sub_821A19D0);
+            // Read the file's beginning
             if (Call(ctx, base, sub_821F3500, path, kGlobals + kHeader) & 0xFF)
             {
                 headerRead = true;
+                // Is it a level that this version of the game can use?
                 bool accepted = (Call(ctx, base, sub_821A0E60, kGlobals + kHeader, path, 0) & 0xFF) &&
                     GuestRef<uint8_t>(kGlobals + kHeader + kHeaderTracked) &&
                     (Call(ctx, base, sub_821980F0, kGlobals + kHeader + kHeaderBuild) & 0xFF);
                 if (accepted)
                 {
-                    // The tag section: allocate, read.
+                    // Get memory, and read the definitions into it
                     uint32_t size = Header(kHeaderTagSectionSize);
                     uint32_t memory = Call(ctx, base, sub_821AC948, kAllocationKind, 0, size, kPageReadWrite, 0, kNone);
                     Store32(kGlobals + kTagMemory, memory);
                     ok = memory != 0;
+                    // Make the memory writable, so that the file can be read into it
                     Call(ctx, base, sub_82589D30, memory, Header(kHeaderTagSectionSize), kPageReadWrite);
                     if (ok)
                     {
+                        // Files are read in whole pages, so round the size up
                         uint32_t rounded = (size & (kPageSize - 1)) ? (size | (kPageSize - 1)) + 1 : size;
                         bool progress = GuestRef<uint8_t>(kProgress + 12);
+                        // If a loading bar is shown, tell it how much is coming
                         if (progress)
                         {
                             Store32(kProgress + 16, 1);
                             Call(ctx, base, sub_821F0998, rounded);
                         }
+                        // Read the definitions from the file
                         ok = Call(ctx, base, sub_821A1C60, kReadKindTags, Header(kHeaderTagSectionOffset), rounded,
                                  Load32(kGlobals + kTagMemory)) & 0xFF;
+                        // The loading bar is finished with this part
                         if (GuestRef<uint8_t>(kProgress + 12))
                         {
                             Call(ctx, base, sub_821F0998, 0);
                             Store32(kProgress + 16, kNone);
                         }
                     }
+                    // Has the file been changed since it was made?
                     if (ok)
                         ok = VerifySignature(ctx, base);
                     if (ok)
                     {
-                        // The tag index must be inside a partition, have a
-                        // tag table and tags, and the 'tags' magic.
+                        // Is the table in there, does it have entries, and does it end with 'tags'?
                         uint32_t index = Header(kHeaderTagIndex);
                         ok = (Call(ctx, base, sub_821A1A30, index) & 0xFF) && Load32(index + kIndexTagTable) != 0 &&
                             int32_t(Load32(index + kIndexTagCount)) > 0 && Load32(index + kIndexMagic) == kTagsMagic;
@@ -280,20 +292,24 @@ namespace h3::native::cache
                     }
                     if (ok)
                     {
+                        // Nobody should change these definitions any more: make their memory read-only
                         uint32_t partition = kGlobals + kHeader + kHeaderPartitions + kProtectedPartition * 8;
                         Call(ctx, base, sub_82589D30, Load32(partition), Load32(partition + 4), kPageReadOnlyProtect);
                         Call(ctx, base, sub_82589D50, Load32(partition));
+                        // Note where the table is, for everyone who looks up a definition
                         uint32_t index = Load32(kGlobals + kTagIndex);
                         uint32_t table = Load32(index + kIndexTagTable);
                         Store32(kTagTable, table);
                         Store32(kTagTableDescriptor + 8, kTagTableDescriptorKind);
                         Store32(kTagTableDescriptor + 12, table);
                         Store32(kTagTableDescriptorPointer, kTagTableDescriptor);
+                        // Done: the level counts as loaded
                         GuestRef<uint8_t>(kGlobals + kLoaded) = 1;
                         scenario = FindGlobalTag(index, kScnr);
                     }
                 }
             }
+            // Something went wrong. Show the console's "disc is dirty" message, if there was a file at all
             if (!ok)
             {
                 if (headerRead && Load32(kReportFailures) != 0 && Tls(ctx, kTlsGameState) != kQuietState)
@@ -305,45 +321,47 @@ namespace h3::native::cache
                     GuestRef<uint8_t>(error + 1) = 1;
                     Call(ctx, base, sub_8219F408, frame.Address(0));
                 }
-                // (The original forgets the allocation without freeing it.)
+                // (The original only forgets the memory, without giving it back)
                 if (Load32(kGlobals + kTagMemory))
                     Store32(kGlobals + kTagMemory, 0);
                 ClosePending(ctx, base);
             }
+            // Remember which level this is. "None" means there is nothing more to look up
             Store32(kScenarioDatum, scenario);
             if (scenario == kNone)
                 return ok;
 
             uint32_t index = Load32(kGlobals + kTagIndex);
             uint32_t table = Load32(kTagTable);
+            // The two definitions the game asks for all the time are kept at a fixed place: the general settings of
+            // the game and the level itself
             uint32_t globals = FindGlobalTag(index, kMatg);
             Store32(kGlobalsDatum, globals);
             uint32_t globalsTag = TagAddress(table, globals);
             Store32(kGlobalsTag, globalsTag);
             Store32(kScenarioTag, TagAddress(table, scenario));
             uint32_t referenced = Load32(globalsTag + kGlobalsReference);
-            // With no such tag the original reads guest address 80 and 84.
+            // When there is no such definition, the original reads something senseless (at address 80 and 84)
             uint32_t tag = referenced != kNone ? TagAddress(table, referenced) : 0;
             Store32(kGlobalsCopy, Load32(tag + 80));
             Store32(kGlobalsCopy + 4, Load32(tag + 84));
             return true;
         }
 
-        // cache_file_tags_unload: finishes any pending read, clears the
-        // signature check's buffer, the loaded flag and the tag table,
-        // unregisters the map's D3D resources (the index's interop entries),
-        // then forgets the tag section and clears the header and index.
+        // The level is over: waits until nothing is being read any more, forgets the table, and lets the graphics
+        // chip forget what belongs to the level
         void UnloadTags(PPCContext& ctx, uint8_t* base)
         {
             ClosePending(ctx, base);
             Call(ctx, base, sub_821A19D0);
             GuestRef<uint8_t>(kGlobals + kLoaded) = 0;
             Store32(kTagTable, 0);
-            // Unregister the map's D3D resources (index rereads: a callback
-            // may change it, as the original allows for).
+            // Let the graphics chip forget each thing. Read the table's address again each time, like the
+            // original: the called function could change it
             uint32_t index = Load32(kGlobals + kTagIndex);
             for (int32_t i = 0; i < int32_t(Load32(index + kIndexInteropCount)); i++)
             {
+                // Each entry names its kind, and the kind has a function for giving it back
                 uint32_t entry = Load32(index + kIndexInteropTable) + uint32_t(i) * 8;
                 uint32_t definition = Load32(kInteropDefinitions + Load32(entry + 4) * 4);
                 uint32_t unregister = Load32(definition + kInteropUnregister);
@@ -353,6 +371,7 @@ namespace h3::native::cache
                     index = Load32(kGlobals + kTagIndex);
                 }
             }
+            // Nothing is loaded now
             Store32(kGlobals + kTagMemory, 0);
             memset(GuestPtr<uint8_t>(kGlobals + kHeader), 0, kHeaderBytes);
             Store32(kGlobals + kTagIndex, 0);
@@ -360,7 +379,7 @@ namespace h3::native::cache
     }
 }
 
-// cache_file_tags_load (r3 = the scenario path) -> bool.
+// Our version of cache_file_tags_load: r3 = path of the level; gives 1 or 0
 PPC_FUNC_IMPL(__imp__sub_821A11D0);
 PPC_FUNC(sub_821A11D0)
 {
@@ -376,7 +395,7 @@ PPC_FUNC(sub_821A11D0)
     ctx.r3.u64 = ok ? 1 : 0;
 }
 
-// cache_file_tags_unload().
+// Our version of cache_file_tags_unload
 PPC_FUNC_IMPL(__imp__sub_821A17E8);
 PPC_FUNC(sub_821A17E8)
 {

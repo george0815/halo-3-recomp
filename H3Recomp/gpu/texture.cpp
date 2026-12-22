@@ -1,3 +1,6 @@
+// In short: Reads the console's formats for pictures. They are stored in small blocks in a special
+// order, not line by line.
+//
 // Xenos texture decoding (texture.h): fetch constant parsing, layout
 // (tiling, packed mips), format conversion and untiling.
 
@@ -156,6 +159,8 @@ namespace h3::gpu::texture
         // 4x4 block row by row (rowBytes apart).
         void ConvertBlock(Convert convert, const uint8_t* src, uint8_t* dst, uint32_t rowBytes)
         {
+            // The bytes of the dot as one number. Each color has a few bits of it, and gets stretched
+            // to the full range
             uint32_t v16 = src[0] | (src[1] << 8);
             uint32_t v32 = v16 | (uint32_t(src[2]) << 16) | (uint32_t(src[3]) << 24);
             switch (convert)
@@ -171,12 +176,14 @@ namespace h3::gpu::texture
                 dst[3] = (v16 >> 15) ? 255 : 0;
                 break;
             case Convert::R4G4B4A4:
+                // Four bits for each of the four colors
                 for (int c = 0; c < 4; c++)
                     dst[c] = Expand((v16 >> (4 * c)) & 15, 4);
                 break;
             case Convert::R11G11B10:
             case Convert::R10G11B11:
             {
+                // Three colors with 10 or 11 bits: they need 16 bits each, so as not to lose anything
                 uint32_t bits[3] = { 11, 11, 10 };
                 if (convert == Convert::R10G11B11)
                     bits[0] = 10, bits[2] = 11;
@@ -306,6 +313,7 @@ namespace h3::gpu::texture
     FetchConstant ParseFetchConstant(const uint32_t words[6])
     {
         FetchConstant fetch;
+        // Where each value is in the six numbers is given by the graphics chip
         fetch.valid = (words[0] & 3) == 2;
         fetch.signs = (words[0] >> 2) & 0xFF;
         fetch.clampX = (words[0] >> 10) & 7;
@@ -325,6 +333,8 @@ namespace h3::gpu::texture
         fetch.mipMin = (words[4] >> 2) & 0xF;
         fetch.mipMax = (words[4] >> 6) & 0xF;
         fetch.lodBias = int32_t(words[4] << 10) >> 22;
+        // The size is stored differently, depending on whether it is a line, a flat picture, a volume
+        // or a cube
         switch (fetch.dimension)
         {
         case 0:
@@ -343,6 +353,7 @@ namespace h3::gpu::texture
                 fetch.depth = ((words[2] >> 26) & 0x3F) + 1;
             break;
         }
+        // Which color goes where, and how smoothly to read it
         fetch.swizzle = (words[3] >> 1) & 0xFFF;
         fetch.expAdjust = int32_t(words[3] << 13) >> 26;
         fetch.magFilter = (words[3] >> 19) & 3;
@@ -370,6 +381,7 @@ namespace h3::gpu::texture
             uint32_t rows = AlignUp((fetch.height + f.blockSize - 1) / f.blockSize, kTileSize);
             return AlignUp(rowBytes * rows * AlignUp(fetch.depth, kTileDepth), kLevelAlignment);
         }
+        // A flat one: count the rows, whole tiles only
         uint32_t pitchBlocks, offsetX, offsetY;
         Layout(fetch, f, pitchBlocks, offsetX, offsetY);
         uint32_t rows = (fetch.height + f.blockSize - 1) / f.blockSize + offsetY;
@@ -405,6 +417,7 @@ namespace h3::gpu::texture
         // Host layout: compressed formats stay in blocks (rows of blocks);
         // block conversions expand to texels.
         bool expand = IsBlockConversion(f.convert);
+        // How large it becomes in the form for our graphics card
         uint32_t hostBlockBytes = HostBlockBytes(f);
         out.format = f.host;
         out.width = fetch.width;
@@ -415,12 +428,16 @@ namespace h3::gpu::texture
         uint32_t hostBlockRows = expand ? 4 : 1;
         out.data.assign(size_t(hostRowBytes) * blocksY * hostBlockRows, 0);
 
+        // Go through it block by block: find it, fetch it, turn its bytes around, and write it in the
+        // new form
         uint8_t block[16];
         for (uint32_t y = 0; y < blocksY; y++)
         {
             for (uint32_t x = 0; x < blocksX; x++)
             {
                 uint32_t gx = x + offsetX, gy = y + offsetY;
+                // On the console the blocks aren't in simple rows but mixed ("tiled"), so that
+                // neighbors are close together in memory
                 size_t source;
                 if (volume)
                 {
@@ -472,6 +489,8 @@ namespace h3::gpu::texture
         auto alignUp = [](uint32_t value, uint32_t alignment) { return (value + alignment - 1) / alignment * alignment; };
         // Level l's storage: power-of-two dimensions, 32x32-block aligned,
         // linear rows 256-byte aligned, each level 4 KB aligned.
+        // How wide a level is in memory, and how many bytes it has. Each one is half as wide and high
+        // as the one before
         auto stridePitch = [&](uint32_t level) { return std::max(1u, (1u << log2w) >> level); };
         auto strideBytes = [&](uint32_t level) {
             uint32_t pitchBlocks = alignUp(alignUp(stridePitch(level), f.blockSize) / f.blockSize, kTileSize);
@@ -481,6 +500,7 @@ namespace h3::gpu::texture
             uint32_t rows = alignUp(alignUp(std::max(1u, (1u << log2h) >> level), f.blockSize) / f.blockSize, kTileSize);
             return alignUp(rowBytes * rows, kLevelAlignment);
         };
+        // One level after the other
         uint32_t address = fetch.mipAddress;
         for (uint32_t level = 1; level <= maxLevel; level++)
         {
@@ -493,6 +513,7 @@ namespace h3::gpu::texture
             {
                 // The packed tail lives at the packed level's address with
                 // that level's pitch; each level at its own block offset.
+                // The smallest levels share one place. First find that...
                 uint32_t tailAddress = fetch.mipAddress;
                 for (uint32_t l = 1; l < std::max(packedLevel, 1u); l++)
                     tailAddress += strideBytes(l) * slices;
@@ -500,6 +521,7 @@ namespace h3::gpu::texture
                 if (layered)
                     mip.sliceStride = strideBytes(std::max(packedLevel, 1u));
                 mip.pitch = stridePitch(std::max(packedLevel, 1u));
+                // ...and then where in it this level is
                 uint32_t baseLevel = log2Min > kPackedMipMaxSizeLog2 ? log2Min - kPackedMipMaxSizeLog2 : 0;
                 uint32_t packedMip = level - baseLevel;
                 uint32_t x = 0, y = 0;

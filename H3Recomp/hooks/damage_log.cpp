@@ -1,3 +1,6 @@
+// In short: For finding faults: writes down whenever something gets hurt, by what and in which
+// tick.
+//
 // H3_LOG_DAMAGE=1 (testing damage at 60 ticks per second): logs every call
 // of object_cause_damage with the tick, the damage effect tag and the
 // object damaged, so the hits per second of one source (Guilty Spark's
@@ -54,12 +57,15 @@ PPC_FUNC(sub_820F43C8)
     if (enabled)
     {
         static std::set<uint32_t> dumped;
+        // The record says what does the damage; the tick comes from the game's clock
         uint32_t data = ctx.r3.u32;
         uint32_t effect = h3::GuestRef<uint32_t>(data);
         uint32_t gameTime = h3::GuestRef<uint32_t>(uint32_t(h3::GuestRef<uint32_t>(ctx.r13.u32)) + kTlsGameTime);
         uint32_t tick = h3::GuestRef<uint32_t>(gameTime + kGameTimeTick);
         fprintf(stderr, "[damage] tick %u: %s (%08X) -> object %08X node %d\n", tick, TagName(effect).c_str(), effect,
             ctx.r4.u32, int(ctx.r5.s16));
+        // The first time that something of this kind does damage: write down the beginning of the
+        // record, too
         if (dumped.insert(effect).second)
         {
             fprintf(stderr, "[damage]   data:");

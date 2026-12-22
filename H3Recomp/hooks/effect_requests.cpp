@@ -1,3 +1,7 @@
+// In short: The part of the game that draws can ask for effects, and it runs beside the rest. So
+// the tick in which such an effect began depended on the PC's speed. In film tests the game waits
+// here until the drawing is done, so that it is always the same tick.
+//
 // Effect requests from the render thread (film determinism).
 //
 // The render thread's particle code queues effect requests (sub_82149478,
@@ -62,6 +66,7 @@ namespace
     std::atomic<int> g_renderBodies{ 0 };  // bodies running (only for the log)
     thread_local bool t_claimed = false;
 
+    // The drawing thread has finished a picture
     void FrameDone()
     {
         if (t_claimed)
@@ -71,6 +76,7 @@ namespace
         }
     }
 
+    // Is there another picture waiting to be drawn? The ring has 16 bytes for each
     bool FramePending()
     {
         uint32_t size = h3::GuestRef<uint32_t>(kRingSize);
@@ -93,9 +99,11 @@ namespace
         bool bodyCheckLogged = false;
         // A slow frame (loaded machine, new pipelines) can take over 100 ms;
         // giving up on it would bring the race back (the longest seen: 1.3 s).
+        // Wait until the drawing is done, but not longer than ten seconds
         auto start = std::chrono::steady_clock::now();
         auto end = start + std::chrono::seconds(10);
         bool done = false;
+        // For the log: once per call, note when only "waiting" was over but the drawing wasn't
         while (std::chrono::steady_clock::now() < end)
         {
             bool bodyCheckIdle = log && !bodyCheckLogged && g_renderBodies.load() == 0 && !FramePending();
@@ -111,6 +119,7 @@ namespace
             }
             std::this_thread::yield();
         }
+        // Say so when it took long
         auto waited = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start).count();
         if (!done || waited >= 100)
         {

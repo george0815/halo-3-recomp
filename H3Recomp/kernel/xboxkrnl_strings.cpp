@@ -1,3 +1,5 @@
+// In short: Putting numbers and words into a text (sprintf), as the console's system does it.
+//
 // xboxkrnl's C string exports: sprintf and _vsnprintf. Reference: Xenia's
 // xboxkrnl_strings.cc.
 //
@@ -115,8 +117,10 @@ namespace
             // A host format spec rebuilt piece by piece.
             std::string spec = "%";
             p++;
+            // How to fill up, and with what
             while (*p && strchr("-+ #0", *p))
                 spec += *p++;
+            // How wide: a number, or * for "it is the next value"
             if (*p == '*')
             {
                 spec += std::to_string(int32_t(args.Next()));
@@ -125,6 +129,7 @@ namespace
             else
                 while (*p >= '0' && *p <= '9')
                     spec += *p++;
+            // After a dot: how many digits
             int precision = -1;
             if (*p == '.')
             {
@@ -170,6 +175,7 @@ namespace
             case '%':
                 out += '%';
                 break;
+            // Whole numbers with a sign
             case 'd':
             case 'i':
             {
@@ -179,6 +185,7 @@ namespace
                 out += buffer;
                 break;
             }
+            // Whole numbers without one: decimal, octal or hexadecimal
             case 'u':
             case 'o':
             case 'x':
@@ -202,6 +209,7 @@ namespace
                 out += buffer;
                 break;
             }
+            // A text. The value is its address
             case 's':
             case 'S':
             {
@@ -222,6 +230,7 @@ namespace
             case 'n':
                 args.Next();  // writing the count back isn't needed by any caller seen
                 break;
+            // Real numbers. The value has the 64 bits of one
             case 'e':
             case 'E':
             case 'f':

@@ -1,3 +1,6 @@
+// In short: Havok is the physics engine: it lets things fall, roll and bump into each other. Two of
+// its settings were made for 30 steps per second; this changes them for 60.
+//
 // Havok world step settings at 60 ticks per second (one of MCC's 60 Hz
 // content fixes, hooks::ContentFixes(); hooks/tick_rate.h).
 //

@@ -1,3 +1,6 @@
+// In short: A graphics card needs a prepared "pipeline" for each way of drawing, and making one
+// takes long. This makes them beforehand and beside the game, so that the picture doesn't stop.
+//
 // Host shaders and pipelines, and keeping their creation off the frame.
 //
 // Creating a pipeline makes the driver compile the shaders for that render
@@ -101,10 +104,12 @@ namespace h3::gpu::renderer::internal
             std::lock_guard lock(g_jobMutex);
             if (g_workers.empty())
             {
+                // A quarter of the processor's cores, so that enough is left for the game
                 unsigned count = std::clamp(std::thread::hardware_concurrency() / 4, kMinWorkers, kMaxWorkers);
                 for (unsigned i = 0; i < count; i++)
                     g_workers.emplace_back([]
                     {
+                        // Each of them waits for work, does it, and waits again
                         for (;;)
                         {
                             std::function<void()> job;
@@ -146,12 +151,15 @@ namespace h3::gpu::renderer::internal
         bool CheckManifestVersion()
         {
             static const bool current = [] {
+                // The first line of the file says which version it has
                 std::ifstream file(ManifestPath());
                 std::string line;
                 if (file && std::getline(file, line) && line == "V " + std::to_string(kManifestVersion))
                     return true;
                 file.close();
                 std::error_code error;
+                // It is from another version, so we can't use it. Keep it under another name, and
+                // begin a new one
                 if (std::filesystem::exists(ManifestPath(), error))
                 {
                     std::filesystem::path old = ManifestPath();
@@ -265,10 +273,14 @@ namespace h3::gpu::renderer::internal
         SDL_GPUDepthStencilState DepthStencilState(uint32_t depthControl, uint32_t stencilRefMask)
         {
             SDL_GPUDepthStencilState ds{};
+            // Are dots that lie behind others left out? The game's number has a few bits for each
+            // question
             ds.enable_depth_test = (depthControl >> 1) & 1;
             ds.enable_depth_write = ds.enable_depth_test && ((depthControl >> 2) & 1);
             ds.compare_op = SDL_GPUCompareOp(((depthControl >> 4) & 7) + 1);
             ds.enable_stencil_test = depthControl & 1;
+            // The stencil is a mask: what happens when it doesn't fit, when it does, and when only the
+            // depth doesn't
             auto stencil = [](uint32_t func, uint32_t fail, uint32_t pass, uint32_t depthFail) {
                 SDL_GPUStencilOpState state;
                 state.compare_op = SDL_GPUCompareOp(func + 1);
@@ -373,6 +385,7 @@ namespace h3::gpu::renderer::internal
 
             SlowTimer timer{ "pipeline", Hex(desc.vs) + ".spv " + Hex(desc.ps) + ".spv" };
             SDL_GPUColorTargetDescription descriptions[4]{};
+            // The pictures that are drawn to, and how the colors are mixed with what is there
             for (uint32_t i = 0; i < desc.colorCount; i++)
             {
                 descriptions[i].format = SDL_GPUTextureFormat(desc.colorFormats[i]);
@@ -546,6 +559,7 @@ namespace h3::gpu::renderer::internal
         // started before any pipeline that waits on it.
         std::vector<std::pair<uint64_t, PipelineDesc>> pipelines;
         size_t shaders = 0;
+        // One line for each shader (S) or for each combination of shaders and settings (P)
         while (std::getline(file, line))
         {
             std::istringstream in(line);
@@ -594,6 +608,7 @@ namespace h3::gpu::renderer::internal
                 pipelines.emplace_back(key, desc);
             }
         }
+        // Now the combinations: leave out those whose shaders aren't there
         size_t queued = 0;
         for (const auto& [key, desc] : pipelines)
         {

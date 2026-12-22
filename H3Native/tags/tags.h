@@ -1,5 +1,4 @@
-// The tag system decompiled in place (tags.cpp): lookups in the game's
-// loaded tag index in guest memory.
+// Finding definitions ("tags") in the game's memory. tags.cpp explains how.
 
 #pragma once
 
@@ -12,25 +11,22 @@ namespace h3::native::cache
 
 namespace h3::native::tags
 {
-    // tag_get: the guest address of the tag's data if datum names a tag of
-    // groupTag (or of a group whose parent or grandparent it is), else 0.
+    // Where the data of a definition is in the game's memory, if the handle is still good and it is of this kind (or
+    // built on it); or else 0. (The game's tag_get)
     uint32_t TagGet(uint32_t groupTag, uint32_t datum);
 
-    // The guest address of the data of the tag in a tag table slot, read
-    // straight from the table as most of the game does inline (no salt,
-    // group or range check: the caller knows the datum is good).
+    // The same without any checks, as most of the game does it
     uint32_t TagDataBySlot(uint32_t slot);
 
-    // The loaded tag index: its header's guest address (0: none yet) and
-    // checksum. A change means another map was loaded.
+    // The tag table's address (0 when nothing is loaded), and its checksum. When they change, another level was
+    // loaded
     uint32_t LoadedIndexHeader();
     uint32_t LoadedIndexChecksum();
 
-    // The cache file in game:\maps whose tag index the game has loaded
-    // (found by checksum and address), or nullptr.
+    // The level's file, or 0. It is found by the checksum
     const cache::CacheFile* LoadedCacheFile();
 
-    // H3_CHECK_TAGS: once per map, compares the loaded tag index with the
-    // native reader's (called once per presented frame).
+    // H3_CHECK_TAGS: compares the table that the game has loaded with what our own reader finds in the file, once for
+    // each level. (Called once in each picture)
     void CheckTagIndex();
 }

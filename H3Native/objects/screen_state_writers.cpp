@@ -1,9 +1,9 @@
-// Writers of screen positions, flush packets, colors, trigger
-// volumes, session counts (docs/ROADMAP.md 6.4; addresses 8208-823B).
-// Decompiled with H3_REPLACE_STORES (replace.h): stores go through a
-// StoreOverlay, with the original's stack frame (call_frame.h). Callees are
-// called (guest_call.h), their outputs in a GuestFrame. Names are guesses
-// ("name unconfirmed").
+// Several functions around what is seen on the screen: where a point is on it, colors, orders to the graphics chip; and
+// some for the menus, for controllers and for network games.
+//
+// These versions keep what they want to change in "stores", and it is written at the end. The functions they call can only
+// write to a buffer on the stack (a GuestFrame); it is copied from there.
+// H3Native/README.md explains how to read these functions; names are guesses.
 
 #include "cseries/call_frame.h"
 #include "cseries/data_array.h"
@@ -26,14 +26,14 @@ PPC_EXTERN_FUNC(sub_8208A4C8);
 PPC_EXTERN_FUNC(sub_8209B278);  // vector3d_rotate_about_axis
 PPC_EXTERN_FUNC(sub_8209B308);  // vector3d_normalize
 PPC_EXTERN_FUNC(sub_820ADE58);  // matrix4x3_transform_point
-PPC_EXTERN_FUNC(sub_820BB2A8);  // angle between vectors
+PPC_EXTERN_FUNC(sub_820BB2A8);  // vector3d_angle_between_any: angle between vectors
 PPC_EXTERN_FUNC(sub_820E0E18);  // zone_contains_object
-PPC_EXTERN_FUNC(sub_82117F70);
-PPC_EXTERN_FUNC(sub_82117FF8);
-PPC_EXTERN_FUNC(sub_823C9F90);  // the first peer of a session
-PPC_EXTERN_FUNC(sub_823C9FE0);  // and the next
+PPC_EXTERN_FUNC(sub_82117F70);  // scenario_zone_set_fully_loaded
+PPC_EXTERN_FUNC(sub_82117FF8);  // zone_set_state_needs_switch
+PPC_EXTERN_FUNC(sub_823C9F90);  // bit_vector16_first_set: the first peer of a session
+PPC_EXTERN_FUNC(sub_823C9FE0);  // bit_vector16_next_set: and the next
 PPC_EXTERN_FUNC(sub_824825A8);
-PPC_EXTERN_FUNC(sub_82489A40);
+PPC_EXTERN_FUNC(sub_82489A40);  // widget_get_controller
 
 namespace
 {
@@ -51,15 +51,17 @@ namespace
 
     constexpr uint32_t kNone = 0xFFFFFFFF;
 
+    // Reads a float from the game's memory
     double Real(uint32_t address) { return double(objects::LoadFloat(address)); }
+    // Reads a 16-bit number that can be below 0
     int32_t Short(uint32_t address) { return int16_t(Load16(address)); }
 
-    constexpr uint32_t kScenario = 0x827CFF08;
-    constexpr uint32_t kZero = 0x8202251C;  // lis -32254 + 9500
-    constexpr uint32_t kOne = 0x820221FC;   // lis -32254 + 8700
-    constexpr uint32_t kMinusOne = 0x82032938;  // lis -32253 + 10552
-    constexpr uint32_t kHalf = 0x82022DC0;  // lis -32254 + 11712
-    constexpr uint32_t kCamera = 0x828C46DC;
+    constexpr uint32_t kScenario = 0x827CFF08;  // the level's definition (the "scenario")
+    constexpr uint32_t kZero = 0x8202251C;  // 0.0
+    constexpr uint32_t kOne = 0x820221FC;  // 1.0
+    constexpr uint32_t kMinusOne = 0x82032938;  // -1.0
+    constexpr uint32_t kHalf = 0x82022DC0;  // 0.5
+    constexpr uint32_t kCamera = 0x828C46DC;  // what is drawn now: the camera (+332 where, +344 forward, +356 up), and for whom
 
     uint64_t Bits(double value)
     {
@@ -74,8 +76,11 @@ namespace
             memory.Store32(to + i, memory.Load32(from + i));
     }
 }
-// vector3d_slerp(r3, r4 vectors, r6 out, f1 part) -> r3: from the nearer
-// one turned about their cross product. r28-r31, f31, a 144-byte frame.
+
+// Gives a direction between two others, as if one were turned towards the other.
+//   In:  r3 and r4 directions, 1 long; r6 where to put it; f1 how far, 0 the first to 1 the second
+//   Out: r3 is what the original leaves there
+// (name unconfirmed)
 H3_REPLACE_STORES(8219CCA8, vector3d_slerp, {
     ppc::FlushModeOff flushModeOff(ctx);
     StoreOverlay memory(stores);
@@ -83,6 +88,7 @@ H3_REPLACE_STORES(8219CCA8, vector3d_slerp, {
     double part = ctx.f1.f64;
     Store64(memory, ctx.r1.u32 - 48, Bits(ctx.f31.f64));
     Call(ctx, base, sub_820BB2A8, near, far);
+    // Begin with the nearer one: that is more exact
     if (part > Real(kHalf))
     {
         part = Single(Real(kOne) - part);
@@ -90,10 +96,12 @@ H3_REPLACE_STORES(8219CCA8, vector3d_slerp, {
         near = far;
         far = other;
     }
+    // How far to turn?
     double angle = Single(ctx.f1.f64 * part);
     GuestFrame buffer(ctx, base, 32);
     uint32_t axis = buffer.Address(0), turned = buffer.Address(16);
     double x = Real(near), y = Real(near + 4), z = Real(near + 8), bx = Real(far), by = Real(far + 4), bz = Real(far + 8);
+    // The cross product gives the axis: at right angles to both
     h3::GuestRef<float>(axis) = float(Single(bz * y - Single(by * z)));
     h3::GuestRef<float>(axis + 4) = float(Single(bx * z - Single(x * bz)));
     h3::GuestRef<float>(axis + 8) = float(Single(x * by - Single(bx * y)));
@@ -101,9 +109,11 @@ H3_REPLACE_STORES(8219CCA8, vector3d_slerp, {
         h3::GuestRef<uint32_t>(turned + i) = Load32(near + i);
     CopyVector(memory, out, near);
     Call(ctx, base, sub_8209B308, axis);
+    // Both directions are the same: nothing to turn
     if (ctx.f1.f64 == 0.0)
         return frame + 80;
     ctx.f1.f64 = angle;
+    // Cosine and sine of the angle
     Call(ctx, base, sub_82081428);
     double cosine = Single(ctx.f1.f64);
     ctx.f1.f64 = angle;
@@ -115,8 +125,10 @@ H3_REPLACE_STORES(8219CCA8, vector3d_slerp, {
     return out;
 })
 
-// render_set_color(r3 state, r4 color) -> r3: the four at +44, each 0.0 to
-// 1.0. The copy at sp - 16 recorded.
+// Sets the color for drawing: red, green, blue and how solid, each 0 to 1.
+//   In:  r3 state {+44 color}; r4 color
+//   Out: r3 as it came
+// (name unconfirmed)
 H3_REPLACE_STORES(82191810, render_set_color, {
     StoreOverlay memory(stores);
     uint32_t state = ctx.r3.u32, copy = ctx.r1.u32 - 16;
@@ -126,6 +138,7 @@ H3_REPLACE_STORES(82191810, render_set_color, {
         double value = Real(ctx.r4.u32 + i);
         if (std::isnan(value))
             return std::nullopt;
+        // Are all of them between 0 and 1 already?
         inside = inside && value >= 0.0 && value <= 1.0;
     }
     for (uint32_t i = 0; i < 16; i += 4)
@@ -133,6 +146,7 @@ H3_REPLACE_STORES(82191810, render_set_color, {
         double value = Real(ctx.r4.u32 + i);
         uint32_t bits = Load32(ctx.r4.u32 + i);
         if (!inside && !(value > 0.0))
+            // If not: too small becomes 0, too large 1
             bits = Load32(kZero);
         else if (!inside && value >= 1.0)
             bits = Load32(kOne);
@@ -143,26 +157,33 @@ H3_REPLACE_STORES(82191810, render_set_color, {
     return state;
 })
 
-// d3d_write_cache_flush(r3 device, r4 cursor, r5 flags, r6, r7 range) ->
-// the cursor left: PM4 packets that begin (flag 2; 1: without the first register) and
-// wait for (flag 4) a flush; neither means both. r30 / r31 (sp - 16)
-// recorded.
+// Orders the graphics chip to write what it has in its cache to memory, and to wait until that is done. It does so by
+// adding commands to a list that the chip reads.
+//   In:  r3 device; r4 where in the list; r5 flags: 1 leave out the first command, 2 begin, 4 wait, upper byte what
+//        to write; r6 and r7 which part of memory
+//   Out: r3 = where in the list now
+// (name unconfirmed)
 H3_REPLACE_STORES(82192DC0, d3d_write_cache_flush, {
     StoreOverlay memory(stores);
     uint32_t device = ctx.r3.u32, cursor = ctx.r4.u32, flags = ctx.r5.u32, kind = flags >> 24 & 0x3F;
+    // Add some words to the list
     auto put = [&](std::initializer_list<uint32_t> words) {
         for (uint32_t word : words)
             memory.Store32(cursor += 4, word);
     };
     // The fence's physical address.
+    // The chip writes a number to memory when it is done. It uses other addresses than the processor
     uint32_t fence = Load32(device + 10900);
     fence = ((((fence >> 20) + 512) & 0x1000) + (fence & 0x1FFFFFFF)) | 2;
     Store64(memory, ctx.r1.u32 - 16, ctx.r30.u64);
     Store64(memory, ctx.r1.u32 - 8, ctx.r31.u64);
+    // Neither is both
     if ((flags & 6) == 0)
         flags |= 6;
     if ((flags & 2) != 0)
     {
+        // "put" writes commands for the graphics chip into its list, one word after another. The numbers are the
+        // chip's own commands
         memory.Store8(device + 10943, uint8_t(memory.Load8(device + 10943) | 8));
         if ((flags & 1) == 0)
             put({1480, 0x20000});
@@ -176,15 +197,17 @@ H3_REPLACE_STORES(82192DC0, d3d_write_cache_flush, {
     if ((flags & 4) != 0)
     {
         memory.Store8(device + 10943, uint8_t(memory.Load8(device + 10943) & 0xF7));
+        // Wait until the number is there
         put({0xC0043C01, 19, fence, 0, kNone, 256, 1404, 0x0BADF00D});
     }
     return cursor;
 })
 
-// camera_project_point(r3 camera, r4 projection, r5 rectangle or 0 (the
-// camera's +84), r6 view point, r7 out {x, y}) -> bool: it is in front and
-// on the screen; {0, 0} behind. r31 and the converted values (sp - 32)
-// recorded.
+// Works out where on the screen a point is seen.
+//   In:  r3 camera; r4 projection: a matrix that makes far things small; r5 rectangle on the screen, or 0 for the
+//        camera's; r6 point as seen from the camera; r7 where to put x and y
+//   Out: r3 = 1 when it is on the screen, else 0
+// (name unconfirmed)
 H3_REPLACE_STORES(8218B848, camera_project_point, {
     ppc::FlushModeOff flushModeOff(ctx);
     StoreOverlay memory(stores);
@@ -193,48 +216,55 @@ H3_REPLACE_STORES(8218B848, camera_project_point, {
     double depth = Real(point + 8), least = Real(kMinusOne), most = Real(kOne), half = Real(kHalf);
     Store64(memory, ctx.r1.u32 - 8, ctx.r31.u64);
     memory.StoreFloat(scratch, float(depth));
+    // It is behind the camera. In front the depth is below 0
     if (!std::isfinite(depth) || !(depth < Real(kZero)))
     {
         memory.Store32(out, Load32(kZero));
         memory.Store32(out + 4, Load32(kZero));
         return 0;
     }
+    // The part of the screen, for example a half in split screen
     int32_t top = Short(rectangle), left = Short(rectangle + 2);
     int32_t height = Short(rectangle + 4) - top, width = Short(rectangle + 6) - left;
     double over = Single(least / depth);
+    // Dividing by the depth makes far things small
     double x = Single(Real(projection + 120) * Real(point) + Single(Real(projection + 152) * depth));
     double y = Single(Real(projection + 140) * Real(point + 4) + Single(Real(projection + 156) * depth));
     x = Single(x * over);
     y = -Single(y * over);
+    // The original leaves its numbers on the stack; so do we
     Store64(memory, scratch, uint64_t(int64_t(width)));
     Store64(memory, scratch + 8, uint64_t(int64_t(top)));
+    // From -1 to 1 to pixels
     memory.StoreFloat(out, float(Single(Single(Single(x + most) * half) * double(width) + double(left))));
     memory.StoreFloat(out + 4, float(Single(Single(Single(y + most) * half) * double(height) + double(top))));
     return !(x < least) && !(x > most) && !(y < least) && !(y > most) ? 1u : 0u;
 })
 
-// scenario_find_zone_switch(r3 object, r4 out, r5 out) -> bool: the last
-// two of the scenario's zone switches (8 bytes, +636, count +632; not
-// turned off in TLS 124's bits) whose trigger volume holds the object: the
-// one that begins (+2) and the one that commits (+6) another zone set. r20-
-// r31, a 224-byte frame.
+// Finds out whether a player is in a place where another part of the level has to be loaded.
+//   In:  r3 player's unit; r4 where to put the place where loading begins; r5 where to put the place where the old
+//        part is thrown out
+//   Out: r3 = 1 when there is one, else 0
+// (name unconfirmed)
 H3_REPLACE_STORES(821DC448, scenario_find_zone_switch, {
     StoreOverlay memory(stores);
     uint32_t object = ctx.r3.u32, beginOut = ctx.r4.u32, commitOut = ctx.r5.u32, begin = kNone, commit = kNone;
-    uint32_t scenario = Load32(kScenario), current = Load32(0x8274B79C);  // lis -32139 - 18532
+    uint32_t scenario = Load32(kScenario), current = Load32(0x8274B79C);  // which set of the level's parts is loaded
     PushFrame(memory, ctx, 20, 224);
     if (object == kNone)
         return 0;
     GuestFrame buffer(ctx, base, 48);
     uint32_t zones = buffer.Address(0);
-    // lis -32118 + 7884 ..: the zones loaded.
+    // What is loaded now
     const uint32_t state[] = {1, current, Load32(0x828A1ED4), Load32(0x828A1ECC), Load32(0x828A1ED0), Load32(0x828A1ED8),
         Load32(0x828A1EDC)};
     for (uint32_t i = 0; i < 7; i++)
         h3::GuestRef<uint32_t>(zones + i * 4) = state[i];
+    // Is the unit in this trigger volume?
     auto holds = [&](int32_t volume) { return (Call(ctx, base, sub_820E0E18, volume, object) & 0xFF) != 0; };
     for (int32_t i = 0; i < int32_t(Load32(scenario + 632)) && i < 350; i++)
     {
+        // Scripts can turn them off: one bit for each. >> 5 picks the word (32 bits in each), & 31 the bit
         if ((Load32(objects::TlsSlot(ctx, 124) + uint32_t((i >> 5) + 41) * 4) >> (i & 31) & 1) != 0)
             continue;
         uint32_t entry = Load32(scenario + 636) + uint32_t(i) * 8;
@@ -243,6 +273,7 @@ H3_REPLACE_STORES(821DC448, scenario_find_zone_switch, {
             continue;
         if (commitZone != -1)
         {
+            // It is loaded already
             bool there = uint32_t(commitZone) == current && (Call(ctx, base, sub_82117F70, commitZone) & 0xFF) != 0;
             if (!there && holds(volume))
             {
@@ -250,9 +281,11 @@ H3_REPLACE_STORES(821DC448, scenario_find_zone_switch, {
                 continue;
             }
         }
+        // Not that one. May loading begin here, and is the unit in this place?
         if (beginZone != -1 && (Call(ctx, base, sub_82117FF8, zones, beginZone) & 0xFF) != 0 && holds(volume))
             begin = uint32_t(i);
     }
+    // Neither of the two: nothing to do
     if (commit == kNone && begin == kNone)
         return 0;
     memory.Store32(beginOut, begin);
@@ -260,17 +293,18 @@ H3_REPLACE_STORES(821DC448, scenario_find_zone_switch, {
     return 1;
 })
 
-// session_get_membership(r3 session, r5 host, r7 +44, r8 peer count, r9
-// peer mask, r10 the peers, sp: +84 player count, +92 player mask, +100
-// the players; outs, each may be 0) -> bool: in states 4 to 9; the counts
-// without the peers leaving (neither state 1 nor 8, not the host). r24-
-// r31, a 160-byte frame.
+// Gives who is in a network game: consoles and players. Those who are about to leave don't count.
+//   In:  r3 session; r5 to r10 and more on the stack: where to put host, number of the state, how many consoles,
+//        which ones, their records, how many players, which ones, their records; each can be 0
+//   Out: r3 = 1, or 0 when there is no such session now
+// (name unconfirmed)
 H3_REPLACE_STORES(823B3608, session_get_membership, {
     StoreOverlay memory(stores);
     uint32_t session = ctx.r3.u32, state = Load32(session + 0x679F8), membership = session + 32, sp = ctx.r1.u32;
     uint32_t hostOut = ctx.r5.u32, baseOut = ctx.r7.u32, peersOut = ctx.r10.u32, playersOut = Load32(sp + 100);
     const uint32_t outs[] = {ctx.r8.u32, ctx.r9.u32, Load32(sp + 84), Load32(sp + 92)};
     PushFrame(memory, ctx, 24, 160);
+    // Not connected
     if (state < 4 || state >= 10)
         return 0;
     auto put = [&](uint32_t to, uint32_t value) {
@@ -283,6 +317,7 @@ H3_REPLACE_STORES(823B3608, session_get_membership, {
     put(playersOut, membership + 4528);
     if ((outs[0] | outs[1] | outs[2] | outs[3]) == 0)
         return 1;
+    // Begin with all, and take away who leaves
     uint32_t peers = Load32(membership + 32), peerMask = Load32(membership + 36);
     uint32_t players = Load32(membership + 4520), playerMask = Load32(membership + 4524);
     uint32_t peer = Call(ctx, base, sub_823C9F90, membership);
@@ -291,8 +326,10 @@ H3_REPLACE_STORES(823B3608, session_get_membership, {
         if (steps > 1024)
             return std::nullopt;
         uint32_t entry = membership + peer * 280, peerState = Load32(entry + 76);
+        // This one leaves: take away their players, too. There are four at most on one console
         if (peerState != 8 && peerState != 1 && peer != Load32(membership + 19060))
         {
+            // One console less, and its bit off
             peers--;
             peerMask &= ~objects::ShiftBit(peer);
             for (uint32_t i = 300; i < 316; i += 4)
@@ -304,6 +341,7 @@ H3_REPLACE_STORES(823B3608, session_get_membership, {
         }
         peer = Call(ctx, base, sub_823C9FE0, membership, peer);
     }
+    // Give out all four: how many consoles and which, how many players and which
     put(outs[0], peers);
     put(outs[1], peerMask);
     put(outs[2], players);
@@ -311,21 +349,24 @@ H3_REPLACE_STORES(823B3608, session_get_membership, {
     return 1;
 })
 
-// controllers_get_active_mask(r3 out) -> bool: the users of four who are
-// signed in (2512 bytes, 0x831401E8) and have a valid controller (672
-// bytes, 0x82F02FD0). r25-r31, a 144-byte frame.
+// Gives which of the four controllers have a user who is signed in and can play.
+//   In:  r3 where to put it, one bit each
+//   Out: r3 = 1 when there is any, else 0
+// (name unconfirmed)
 H3_REPLACE_STORES(820928B0, controllers_get_active_mask, {
     StoreOverlay memory(stores);
-    constexpr uint32_t kControllers = 0x82F02FD0;  // lis -32016 + 12240
-    constexpr uint32_t kUsers = 0x831401E8;        // lis -31980 + 488
+    constexpr uint32_t kControllers = 0x82F02FD0;  // the controllers, 672 bytes each
+    constexpr uint32_t kUsers = 0x831401E8;  // the players at this console, 2512 bytes each
     uint32_t out = ctx.r3.u32, mask = 0;
     PushFrame(memory, ctx, 25, 144);
     memory.Store32(out, 0);
     for (uint32_t i = 0; i < 4; i++)
     {
         uint32_t user = kUsers + i * 2512, controller = kControllers + i * 672, device = Load32(controller + 8);
+        // Not signed in
         if ((Call(ctx, base, sub_8208A4C8, user) & 0xFF) == 0 && (Load16(user) & 4) == 0)
             continue;
+        // No controller. 0xCACACACA is what memory is filled with that was never used
         if (device > 3 || Load32(kControllers + 2696 + device * 40 + 4) == 0xCACACACA)
             continue;
         int32_t state = Short(controller + 630);
@@ -337,10 +378,10 @@ H3_REPLACE_STORES(820928B0, controllers_get_active_mask, {
     return mask != 0 ? 1u : 0u;
 })
 
-// sprite_project(r3 point, r5 size {x, y}, r6 out position, r7 out size) ->
-// bool: in front of the camera's (0x828C46DC: +468) near plane; its clip
-// position over w, w itself, and its size there. LR, f30, f31, a 128-byte
-// frame.
+// Works out where on the screen a flat picture (a "sprite", such as a glow) is seen, and how large.
+//   In:  r3 point; r5 size; r6 where to put the place; r7 where to put the size
+//   Out: r3 = 1, or 0 when it is behind the camera
+// (name unconfirmed)
 H3_REPLACE_STORES(8245BCC0, sprite_project, {
     ppc::FlushModeOff flushModeOff(ctx);
     StoreOverlay memory(stores);
@@ -351,23 +392,30 @@ H3_REPLACE_STORES(8245BCC0, sprite_project, {
     Store64(memory, ctx.r1.u32 - 16, Bits(ctx.f31.f64));
     GuestFrame buffer(ctx, base, 16);
     uint32_t local = buffer.Address(0);
+    // From the world to how the camera sees it
     Call(ctx, base, sub_820ADE58, view, point, local);
     double x = Real(local), y = Real(local + 4), z = Real(local + 8);
+    // One row of the camera's matrix, which makes far things small
     auto row = [&](uint32_t column) {
         double sum = Single(Real(view + column + 16) * y);
         sum = Single(Real(view + column + 32) * z + sum);
         sum = Single(Real(view + column) * x + sum);
         return Single(sum + Real(view + column + 48));
     };
-    double depth = row(128), w = row(132), one = Real(kOne), scale = Real(0x8273A244);  // lis -32140 - 23996
+    double depth = row(128), w = row(132), one = Real(kOne), scale = Real(0x8273A244);
+    // Behind the camera
     if (!(depth > Real(kZero)))
         return 0;
+    // Dividing by w makes far things small
     double over = Single(one / w), across = row(120);
+    // The same for down, and the depth
     double down = Single(Real(view + 156) * z + Single(Real(view + 124) * x));
     down = Single(Single(Real(view + 140) * y + down) + Real(view + 172));
     depth = Single(over * depth);
+    // How large is it on the screen? The size also gets smaller by w
     double width = Single(Single(Real(size) * over) * Real(view + 120));
     double height = Single(Single(Real(size + 4) * over) * Real(view + 140));
+    // Store the place, and the depth, which is never more than 1
     memory.StoreFloat(position, float(Single(across * over)));
     memory.StoreFloat(position + 4, float(Single(down * over)));
     memory.StoreFloat(position + 8, float(Single((depth < one ? depth : one) * scale)));
@@ -377,13 +425,13 @@ H3_REPLACE_STORES(8245BCC0, sprite_project, {
     return 1;
 })
 
-// overlapped_work_state_get(r3 out or 0) -> 1 or 2: 1 while any of the
-// queued operations (0x83142940) isn't of the types 0x1009D to 0x100A0
-// (out: sub_82489A40 of it, else 255), or the game isn't in progress. r25-
-// r31, a 144-byte frame.
+// Whether some window of the console (a message, or signing in) or the menu is over the game now.
+//   In:  r3 where to put whose controller it is, or 0
+//   Out: r3 = 1 yes, 2 no
+// (name unconfirmed)
 H3_REPLACE_STORES(8208D1F0, overlapped_work_state_get, {
     StoreOverlay memory(stores);
-    constexpr uint32_t kQueue = 0x83142940;  // lis -31980 + 10560
+    constexpr uint32_t kQueue = 0x83142940;  // lists of what the menu shows
     uint32_t out = ctx.r3.u32, game = objects::TlsSlot(ctx, 128);
     PushFrame(memory, ctx, 25, 144);
     if (out != 0)
@@ -395,6 +443,7 @@ H3_REPLACE_STORES(8208D1F0, overlapped_work_state_get, {
         if (steps > 1024)
             return std::nullopt;
         uint32_t type = Load32(operation + 64);
+        // These four kinds don't count
         if (type < 0x1009D || type > 0x100A0)
         {
             if (out != 0)
@@ -403,18 +452,22 @@ H3_REPLACE_STORES(8208D1F0, overlapped_work_state_get, {
         }
         operation = Call(ctx, base, sub_824825A8, kQueue, 4u, operation);
     }
+    // And is a game going on that isn't the main menu?
     bool running = game != 0 && Load8(game + 63520) != 0 && Load8(game) == 0 && Load8(game + 1) != 0;
     return running && Load32(game + 16) != 3 ? 2u : 1u;
 })
 
-// sound_set_listeners(r4 listeners of 48 bytes, r5 mask) -> r3: the mask
-// (+212) and each set one's two halves swapped (52 bytes, 0x829E160C).
+// Sets from where each of up to four players hears.
+//   In:  r4 listeners (48 bytes each); r5 which players, one bit each
+//   Out: r3 as it came
+// (name unconfirmed)
 H3_REPLACE_STORES(82139880, sound_set_listeners, {
     StoreOverlay memory(stores);
-    constexpr uint32_t kListeners = 0x829E1608;  // lis -32098 + 5640
+    constexpr uint32_t kListeners = 0x829E1608;  // the listeners, as the sound system gets them
     memory.Store32(kListeners + 212, ctx.r5.u32);
     for (uint32_t i = 0; i < 4; i++)
         for (uint32_t word = 0; (ctx.r5.u32 >> i & 1) != 0 && word < 12; word++)
+            // The sound library wants the two halves of the record the other way round
             memory.Store32(kListeners + 4 + i * 52 + word * 4, Load32(ctx.r4.u32 + i * 48 + (word + 6) % 12 * 4));
     return ctx.r3.u32;
 })

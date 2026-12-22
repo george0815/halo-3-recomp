@@ -1,3 +1,6 @@
+// In short: Some values of the console's system that a game reads directly from the memory, such as
+// the clock.
+//
 // xboxkrnl variable exports. Reference: Xenia's xboxkrnl_module.cc.
 
 #include "apu/audio_system.h"
@@ -132,6 +135,7 @@ namespace h3::kernel
 
             case kOrdExLoadedCommandLine:
             {
+                // What somebody would have typed to start the program
                 constexpr std::string_view kCommandLine = "\"default.xex\"";
                 uint32_t commandLine = SystemAlloc(0x400);
                 memcpy(GuestPtr<char>(commandLine), kCommandLine.data(), kCommandLine.size());

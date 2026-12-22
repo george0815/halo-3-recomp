@@ -1,3 +1,6 @@
+// In short: The game's memory. The console's addresses have 32 bits, so a PC can simply set aside 4
+// GB, and an address is a place in there.
+//
 // Guest memory implementation: reserving the 4 GiB guest range, aliasing the
 // three views of physical memory onto one block of host memory, and the
 // page-granular heaps (GuestHeap) that the kernel's allocation exports use.
@@ -116,6 +119,8 @@ namespace h3
                 return false;
         // Pages are committed (charged) up front, but only become real
         // memory when touched, as on Linux.
+        // Windows: each part of the memory gets its place. Some addresses show the same physical
+        // memory a second time
         for (const Region& region : kRegions)
         {
             void* placed = region.physical < 0
@@ -127,6 +132,7 @@ namespace h3
                 return false;
         }
 #else
+        // Linux: one large piece. It only takes real memory where something is written
         void* memory = mmap(nullptr, kGuestMemorySize, PROT_READ | PROT_WRITE,
             MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
         if (memory == MAP_FAILED)
@@ -242,6 +248,7 @@ namespace h3
             // First fit from the top, walking the gaps downwards.
             if (bytes > high)
                 return 0;
+            // Begin at the very top; whenever something is in the way, go on below it
             uint64_t candidate = (uint64_t(high) - bytes) & ~(alignTo - 1);
             for (auto it = m_allocations.rbegin(); it != m_allocations.rend(); ++it)
             {
@@ -254,6 +261,7 @@ namespace h3
                     return 0;
                 candidate = (uint64_t(allocBase) - bytes) & ~(alignTo - 1);
             }
+            // No gap is large enough
             if (candidate < low)
                 return 0;
             m_allocations.emplace(uint32_t(candidate), uint32_t(bytes));

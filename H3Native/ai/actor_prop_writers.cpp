@@ -1,12 +1,10 @@
-// Actor / prop writers (docs/ROADMAP.md 6.4 simulation, AI): firing state
-// resets, prop reference unlinking and clearing, a pending action's
-// countdown, a recent-target slot table and a behavior's prop-reference
-// check, decompiled as H3_REPLACE_STORES (replace.h). Actors are TLS 92
-// (2700 bytes), prop references TLS 104 (60 bytes), props TLS 144 (196
-// bytes). None of them calls anything. 82561490 declines when the host is
-// in flush mode (ppc::FlushModeOn); the others have no float arithmetic.
-// Reads that follow a store go through a StoreOverlay. Every original is
-// frameless and stack-free. Names are guesses ("name unconfirmed").
+// Actors and what they know about others. A "prop" is somebody as a whole group (a clump) knows them; a "prop reference"
+// is what a single actor knows about them.
+//
+// Actors have 2700 bytes each, prop references 60, props 196.
+//
+// These versions keep what they want to change in "stores", and it is written at the end.
+// H3Native/README.md explains how to read these functions; names are guesses.
 
 #include "cseries/data_array.h"
 #include "cseries/ppc_float.h"
@@ -33,20 +31,17 @@ namespace
     constexpr uint32_t kPropBytes = 196;
     constexpr uint32_t kTlsPropTargets = 360; // data array, 256-byte elements (+116 the record 82552D78 clears)
 
-    // lis -32253 (0x82030000) + 10496: 20.0. lis -32254 (0x82020000) +
-    // 10320: 10.0; - 820 more: 0.0; + 31440 more: 7.5.
-    constexpr uint32_t kRealTwenty = 0x82032900;
-    constexpr uint32_t kRealTen = 0x82022850;
-    constexpr uint32_t kRealZero = 0x8202251C;
-    constexpr uint32_t kRealSevenAndHalf = 0x8202A320;
-    // lis -32141 (0x82730000) - 11660: the word 82533408 compares an
-    // actor's +1488 with (NONE in the image; Batch 22's 825622D8 copies it).
-    constexpr uint32_t kActorWord1488Reset = 0x8272D274;
+    constexpr uint32_t kRealTwenty = 0x82032900;  // 20.0
+    constexpr uint32_t kRealTen = 0x82022850;  // 10.0
+    constexpr uint32_t kRealZero = 0x8202251C;  // 0.0
+    constexpr uint32_t kRealSevenAndHalf = 0x8202A320;  // 7.5
+    constexpr uint32_t kActorWord1488Reset = 0x8272D274;  // "none", as a place to shoot from
 
     uint32_t Element(const StoreOverlay& memory, const PPCContext& ctx, uint32_t slot, uint32_t index, uint32_t bytes)
     {
         return memory.Load32(memory.Load32(memory.Load32(ctx.r13.u32) + slot) + kDataOffset) + (index & 0xFFFF) * bytes;
     }
+    // An element of one of the game's tables: which slot has the table, which element, and how large each one is
     uint32_t Element(const PPCContext& ctx, uint32_t slot, uint32_t index, uint32_t bytes)
     {
         return objects::Load32(objects::TlsSlot(ctx, slot) + kDataOffset) + (index & 0xFFFF) * bytes;
@@ -54,15 +49,17 @@ namespace
     double Real(const StoreOverlay& memory, uint32_t address) { return double(memory.LoadFloat(address)); }
 }
 
-// actor_reset_firing_state_full(r3 actor) -> r3 as it came: u16 +1512 =
-// 4, +1516 = 2; byte +1567 = 1 when byte +1836 is set and u16 +1828 == 1;
-// then bytes +1627 / +1636 / +1630 = 1, u16 +1406 = 0 (name unconfirmed).
+// Lets an actor aim at its target and shoot as it likes.
+//   In:  r3 actor
+//   Out: r3 as it came
+// (name unconfirmed)
 H3_REPLACE_STORES(8252CDD8, actor_reset_firing_state_full, {
     StoreOverlay memory(stores);
     uint32_t actor = Element(memory, ctx, tls::kActors, ctx.r3.u32, kActorBytes);
     memory.Store16(actor + 1512, 4);
     memory.Store32(actor + 1516, 2);
     actor = Element(memory, ctx, tls::kActors, ctx.r3.u32, kActorBytes);
+    // While it walks along a way it can also look elsewhere
     if (memory.Load8(actor + 1836) != 0 && memory.Load16(actor + 1828) == 1)
         memory.Store8(actor + 1567, 1);
     memory.Store8(actor + 1627, 1);
@@ -72,16 +69,12 @@ H3_REPLACE_STORES(8252CDD8, actor_reset_firing_state_full, {
     return ctx.r3.u32;
 })
 
-// prop_link_unlink(r3 link) -> r3 as it came: link +44 / +48 are the
-// previous / next prop references. The previous one (+48 NONE: the prop
-// of link +12, its +32 head) takes +44 as its next (prop reference +44);
-// the next one (+44 not NONE) takes +48 as its previous (+48); then link
-// +12 / +48 / +44 = NONE (name unconfirmed).
 namespace
 {
-    // prop_link_unlink's body (825575D8, frameless) through memory.
+    // Takes an entry out of its list. The code is that of prop_link_unlink
     void PropLinkUnlink(StoreOverlay& memory, const PPCContext& ctx, uint32_t link)
     {
+        // Who points to it from in front? The prop itself when it is the first, else the one before
         uint32_t next = memory.Load32(link + 48);
         if (next == objects::kNone)
         {
@@ -93,37 +86,40 @@ namespace
             uint32_t reference = Element(memory, ctx, tls::kPropReferences, next, kPropReferenceBytes);
             memory.Store32(reference + 44, memory.Load32(link + 44));
         }
+        // And the one behind
         uint32_t previous = memory.Load32(link + 44);
         if (previous != objects::kNone)
         {
             uint32_t reference = Element(memory, ctx, tls::kPropReferences, previous, kPropReferenceBytes);
             memory.Store32(reference + 48, memory.Load32(link + 48));
         }
+        // It is in no list any more
         memory.Store32(link + 12, objects::kNone);
         memory.Store32(link + 48, objects::kNone);
         memory.Store32(link + 44, objects::kNone);
     }
 }
 
+// Takes a prop reference (what an actor knows about somebody) out of the list of all that know the same one.
+//   In:  r3 prop reference {+12 prop, +44 next, +48 previous}
+//   Out: r3 as it came
+// (name unconfirmed)
 H3_REPLACE_STORES(825575D8, prop_link_unlink, {
     StoreOverlay memory(stores);
     PropLinkUnlink(memory, ctx, ctx.r3.u32);
     return ctx.r3.u32;
 })
 
-// actor_remove_from_group(r3 group handle, r4 actor handle) -> r3 (the
-// last unlinked prop reference when any ran): the TLS 160 group (264
-// bytes) +32 actor chain (actor +112 links; step cap): the actor found ->
-// its link = its +112, +108 = NONE; then every prop reference of the
-// actor's +100 list (TLS 104, 60 bytes, +36 next read before the call)
-// goes through prop_link_unlink (PropLinkUnlink, frameless), and the
-// group's u16 +16 - 1. Not found: nothing. LR, r31 and the 96-byte frame
-// recorded (name unconfirmed).
+// Takes an actor out of its clump. What it knows about others isn't shared with that clump any more.
+//   In:  r3 clump; r4 actor
+//   Out: r3 is what the original leaves there
+// (name unconfirmed)
 H3_REPLACE_STORES(82555490, actor_remove_from_group, {
     constexpr uint32_t kTlsGroups = 160;
     constexpr uint32_t kMaxChain = 4096;
     uint32_t actorHandle = ctx.r4.u32, sp = ctx.r1.u32;
     StoreOverlay memory(stores);
+    // What the original function leaves on the stack
     memory.Store32(sp - 8, uint32_t(ctx.lr));
     h3::native::cseries::StoreRegister(memory, sp - 16, ctx.r31.u64);
     memory.Store32(sp - 96, sp);
@@ -132,6 +128,7 @@ H3_REPLACE_STORES(82555490, actor_remove_from_group, {
     if (memory.Load32(link) == objects::kNone)
         return ctx.r3.u32;
     uint32_t actor = 0;
+    // The actors of a clump form a list. Find who points to this one
     for (uint32_t steps = 0;; steps++)
     {
         if (steps > kMaxChain)
@@ -144,30 +141,34 @@ H3_REPLACE_STORES(82555490, actor_remove_from_group, {
         if (memory.Load32(link) == objects::kNone)
             return ctx.r3.u32;
     }
+    // Let that one point to the next
     memory.Store32(link, memory.Load32(actor + 112));
     memory.Store32(actor + 108, objects::kNone);
     uint32_t result = ctx.r3.u32;
+    // Then go through all it knows
     uint32_t reference = memory.Load32(Element(memory, ctx, tls::kActors, actorHandle, kActorBytes) + 100);
     for (uint32_t steps = 0; reference != objects::kNone; steps++)
     {
         if (steps > kMaxChain)
             return std::nullopt;
         uint32_t element = Element(memory, ctx, tls::kPropReferences, reference, kPropReferenceBytes);
+        // Note the next one first: taking this one out of the list clears its link
         reference = memory.Load32(element + 36);
         PropLinkUnlink(memory, ctx, element);
         result = element;
     }
+    // One less in the group
     memory.Store16(group + 16, uint16_t(memory.Load16(group + 16) - 1));
     return result;
 })
 
-// actor_pending_action_update(r3 actor) -> 0 or 3: s16 +1168 NONE or byte
-// +60 clear -> 0; +1168 0 or 1 (unsigned compare) -> 3; other than 2 ->
-// 0; 2 with s16 +1170 >= 1 -> 3; else byte +1164 = 1 when byte +1165 is
-// set, then u16 +1168 / +1170 = NONE, bytes +1165 / +1166 = 0, r3 = 0
-// (name unconfirmed).
+// Whether an actor has to do something first that it was told to (to answer an order with a gesture, for example).
+//   In:  r3 actor {+1168 state, +1170 how long still}
+//   Out: r3 = 3 when it does, else 0
+// (name unconfirmed)
 H3_REPLACE_STORES(82571B68, actor_pending_action_update, {
     uint32_t actor = Element(ctx, tls::kActors, ctx.r3.u32, kActorBytes);
+    // -1: nothing is waiting
     int32_t state = objects::LoadS16(actor + 1168);
     if (state == -1)
         return 0;
@@ -177,12 +178,14 @@ H3_REPLACE_STORES(82571B68, actor_pending_action_update, {
         return 3;
     if (uint32_t(state) != 2)
         return 0;
+    // Still some time left
     if (objects::LoadS16(actor + 1170) >= 1)
         return 3;
     StoreOverlay memory(stores);
     if (memory.Load8(actor + 1165) != 0)
         memory.Store8(actor + 1164, 1);
     actor = Element(memory, ctx, tls::kActors, ctx.r3.u32, kActorBytes);
+    // It is over: forget it
     memory.Store16(actor + 1168, 0xFFFF);
     memory.Store16(actor + 1170, 0xFFFF);
     memory.Store8(actor + 1165, 0);
@@ -190,11 +193,10 @@ H3_REPLACE_STORES(82571B68, actor_pending_action_update, {
     return 0;
 })
 
-// actor_recent_target_remember(r3 actor, r4 target) -> r3 as it came:
-// four (target, tick) pairs at +1076: the slot already holding r4, else
-// the one with the smallest tick (signed, strictly below 0x7FFFFFFF; -1
-// when none is, which writes at +1068 / +1072 as the original does) gets
-// r4 and the game time (TLS 188 +12) (name unconfirmed).
+// Lets an actor remember whom it has had as a target, and when. Four at most; the oldest is forgotten.
+//   In:  r3 actor; r4 target
+//   Out: r3 as it came
+// (name unconfirmed)
 H3_REPLACE_STORES(825689B8, actor_recent_target_remember, {
     uint32_t actor = Element(ctx, tls::kActors, ctx.r3.u32, kActorBytes);
     uint32_t target = ctx.r4.u32;
@@ -202,11 +204,13 @@ H3_REPLACE_STORES(825689B8, actor_recent_target_remember, {
     int32_t slot = -1;
     for (int32_t i = 0; i < 4; i++)
     {
+        // It knows them already
         if (objects::Load32(actor + 1076 + 8 * uint32_t(i)) == target)
         {
             slot = i;
             break;
         }
+        // Else remember the one that was noted the longest time ago: it has to make room
         int32_t tick = int32_t(objects::Load32(actor + 1080 + 8 * uint32_t(i)));
         if (tick < best)
         {
@@ -214,6 +218,7 @@ H3_REPLACE_STORES(825689B8, actor_recent_target_remember, {
             slot = i;
         }
     }
+    // Write down whom it knows, and since which tick
     uint32_t time = objects::TlsSlot(ctx, tls::kGameTimeGlobals);
     StoreOverlay memory(stores);
     uint32_t at = actor + uint32_t(slot) * 8;
@@ -222,13 +227,10 @@ H3_REPLACE_STORES(825689B8, actor_recent_target_remember, {
     return ctx.r3.u32;
 })
 
-// actor_search_timer_advance(r4 actor, r5 search or 0) -> r3: byte +1816
-// clear -> nothing. Without a search: +1920 += 20.0, r3 = 1. With one, by
-// s16 +8 (unsigned compare): 0 adds 20.0, 1 adds 10.0, else 0.0, and
-// (+1820 - 7.5 below 0.0, or its square below the search's +48; a NaN
-// square doesn't mark) byte +77 = 1 and, with the actor's byte +20 clear, byte +76 =
-// 0; the search's +88 += the step. r3 = 1 without a search, else its byte
-// +76 (name unconfirmed).
+// Lets an actor go on searching for its target for a while longer, when it has found nothing at one place.
+//   In:  r4 actor's state; r5 the search, or 0
+//   Out: r3 = 1 when it may go on, else 0
+// (name unconfirmed)
 H3_REPLACE_STORES(82561490, actor_search_timer_advance, {
     if (ppc::FlushModeOn())
         return std::nullopt;
@@ -236,11 +238,13 @@ H3_REPLACE_STORES(82561490, actor_search_timer_advance, {
     StoreOverlay memory(stores);
     if (memory.Load8(actor + 1816) != 0)
     {
+        // Without a common search: only for itself
         if (search == 0)
         {
             memory.Store32(actor + 1920, SingleBits(Single(Real(memory, actor + 1920) + Real(memory, kRealTwenty))));
             return 1;
         }
+        // How many places has it looked at? Each gives it less time
         uint32_t kind = uint32_t(int32_t(int16_t(memory.Load16(search + 8))));
         double step = Real(memory, kRealZero);
         if (kind < 1)
@@ -249,6 +253,8 @@ H3_REPLACE_STORES(82561490, actor_search_timer_advance, {
             step = Real(memory, kRealTen);
         else
         {
+            // More than that: if it is too far from where it began, the search is over. Compare the squares: that saves
+            // a square root
             double f0 = Single(Real(memory, actor + 1820) - Real(memory, kRealSevenAndHalf));
             bool mark = true;
             if (!(f0 < step))
@@ -259,11 +265,13 @@ H3_REPLACE_STORES(82561490, actor_search_timer_advance, {
             }
             if (mark)
             {
+                // Note that in the search
                 memory.Store8(search + 77, 1);
                 if (memory.Load8(actor + 20) == 0)
                     memory.Store8(search + 76, 0);
             }
         }
+        // Add this step to the way it has gone so far
         memory.Store32(search + 88, SingleBits(Single(Real(memory, search + 88) + step)));
     }
     if (search == 0)
@@ -271,12 +279,10 @@ H3_REPLACE_STORES(82561490, actor_search_timer_advance, {
     return memory.Load8(search + 76);
 })
 
-// actor_behavior_check_prop_reference(r3 actor, r4 behavior, r5 state)
-// -> r3: -1 when the actor's prop reference +1196 is NONE. Behavior byte
-// +40 set: state bytes +37 = 1, u16 +40 = 2, +38 / +36 = 1, r3 = 5. Else
-// -2 when the reference's byte +30 high nibble (signed, as << 24) is >= 2;
-// -1 when actor +1488 equals the word 0x8272D274; -2 when byte +1836 is
-// set and u16 +1828 == 1; else -1 (name unconfirmed).
+// Whether an actor's behavior should begin, by how well it sees its target.
+//   In:  r3 actor; r4 behavior's settings; r5 behavior's state
+//   Out: r3 = 5 begin, -1 no, -2 not now
+// (name unconfirmed)
 H3_REPLACE_STORES(82533408, actor_behavior_check_prop_reference, {
     uint32_t actor = Element(ctx, tls::kActors, ctx.r3.u32, kActorBytes);
     uint32_t reference = objects::Load32(actor + 1196);
@@ -284,6 +290,7 @@ H3_REPLACE_STORES(82533408, actor_behavior_check_prop_reference, {
         return objects::kNone;
     uint32_t state = ctx.r5.u32;
     uint32_t prop = Element(ctx, tls::kPropReferences, reference, kPropReferenceBytes);
+    // A script has ordered it
     if (objects::Load8(ctx.r4.u32 + 40) != 0)
     {
         stores.Store8(state + 37, 1);
@@ -292,6 +299,7 @@ H3_REPLACE_STORES(82533408, actor_behavior_check_prop_reference, {
         stores.Store8(state + 36, 1);
         return 5;
     }
+    // The upper four bits say how well it sees the target
     int32_t nibble = int32_t((uint32_t(objects::Load8(prop + 30)) << 24) & 0xF0000000u);
     if (nibble >= 0x20000000)
         return uint32_t(-2);
@@ -302,11 +310,10 @@ H3_REPLACE_STORES(82533408, actor_behavior_check_prop_reference, {
     return objects::kNone;
 })
 
-// prop_reference_clear_target(r3 prop reference, r4 byte clear-flags) ->
-// r3 as it came: the reference's +20 target (not NONE) in TLS 360
-// (256-byte elements) +116: u16 +76 / +106 / +100 = 0, u16 +0's low 7
-// bits = 6; r4 set: the reference's prop (+12) s16 +48 &= ~0xE; then the
-// prop's bytes +78 / +79 = 0 (name unconfirmed).
+// Lets an actor forget some of what it had noted about somebody whom it follows closely.
+//   In:  r3 prop reference; r4 1 also clear some flags
+//   Out: r3 as it came
+// (name unconfirmed)
 H3_REPLACE_STORES(82552D78, prop_reference_clear_target, {
     StoreOverlay memory(stores);
     uint32_t reference = Element(memory, ctx, tls::kPropReferences, ctx.r3.u32, kPropReferenceBytes);
@@ -314,8 +321,10 @@ H3_REPLACE_STORES(82552D78, prop_reference_clear_target, {
     if (target != objects::kNone)
     {
         uint32_t record = Element(memory, ctx, kTlsPropTargets, target, 256);
+        // The original asks this, too, although it is always so
         if (record != 0 && record + 116 != 0)
         {
+            // Empty this part of the record, and keep only the flags that say what kind it is
             record += 116;
             uint32_t flags = uint32_t(int32_t(int16_t(memory.Load16(record + 0))));
             memory.Store16(record + 76, 0);
@@ -325,41 +334,36 @@ H3_REPLACE_STORES(82552D78, prop_reference_clear_target, {
             memory.Store16(record + 0, uint16_t(flags));
         }
     }
+    // The caller can ask to forget some flags of what the actor knows, too
     if ((ctx.r4.u32 & 0xFF) != 0)
     {
         uint32_t prop = Element(memory, ctx, tls::kProps, memory.Load32(reference + 12), kPropBytes);
         uint32_t flags = uint32_t(int32_t(int16_t(memory.Load16(prop + 48)))) & ~0xEu;
         memory.Store16(prop + 48, uint16_t(flags));
     }
+    // In any case these two counters begin again
     uint32_t prop = Element(memory, ctx, tls::kProps, memory.Load32(reference + 12), kPropBytes);
     memory.Store8(prop + 78, 0);
     memory.Store8(prop + 79, 0);
     return ctx.r3.u32;
 })
 
-// prop_reference_level_update(r3 prop reference, r4 state) -> r3 as it
-// came, or prop_reference_get_target_record's result (820AF9F0, inlined:
-// TLS 360 element of +20 (256 bytes) + 4, or the +12 prop's element + 84
-// when +20 is NONE) once it ran. LR and the 96-byte frame recorded. The
-// +12 prop's byte +43 clear, or the record's byte +100 set -> state +64 =
-// 0.0. Else state +64 above 1.0 (`ble`: NaN not) -> 1.0; the target:
-// byte r3 +6 == 3 -> 1.0, else the high nibble of byte r3 +30 as a signed
-// << 24 below 0x20000000 or s8 state +52 == 4 -> 0.0, 3 -> 0.3 (0x82022518),
-// 2 -> 0.6 (0x82022514), else 0.8 (0x82022510); target < +64 (`bge` skips:
-// NaN takes the target) -> +64 = single(+64 x 0.995 + single(target x
-// 0.005)) (0x82000BCC / 0x82000BD0, fmuls then fmadds), else +64 = the
-// target (name unconfirmed).
+// Changes how much an actor's target counts as "seen", in each tick: up at once, down slowly.
+//   In:  r3 prop reference; r4 state {+52 kind, +64 the number, 0 to 1}
+//   Out: r3 is what the original leaves there
+// (name unconfirmed)
 H3_REPLACE_STORES(82563F78, prop_reference_level_update, {
     if (ppc::FlushModeOn())
         return std::nullopt;
-    constexpr uint32_t kRealOne = 0x820221FC;
-    constexpr uint32_t kLevelThree = 0x82022518;
-    constexpr uint32_t kLevelTwo = 0x82022514;
-    constexpr uint32_t kLevelOther = 0x82022510;
-    constexpr uint32_t kKeep = 0x82000BCC;
-    constexpr uint32_t kBlend = 0x82000BD0;
+    constexpr uint32_t kRealOne = 0x820221FC;  // 1.0
+    constexpr uint32_t kLevelThree = 0x82022518;  // 0.3
+    constexpr uint32_t kLevelTwo = 0x82022514;  // 0.6
+    constexpr uint32_t kLevelOther = 0x82022510;  // 0.8
+    constexpr uint32_t kKeep = 0x82000BCC;  // 0.995
+    constexpr uint32_t kBlend = 0x82000BD0;  // 0.004999995
     StoreOverlay memory(stores);
     uint32_t reference = ctx.r3.u32, state = ctx.r4.u32, sp = ctx.r1.u32;
+    // What the original function leaves on the stack
     memory.Store32(sp - 8, uint32_t(ctx.lr));
     memory.Store32(sp - 96, sp);
     uint32_t prop = Element(memory, ctx, tls::kProps, memory.Load32(reference + 12), kPropBytes);
@@ -370,6 +374,7 @@ H3_REPLACE_STORES(82563F78, prop_reference_level_update, {
         return reference;
     }
     uint32_t target = memory.Load32(reference + 20);
+    // If the actor follows them closely there is an own record, else what the clump knows
     uint32_t record = target != objects::kNone
         ? memory.Load32(memory.Load32(memory.Load32(ctx.r13.u32) + kTlsPropTargets) + kDataOffset) + ((target << 8) & 0x00FFFF00) + 4
         : prop + 84;
@@ -380,13 +385,17 @@ H3_REPLACE_STORES(82563F78, prop_reference_level_update, {
     }
     if (Real(memory, state + 64) > Real(memory, kRealOne))
         memory.Store32(state + 64, objects::FloatRegisterBits(objects::Load32(kRealOne)));
+    // Where to? It depends on how well it sees them, and on the kind
     uint32_t levelAt = kRealOne;
+    // In state 3 it is always the highest level
     if (memory.Load8(reference + 6) != 3)
     {
+        // The upper four bits say how well the actor sees them. Below 2: it doesn't see them
         int32_t nibble = int32_t((uint32_t(memory.Load8(reference + 30)) << 24) & 0xF0000000);
         int32_t kind = int8_t(memory.Load8(state + 52));
         if (nibble < 0x20000000 || kind == 4)
             levelAt = kRealZero;
+        // It does see it: the limit depends on what kind of record this is
         else if (kind == 3)
             levelAt = kLevelThree;
         else if (kind == 2)
@@ -394,6 +403,7 @@ H3_REPLACE_STORES(82563F78, prop_reference_level_update, {
         else
             levelAt = kLevelOther;
     }
+    // Down: half a percent of the way in each tick
     double level = Real(memory, levelAt);
     double current = Real(memory, state + 64);
     if (level < current)

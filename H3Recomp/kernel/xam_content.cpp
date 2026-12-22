@@ -1,3 +1,5 @@
+// In short: Saved games: where they are, and how the game makes, opens and deletes them.
+//
 // xam.xex content exports: storage devices and content packages (saves).
 // Reference: Xenia's src/xenia/kernel/xam/xam_content.cc.
 //
@@ -120,6 +122,7 @@ namespace
         auto root = MapGuestPath("\\Device\\Harddisk0");
         if (!root)
             return {};
+        // Go down folder by folder, and make those that don't exist yet
         std::filesystem::path path = root->path;
         std::string relative = guestDirectory.substr(strlen("\\Device\\Harddisk0\\"));
         size_t start = 0;
@@ -177,6 +180,7 @@ PPC_FUNC(__imp__XamContentGetDeviceData)
         ctx.r3.u64 = kErrorFileNotFound;
         return;
     }
+    // Say that it is a hard drive with 20 GB, and 10 GB are free
     memset(GuestPtr<uint8_t>(data), 0, 0x50);
     GuestRef<uint32_t>(data) = kHardDriveId;
     GuestRef<uint32_t>(data + 4) = 1;
@@ -204,6 +208,7 @@ PPC_FUNC(__imp__XamContentCreateEx)
         return;
     }
 
+    // Where the saved game would be, and whether there is one already
     std::string guestDirectory = TypeDirectory(data.contentType) + "\\" + data.fileName;
     std::filesystem::path typeDirectory = HostDirectory(TypeDirectory(data.contentType));
     std::filesystem::path package = typeDirectory / data.fileName;
@@ -211,12 +216,14 @@ PPC_FUNC(__imp__XamContentCreateEx)
     uint32_t result = kErrorSuccess;
     uint32_t disposition = exists ? 2 : 1;
     std::error_code error;
+    // Does that fit to what the game wants?
     if ((create == 1 && exists))
         result = kErrorAlreadyExists;
     else if ((create == 3 || create == 5) && !exists)
         result = kErrorPathNotFound;
     else
     {
+        // Make a new one, and throw the old one away if there is one
         if (exists && (create == 2 || create == 5))
         {
             std::filesystem::remove_all(package, error);
@@ -226,6 +233,7 @@ PPC_FUNC(__imp__XamContentCreateEx)
         if (!exists && !std::filesystem::create_directories(package, error))
             result = kErrorFunctionFailed;
     }
+    // From now on the game can use it under the name that it has chosen
     if (result == kErrorSuccess)
     {
         AddSymbolicLink(rootName + ":", guestDirectory);
@@ -280,10 +288,12 @@ PPC_FUNC(__imp__XamContentCreateEnumerator)
         ctx.r3.u64 = kErrorInvalidParameter;
         return;
     }
+    // Make the list right away. Later the game asks for one piece of it after the other
     auto enumerator = std::make_shared<Enumerator>(kContentDataSize, items);
     if (deviceId == 0 || deviceId == kHardDriveId)
     {
         std::error_code error;
+        // Each folder in there is one saved game
         for (const auto& entry : std::filesystem::directory_iterator(HostDirectory(TypeDirectory(contentType)), error))
         {
             if (!entry.is_directory())
@@ -315,6 +325,7 @@ PPC_FUNC(__imp__XamEnumerate)
         ctx.r3.u64 = CompleteOverlapped(overlapped, kErrorInvalidParameter);
         return;
     }
+    // As many as fit in there, and not more than were agreed on
     uint32_t count = 0;
     uint32_t fits = std::min(bufferSize / enumerator->itemSize, enumerator->itemsPerCall);
     while (count < fits && enumerator->next < enumerator->items.size())
@@ -366,6 +377,8 @@ PPC_FUNC(__imp__XamUserCreateAchievementEnumerator)
         ctx.r3.u64 = kErrorInvalidParameter;
         return;
     }
+    // Which achievements has the player got? With the setting for all armor, all of them. Otherwise
+    // none
     auto enumerator = std::make_shared<Enumerator>(0x24, count);
     if (config::Active().profile.unlockAllArmor)
         for (uint32_t i = 0; i < kAchievementCount; i++)

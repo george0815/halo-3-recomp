@@ -1,3 +1,6 @@
+// In short: Threads let a program do several things at once. This gives each of the game's threads
+// one of the PC's, with everything that the game expects to find around it.
+//
 // Guest threads: allocating a thread's guest-visible state (stack, KPCR,
 // KTHREAD, TLS), binding it to a host thread, starting threads for
 // ExCreateThread, user APC delivery, thread exit, and the TLS slot
@@ -105,6 +108,8 @@ namespace h3::kernel
         // Static TLS first, then the dynamic slots (Xenia's layout). The
         // static block starts as a copy of the XEX's TLS template.
         uint32_t staticSize = AlignUp(g_module.tlsDataSize, 16);  // keep the slots 16-byte aligned
+        // Memory that every thread has for itself: first the program's own values, then those that the
+        // thread asks for
         thread->tlsStatic = SystemAlloc(staticSize + g_module.tlsSlotCount * 4);
         thread->tlsSlots = thread->tlsStatic + staticSize;
         if (g_module.tlsRawDataAddress != 0)
@@ -113,6 +118,7 @@ namespace h3::kernel
                 g_module.tlsRawDataSize);
         }
 
+        // The records about a thread that the console's system keeps. Games read some of them
         thread->kthread = SystemAlloc(kKThreadSize);
 
         thread->pcr = SystemAlloc(kPcrSize);
@@ -162,6 +168,7 @@ namespace h3::kernel
         }
         static std::mutex dumpMutex;  // one dump at a time (shared buffer)
         std::lock_guard lock(dumpMutex);
+        // Ask that thread to write down where it is: it gets a signal, and OnBacktraceSignal does it
         static const bool installed = [] {
             struct sigaction action{};
             action.sa_handler = OnBacktraceSignal;
@@ -174,6 +181,7 @@ namespace h3::kernel
         g_backtraceFrames.store(-1);
         if (pthread_kill(target, SIGUSR2) != 0)
             return;
+        // Wait for that, but not for long
         constexpr int kWaitMs = 200;
         for (int i = 0; i < kWaitMs && g_backtraceFrames.load() < 0; i++)
             std::this_thread::sleep_for(std::chrono::milliseconds(1));
@@ -209,6 +217,7 @@ namespace h3::kernel
     std::shared_ptr<Thread> StartGuestThread(uint32_t stackSize, uint32_t xapiStartup, uint32_t start,
         uint32_t context, bool suspended)
     {
+        // The game's side of the thread, then the PC's
         auto thread = MakeThreadObject(AllocateGuestThread(stackSize));
         thread->suspendCount = suspended ? 1 : 0;
 
@@ -216,6 +225,7 @@ namespace h3::kernel
         {
             RegisterThreadObject(thread);
 
+            // Some threads are made asleep, and only begin when somebody wakes them
             {
                 auto lock = DispatcherLock();
                 WaitDispatcher(lock, [&] { return thread->suspendCount == 0; });
@@ -227,6 +237,7 @@ namespace h3::kernel
             uint32_t exitCode;
             try
             {
+                // Call the first function of the thread, in the game's code
                 uint32_t entry = xapiStartup ? xapiStartup : start;
                 ctx.r3.u64 = xapiStartup ? start : context;
                 ctx.r4.u64 = context;
@@ -238,6 +249,7 @@ namespace h3::kernel
                 exitCode = exit.exitCode;
             }
 
+            // It is over: tell everybody who waits for that
             auto lock = DispatcherLock();
             thread->exited = true;
             thread->exitCode = exitCode;
@@ -255,6 +267,7 @@ namespace h3::kernel
         auto thread = CurrentThreadObject();
         for (;;)
         {
+            // Take one task after the other
             Thread::UserApc apc;
             {
                 auto lock = DispatcherLock();
@@ -263,6 +276,7 @@ namespace h3::kernel
                 apc = thread->userApcs.front();
                 thread->userApcs.pop_front();
             }
+            // Do it with a copy of the registers, so that the thread doesn't notice
             PPCContext apcCtx = ctx;
             apcCtx.r3.u64 = apc.arg1;
             apcCtx.r4.u64 = apc.arg2;

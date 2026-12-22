@@ -1,13 +1,10 @@
-// Rotation matrix to quaternion (docs/ROADMAP.md 6.2, cseries math; called
-// from animation / object code), decompiled as H3_REPLACE_STORES
-// (replace.h). A leaf: its only stack stores are the red-zone std's of r30
-// / r31, recorded. Float steps follow the listing one single-precision
-// rounding at a time (fsqrts = sqrt in double, then rounded). Batch 30's
-// rule: any NaN input or intermediate declines (the original runs), so the
-// host's operand order can't change a NaN's bits; declines in flush mode
-// (ppc::FlushModeOn). Reads that follow a store go through a StoreOverlay
-// (the output may alias the matrix). Names are guesses ("name
-// unconfirmed").
+// From a rotation matrix (three directions) to a quaternion (four numbers).
+//
+// A quaternion says the same as a rotation matrix, but in less space, and it is easy to go evenly from one to another. So
+// animations use it. The formula is the usual one from the textbooks.
+//
+// These versions keep what they want to change in "stores", and it is written at the end.
+// H3Native/README.md explains how to read these functions; names are guesses.
 
 #include "cseries/data_array.h"
 #include "cseries/ppc_float.h"
@@ -28,23 +25,21 @@ namespace
     using objects::Single;
     using objects::SingleBits;
 
-    // lis -32254 + 11712 = 0x82022DC0 (0.5), - 2212 = 0x8202251C (0.0),
-    // - 3012 = 0x820221FC (1.0); lis -32253 + 15296 = 0x82033BC0 (0.25).
-    constexpr uint32_t kRealHalf = 0x82022DC0;
-    constexpr uint32_t kRealZero = 0x8202251C;
-    constexpr uint32_t kRealOne = 0x820221FC;
-    constexpr uint32_t kRealQuarter = 0x82033BC0;
+    constexpr uint32_t kRealHalf = 0x82022DC0;  // 0.5
+    constexpr uint32_t kRealZero = 0x8202251C;  // 0.0
+    constexpr uint32_t kRealOne = 0x820221FC;  // 1.0
+    constexpr uint32_t kRealQuarter = 0x82033BC0;  // 0.25
 
     double Constant(uint32_t address) { return double(objects::LoadFloat(address)); }
 }
 
 namespace
 {
-    // matrix3x3_to_quaternion's body (820DB610, a leaf): its red-zone std's
-    // of r30 / r31 (as the caller holds them at the bl) below sp, then the
-    // quaternion through memory; r3 = q. nullopt: a NaN (the caller declines).
+    // The work itself. The original leaves two registers on the stack; so do we. No value when a number isn't one
+    // (NaN): then the original function handles it
     std::optional<uint32_t> MatrixToQuaternion(StoreOverlay& memory, uint32_t m, uint32_t q, uint32_t sp, uint64_t r30, uint64_t r31)
     {
+        // What the original function leaves on the stack
         cseries::StoreRegister(memory, sp - 16, r30);
         cseries::StoreRegister(memory, sp - 8, r31);
         bool nan = false;
@@ -55,14 +50,20 @@ namespace
         };
         // m[row][column] at m + 12 row + 4 column (row-major, as the offsets
         // 3 i + j in the listing).
+        // The nine numbers of the matrix, row by row
         auto element = [&](uint32_t index) { return check(double(memory.LoadFloat(m + 4 * index))); };
         double half = Constant(kRealHalf), zero = Constant(kRealZero), one = Constant(kRealOne), quarter = Constant(kRealQuarter);
         double m00 = element(0), m11 = element(4), m22 = element(8);
+        // The sum of the three on the diagonal
         double trace = check(Single(Single(m00 + m11) + m22));
         if (nan)
             return std::nullopt;
+        // Large enough: get w from it, and the rest from how much the matrix isn't the same on both sides of the
+        // diagonal
         if (trace > zero)
         {
+            // The turn comes from the diagonal first, and then the axis from the differences of the numbers across
+            // from each other
             double s = check(Single(std::sqrt(Single(trace + one))));
             double w = check(Single(s * half));
             double a = check(Single(element(5) - element(7)));
@@ -72,6 +73,7 @@ namespace
             double x = check(Single(a * scale)), y = check(Single(b * scale)), z = check(Single(c * scale));
             if (nan)
                 return std::nullopt;
+            // The first three are the axis, the fourth is the size of the turn
             memory.Store32(q + 12, SingleBits(w));
             memory.Store32(q + 0, SingleBits(x));
             memory.Store32(q + 4, SingleBits(y));
@@ -79,10 +81,13 @@ namespace
         }
         else
         {
+            // Else begin with the largest of the three: dividing by a tiny number would make it inexact Which of the
+            // three numbers on the diagonal is the largest? i is that one, j and k are the other two
             uint32_t i = m11 > m00 ? 1 : 0;
             if (m22 > element(4 * i))
                 i = 2;
             uint32_t j = (i + 1) % 3, k = (i + 2) % 3;
+            // The parts of the formula: differences on the diagonal, and sums of pairs across it
             double d = check(Single(Single(element(4 * i) - element(4 * j)) - element(4 * k)));
             double ij = check(Single(element(3 * i + j) + element(3 * j + i)));
             double ik = check(Single(element(3 * i + k) + element(3 * k + i)));
@@ -91,6 +96,7 @@ namespace
             double jk = check(Single(element(3 * j + k) - element(3 * k + j)));
             double scale = check(Single(quarter / qi));
             double w = check(Single(jk * scale)), qj = check(Single(ij * scale)), qk = check(Single(ik * scale));
+            // A number wasn't valid: let the original function handle it
             if (nan)
                 return std::nullopt;
             memory.Store32(q + 4 * i, SingleBits(qi));
@@ -98,6 +104,7 @@ namespace
             memory.Store32(q + 4 * j, SingleBits(qj));
             memory.Store32(q + 4 * k, SingleBits(qk));
         }
+        // All four with the other sign mean the same turn. Take the one where w isn't below 0
         if (double(memory.LoadFloat(q + 12)) < zero)
         {
             uint32_t w = memory.Load32(q + 12), x = memory.Load32(q + 0), y = memory.Load32(q + 4), z = memory.Load32(q + 8);
@@ -110,16 +117,10 @@ namespace
     }
 }
 
-// matrix3x3_to_quaternion(r3 matrix (nine reals, rows of three), r4 out
-// (x, y, z, w)) -> r4: trace = (m00 + m11) + m22 above 0.0 (`ble`: NaN
-// takes the other path) -> w = sqrt(trace + 1) x 0.5 stored first, then
-// x / y / z = (m12 - m21, m20 - m02, m01 - m10) x 0.25 / w. Else i = the
-// largest diagonal (m11 > m00 -> 1, then m22 > m_ii -> 2; `ble`), j / k =
-// (i + 1) % 3, (i + 2) % 3 (mulhw 0x55555556); q[i] = sqrt(((m_ii - m_jj)
-// - m_kk) + 1) x 0.5, then w = (m_jk - m_kj), q[j] = (m_ij + m_ji), q[k] =
-// (m_ik + m_ki), each x 0.25 / q[i], stored in that order. Then w (re-read)
-// below 0.0 (`bge` skips) -> all four negated (fneg), stored w, x, y, z.
-// std r30 / r31 at -16 / -8 recorded (name unconfirmed).
+// Makes a quaternion from a rotation matrix.
+//   In:  r3 matrix (nine numbers); r4 where to put it (x, y, z, w)
+//   Out: r3 = r4
+// (name unconfirmed)
 H3_REPLACE_STORES(820DB610, matrix3x3_to_quaternion, {
     if (ppc::FlushModeOn())
         return std::nullopt;
@@ -127,22 +128,21 @@ H3_REPLACE_STORES(820DB610, matrix3x3_to_quaternion, {
     return MatrixToQuaternion(memory, ctx.r3.u32, ctx.r4.u32, ctx.r1.u32, ctx.r30.u64, ctx.r31.u64);
 })
 
-// matrix4x3_to_orientation(r3 matrix4x3 (+0 scale, +4 the 3x3 rotation, +40
-// the position), r4 out (+0 quaternion, +16 position, +28 scale)) -> out
-// (the callee's r3): matrix3x3_to_quaternion(r3 + 4, r4) (MatrixToQuaternion, its
-// std's of r30 = r4 / r31 = r3 below this 112-byte frame), then out +16
-// .. +24 = the position words (read through the overlay: out may alias),
-// out +28 = scale (lfs / stfs). LR and r30 / r31 at -8 / -24 / -16 and the
-// back chain recorded (name unconfirmed).
+// Splits a matrix into how something is turned, where it is, and how large it is.
+//   In:  r3 matrix {+0 how large, +4 turn, +40 where}; r4 where to put it {+0 quaternion, +16 where, +28 how large}
+//   Out: r3 = r4
+// (name unconfirmed)
 H3_REPLACE_STORES(820DB5A8, matrix4x3_to_orientation, {
     if (ppc::FlushModeOn())
         return std::nullopt;
     uint32_t matrix = ctx.r3.u32, out = ctx.r4.u32, sp = ctx.r1.u32, frame = sp - 112;
     StoreOverlay memory(stores);
+    // What the original function leaves on the stack
     memory.Store32(sp - 8, uint32_t(ctx.lr));
     cseries::StoreRegister(memory, sp - 24, ctx.r30.u64);
     cseries::StoreRegister(memory, sp - 16, ctx.r31.u64);
     memory.Store32(frame, sp);
+    // The turning as a quaternion, then the position, then the size
     if (!MatrixToQuaternion(memory, matrix + 4, out, frame, ctx.r4.u64, ctx.r3.u64))
         return std::nullopt;
     for (uint32_t o = 0; o < 12; o += 4)

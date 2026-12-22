@@ -1,3 +1,5 @@
+// In short: The window on the screen: its size, full screen, and showing the finished pictures.
+//
 // The SDL window and event loop (window.h). Window size, fullscreen and
 // vsync come from settings.ini ([video]); F11 or Alt+Enter toggles
 // fullscreen.
@@ -73,6 +75,7 @@ namespace h3::video
             gpu::renderer::Frame frame;
             if (!gpu::renderer::AcquireFrame(frame))
                 return false;
+            // SDL needs an object of its own for each of our pictures. Make it once, then use it again
             static std::unordered_map<SDL_GPUTexture*, SDL_Texture*> wrapped;
             SDL_Texture*& texture = wrapped[frame.texture];
             if (!texture)
@@ -90,6 +93,7 @@ namespace h3::video
                     return false;
                 }
             }
+            // As large as possible, in the middle of the window; what remains stays black
             int windowWidth = 0, windowHeight = 0;
             SDL_GetCurrentRenderOutputSize(g_renderer, &windowWidth, &windowHeight);
             float scale = std::min(float(windowWidth) / frame.width, float(windowHeight) / frame.height);
@@ -143,6 +147,7 @@ namespace h3::video
             if (!GetBinkFrame(frame))
                 return;
 
+            // A new texture when the film's size is another one
             float width = 0, height = 0;
             if (g_binkTexture)
                 SDL_GetTextureSize(g_binkTexture, &width, &height);
@@ -222,9 +227,11 @@ namespace h3::video
         // One SDL_GPU (Vulkan) device: the command processor renders the
         // game with it, and the window's SDL renderer sits on top of it to
         // present frames (and the Bink debug view).
+        // The game's pictures need a modern graphics device
         g_device = CreateDevice();
         if (g_device)
             g_renderer = SDL_CreateGPURenderer(g_device, g_window);
+        // Without one, there is still a window, but it stays dark
         if (!g_renderer)
         {
             fprintf(stderr, "[video] no GPU device (%s); falling back to the default renderer\n", SDL_GetError());
@@ -261,6 +268,7 @@ namespace h3::video
         for (;;)
         {
             SDL_Event event;
+            // Everything that has happened since the last time: keys, the mouse, the window
             while (SDL_PollEvent(&event))
             {
                 if (event.type == SDL_EVENT_QUIT)
@@ -342,6 +350,7 @@ namespace h3::video
             static Clock::time_point windowStart = Clock::now(), last = windowStart;
             static uint32_t windowFrames = 0;
             static double slowest = 0;
+            // Count the pictures and note the slowest; once per second write both down
             Clock::time_point now = Clock::now();
             slowest = std::max(slowest, std::chrono::duration<double, std::milli>(now - last).count());
             last = now;

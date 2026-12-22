@@ -1,13 +1,10 @@
-// Game state layout: TLS slots, data array headers and object fields, for
-// decompiled code reading the game state in guest memory (stage
-// "decompiled in place"). Only fields confirmed by the retail code are
-// here (tools/re/data_arrays.py lists the slots of a recorded snapshot),
-// cross-checked against the x64 builds' allocations where noted.
+// Where things are in the game's memory: names for numbers that many files need.
 //
-// The game state is reached through the thread block: the word at r13 + 0
-// points at the TLS array, one guest address per slot (the slot is the
-// byte offset). Most slots hold a data array (header below) or a globals
-// structure allocated with a name; objects/object_access.h reads them.
+// Only what the code of the Xbox 360 game itself has shown is in here; some of it was compared with the PC version.
+//
+// Every thread has a list of addresses, one for each part of the game's state (r13 leads to it). The place in that
+// list is called a slot. Most lead to an array (types/data_array.h), the others to a structure that there is only
+// once ("globals"). types/game_state_slots.h has all of them.
 
 #pragma once
 
@@ -15,7 +12,9 @@
 
 namespace h3::native::game
 {
-    // TLS slots: data arrays ("name", element bytes).
+    // Every thread has a list of addresses, one for each part of the game's state. These numbers say where in
+    // that list each part is.
+    // First the arrays; the comments have the name that the game gives them, and how large an element is
     namespace tls
     {
         constexpr uint32_t kActors = 92;          // "actor", 2700
@@ -32,7 +31,7 @@ namespace h3::native::game
         constexpr uint32_t kHsGlobals = 456;      // "hs globals", 8
         constexpr uint32_t kAntennas = 508;       // "antenna", 100
 
-        // TLS slots: globals structures (allocation name, bytes).
+        // And the other parts, with name and size
         constexpr uint32_t kGameEngineGlobals = 100;     // "game engine globals"
         constexpr uint32_t kAiGlobals = 112;             // "ai globals"
         constexpr uint32_t kPlayerControlGlobals = 120;  // "player control globals"
@@ -60,7 +59,7 @@ namespace h3::native::game
         constexpr uint32_t kSoundDeterministic = 720;    // "deterministic game sound globals", 0x1300
         constexpr uint32_t kLightData = 736;             // "nondet_light_data", 0x2580
 
-        // Other slots.
+        // Some more
         constexpr uint32_t kObjectPool = 8;              // "objects" memory pool, 0x180054
         constexpr uint32_t kCollideableClusterFirst = 20;    // cluster partition first references, 0x4000
         constexpr uint32_t kNoncollideableClusterFirst = 32; // (each before its two data arrays)
@@ -69,15 +68,15 @@ namespace h3::native::game
         constexpr uint32_t kThreadIndex = 116;           // registered thread index, main thread = 1
     }
 
-    // Cache file globals (fixed address).
+    // About the loaded level's file (always at this address)
     namespace cache_file
     {
-        constexpr uint32_t kGlobals = 0x82945F50;
+        constexpr uint32_t kGlobals = 0x82945F50;  // the loaded level's file: whether it is loaded, +4 where its definitions are, +40 how large that is
         constexpr uint32_t kHeader = 0x10;       // 0x3000-byte cache file header ('head')
         constexpr uint32_t kTagsHeader = 0x3010; // guest address of the tags header
     }
 
-    // Game globals (TLS kGameGlobals).
+    // Parts of the game's globals
     namespace game_globals
     {
         constexpr uint32_t kOptions = 16;               // game options; +0 s32 game mode
@@ -86,14 +85,14 @@ namespace h3::native::game
         constexpr int32_t kGameModeMultiplayer = 2;
     }
 
-    // Player mapping globals (TLS kPlayerMappingGlobals).
+    // Parts of the table that says which player plays at which console and controller
     namespace player_mapping
     {
         constexpr uint32_t kActiveOutputUserCount = 180;  // s16
         constexpr uint32_t kOutputUserPlayers = 184;      // player datum per output user
     }
 
-    // Data array header (any TLS data array).
+    // The beginning of any of the game's arrays
     namespace data_array
     {
         constexpr uint32_t kName = 0x00;             // char[32]
@@ -106,7 +105,7 @@ namespace h3::native::game
         constexpr uint32_t kSignatureValue = 0x64407440;
     }
 
-    // Object data (the guest address in the object header's +12).
+    // Parts of an object's data
     namespace object
     {
         constexpr uint32_t kDefinition = 0;    // tag datum
@@ -115,7 +114,7 @@ namespace h3::native::game
         constexpr uint32_t kParent = 16;       // object datum, NONE if none
         constexpr uint32_t kType = 154;        // s8: object type (below)
 
-        // Object types (kType, and the object header's byte +3).
+        // The types of objects
         enum Type : int8_t
         {
             kBiped = 0,
@@ -135,30 +134,29 @@ namespace h3::native::game
         };
     }
 
-    // Unit object data (bipeds, vehicles, giants).
+    // Parts of a unit's data (bipeds, vehicles, giants)
     namespace unit
     {
         constexpr uint32_t kParentSeat = 582;     // s16: seat index in the parent's unit seats, NONE if not seated
         constexpr uint32_t kCurrentWeapon = 602;  // s8: index into the weapons (objects::kUnitWeapons), NONE for none
     }
 
-    // Weapon object data.
+    // Parts of a weapon's data
     namespace weapon
     {
-        // Per trigger (definition's new triggers block), 12 bytes each:
-        // +0 u8 state.
+        // For each trigger 12 bytes: +0 what it does
         constexpr uint32_t kTriggerStates = 540;
         constexpr uint32_t kTriggerStateBytes = 12;
     }
 
-    // Actor (TLS kActors element).
+    // Parts of an actor
     namespace actor
     {
         constexpr uint32_t kCharacter = 92;            // 'char' tag datum
         constexpr uint32_t kLastGuardianSurge = 760;   // s32 game time, -1 if never
     }
 
-    // Game time globals (TLS kGameTimeGlobals).
+    // Parts of the game's time
     namespace game_time
     {
         constexpr uint32_t kTicksPerSecond = 4;  // u16

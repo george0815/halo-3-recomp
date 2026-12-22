@@ -1,11 +1,11 @@
-// Object setters that tell the network simulation (docs/ROADMAP.md 6.4
-// simulation, objects; addresses 820A-823A): velocities, a fade, a scale,
-// a counter, and the notices themselves, decompiled as H3_REPLACE_STORES
-// (replace.h). The notice is a tail call in all of them
-// (game/network_notify.h: its frame is recorded; in a network game the
-// natives decline). Float natives decline when the host is in flush mode
-// and on NaN inputs. Reads that follow a store go through a StoreOverlay.
-// Names are guesses ("name unconfirmed").
+// Changes to objects that the network has to know about: velocities, aiming, camouflage.
+//
+// In a network game the host tells the other consoles about every change. object_changed does that, and the functions
+// here end with it. This version doesn't do network games: there it lets the original function handle it.
+//
+// Some functions work with numbers that aren't valid (NaN, "not a number") differently than C++ would; when they see one,
+// they also let the original handle it.
+// H3Native/README.md explains how to read these functions; names are guesses.
 
 #include "cseries/call_frame.h"
 #include "cseries/ppc_float.h"
@@ -28,14 +28,12 @@ namespace
     using objects::Single;
     using objects::SingleBits;
 
-    // lis -32254 (0x82020000) + 10296: from it - 796 0.0, - 1596 1.0, +
-    // 31084 4.0.
-    constexpr uint32_t kLeastFade = 0x82022838;
-    constexpr uint32_t kRealZero = 0x8202251C;
-    constexpr uint32_t kRealOne = 0x820221FC;
-    constexpr uint32_t kRealFour = 0x8202A1A4;
-    constexpr uint32_t kRealMinusOne = 0x82032938;  // lis -32253 (0x82030000) + 10552
-    constexpr uint32_t kVisibilityRate = 0x820008D8;  // lis -32256 (0x82000000) + 2264
+    constexpr uint32_t kLeastFade = 0x82022838;  // 0.05
+    constexpr uint32_t kRealZero = 0x8202251C;  // 0.0
+    constexpr uint32_t kRealOne = 0x820221FC;  // 1.0
+    constexpr uint32_t kRealFour = 0x8202A1A4;  // 4.0
+    constexpr uint32_t kRealMinusOne = 0x82032938;  // -1.0
+    constexpr uint32_t kVisibilityRate = 0x820008D8;  // 0.3333333
 
     uint32_t ObjectData(const StoreOverlay& memory, const PPCContext& ctx, uint32_t object)
     {
@@ -53,36 +51,43 @@ namespace
     }
 }
 
-// object_changed(r3 object, r4 what) -> r3 as it came outside network
-// games (name unconfirmed). Its player twin (823A9FD8) has no recorded
-// call: only the helper exists.
+// Tells the network simulation that something about an object has changed.
+//   In:  r3 object; r4 what, one bit for each kind of change
+//   Out: r3 as it came
+// (name unconfirmed)
 H3_REPLACE_STORES(820A8988, object_changed, {
     StoreOverlay memory(stores);
     return Changed(memory, ctx);
 })
 
-// object_set_velocities(r3 object, r4 optional linear, r5 optional
-// angular, r6 bool quiet) -> r3 as it came: data +120 / +132; a notice
-// unless quiet or nothing was given (name unconfirmed).
+// Sets how fast an object moves and turns.
+//   In:  r3 object; r4 velocity, or 0; r5 how it turns, or 0; r6 1 to not tell the network
+//   Out: r3 as it came
+// (name unconfirmed)
 H3_REPLACE_STORES(82318C60, object_set_velocities, {
     StoreOverlay memory(stores);
     uint32_t data = ObjectData(memory, ctx, ctx.r3.u32);
+    // The velocity (x, y, z), and how it turns, if they are given
     if (ctx.r4.u32 != 0)
         CopyWords(memory, data + 120, ctx.r4.u32);
     if (ctx.r5.u32 != 0)
         CopyWords(memory, data + 132, ctx.r5.u32);
+    // Nobody has to hear about it, or nothing has changed
     if ((ctx.r6.u32 & 0xFF) != 0 || (ctx.r4.u32 == 0 && ctx.r5.u32 == 0))
         return ctx.r3.u32;
+    // Note that the others in a network game have to hear about it
     return Changed(memory, ctx);
 })
 
-// object_set_vector_192(r3 object, r4 vector, r5 bool force) -> r3 as it
-// came: data +192, for anything but a projectile or a definition with u16
-// +2 bit 2 unless forced (forced: no notice) (name unconfirmed).
+// Sets the vector at +192 of an object (where it is thrown or pulled to, perhaps).
+//   In:  r3 object; r4 vector; r5 1 to do it in any case, without telling the network
+//   Out: r3 as it came
+// (name unconfirmed)
 H3_REPLACE_STORES(820F53B0, object_set_vector_192, {
     StoreOverlay memory(stores);
     uint32_t data = ObjectData(memory, ctx, ctx.r3.u32);
     bool force = (ctx.r5.u32 & 0xFF) != 0;
+    // Not for a projectile (type 5, so bit 5: 0x20), or when the definition forbids it
     if (!force && ((objects::ShiftBit(uint32_t(int32_t(int8_t(memory.Load8(data + 154))))) & 0x20) != 0 ||
                       ((memory.Load16(objects::RawTagAddress(memory.Load32(data)) + 2) >> 2) & 1) != 0))
         return ctx.r3.u32;
@@ -92,9 +97,11 @@ H3_REPLACE_STORES(820F53B0, object_set_vector_192, {
     return Changed(memory, ctx);
 })
 
-// object_set_vectors_412_448(r3 object, r4, r5) -> r3 as it came: data
-// +412 and +448, a notice (name unconfirmed).
-H3_REPLACE_STORES(820D8058, object_set_vectors_412_448, {
+// Sets a unit's two directions at +412 and +448 (where it wants to aim and look).
+//   In:  r3 unit; r4 the first; r5 the second
+//   Out: r3 as it came
+// (name unconfirmed)
+H3_REPLACE_STORES(820D8058, unit_set_aiming_and_looking, {
     StoreOverlay memory(stores);
     uint32_t data = ObjectData(memory, ctx, ctx.r3.u32);
     CopyWords(memory, data + 412, ctx.r4.u32);
@@ -102,11 +109,14 @@ H3_REPLACE_STORES(820D8058, object_set_vectors_412_448, {
     return Changed(memory, ctx);
 })
 
-// unit_fade_reduce(r3 unit, f1 amount, f2 seconds (0.0: 4.0)) -> r3 as it
-// came: data +868 (the rate) at most 1.0 / seconds (at least one tick),
-// +856 less the amount, not below [0x82022838] while +372 bit 3 is set; a
-// notice (name unconfirmed).
+// Makes an invisible unit show a little: when it shoots or is hit.
+//   In:  r3 unit {+856 how invisible it is, +868 how fast that changes}; f1 by how much; f2 seconds, 0 for the
+//        standard
+//   Out: r3 as it came
+// (name unconfirmed)
 H3_REPLACE_STORES(8232DBB8, unit_fade_reduce, {
+    // This version only knows the maths with very small numbers kept: let the original function handle the other
+    // case
     if (ppc::FlushModeOn())
         return std::nullopt;
     StoreOverlay memory(stores);
@@ -116,42 +126,51 @@ H3_REPLACE_STORES(8232DBB8, unit_fade_reduce, {
     double rate = real(data + 868), level = real(data + 856);
     if (std::isnan(seconds) || std::isnan(tick) || std::isnan(rate) || std::isnan(level) || std::isnan(ctx.f1.f64))
         return std::nullopt;
+    // The standard is 4 seconds; at least one tick
     if (seconds == real(kRealZero))
         seconds = real(kRealFour);
     seconds = seconds > tick ? seconds : tick;
+    // How much in one second
     double wanted = Single(real(kRealOne) / seconds);
     memory.Store32(data + 868, SingleBits(wanted > rate ? rate : wanted));
     level = Single(level - ctx.f1.f64);
     memory.Store32(data + 856, SingleBits(level));
+    // While the camouflage is on (flag 3), a little of it stays
     if (((memory.Load32(data + 372) >> 3) & 1) != 0 && level < real(kLeastFade))
         memory.Store32(data + 856, SingleBits(real(kLeastFade)));
     return Changed(memory, ctx);
 })
 
-// unit_fade_restart(r3 unit, f1 seconds) -> r3 as it came: +372 loses bits
-// 3 and 4, +868 = 1.0 / seconds (at least one tick); a notice (name
-// unconfirmed).
+// Ends a unit's camouflage: it becomes visible in some seconds.
+//   In:  r3 unit; f1 seconds
+//   Out: r3 as it came
+// (name unconfirmed)
 H3_REPLACE_STORES(8232DB50, unit_fade_restart, {
     if (ppc::FlushModeOn())
         return std::nullopt;
     StoreOverlay memory(stores);
     uint32_t data = ObjectData(memory, ctx, ctx.r3.u32);
     uint32_t flags = memory.Load32(data + 372) & ~8u;
+    // Turn flags 3 and 4 off, one after the other as the original does
     memory.Store32(data + 372, flags);
     memory.Store32(data + 372, flags & ~0x10u);
     double seconds = ctx.f1.f64, tick = double(memory.LoadFloat(objects::TlsSlot(ctx, tls::kGameTimeGlobals) + 8));
     if (std::isnan(seconds) || std::isnan(tick))
         return std::nullopt;
     seconds = seconds > tick ? seconds : tick;
+    // How much in one second
     memory.Store32(data + 868, SingleBits(Single(double(memory.LoadFloat(kRealOne)) / seconds)));
     return Changed(memory, ctx);
 })
 
-// unit_counter_600_advance(r3 unit) -> r3 as it came: unless game globals
-// byte +20 is 4: u16 +600 and +604 = (+600 + 1) & 15; a notice (name
-// unconfirmed).
-H3_REPLACE_STORES(8232A6B0, unit_counter_600_advance, {
+// Counts something a unit does (0 to 15, then from the start), so that the other consoles see that it has happened
+// again.
+//   In:  r3 unit
+//   Out: r3 as it came
+// (name unconfirmed)
+H3_REPLACE_STORES(8232A6B0, unit_action_counter_advance, {
     StoreOverlay memory(stores);
+    // Not when the network decides that
     if (memory.Load8(objects::TlsSlot(ctx, tls::kGameGlobals) + 20) == 4)
         return ctx.r3.u32;
     uint32_t data = ObjectData(memory, ctx, ctx.r3.u32);
@@ -161,17 +180,17 @@ H3_REPLACE_STORES(8232A6B0, unit_counter_600_advance, {
     return Changed(memory, ctx);
 })
 
-// unit_fade_update(r3 unit) -> r3 as it came: per tick, with +372 bit 3
-// the level +856 goes to the target +860 at the rate +868 (per second),
-// else down to 0.0; reaching it is a notice. +864 goes to 1.0 (bit 4 of
-// +372) or 0.0 at [0x820008D8]. Saves r30 / r31, f30 / f31, a 128-byte
-// frame (name unconfirmed).
+// Lets a unit's camouflage come and go, a little each tick.
+//   In:  r3 unit {+372 flags, +856 level, +860 target, +864 how much of the effect is shown, +868 rate}
+//   Out: r3 as it came, or what the network function left
+// (name unconfirmed)
 H3_REPLACE_STORES(82323BC8, unit_fade_update, {
     if (ppc::FlushModeOn())
         return std::nullopt;
     StoreOverlay memory(stores);
     auto real = [&](uint32_t address) { return double(memory.LoadFloat(address)); };
     uint32_t sp = ctx.r1.u32, unit = ctx.r3.u32, result = unit, data = ObjectData(memory, ctx, unit);
+    // The original leaves its registers on the stack; so do we
     h3::native::cseries::Store64(memory, sp - 40, ctx.f30.u64);
     h3::native::cseries::Store64(memory, sp - 32, ctx.f31.u64);
     uint32_t frame = h3::native::cseries::PushFrame(memory, ctx, 30, 128);
@@ -181,6 +200,7 @@ H3_REPLACE_STORES(82323BC8, unit_fade_update, {
     if (std::isnan(tick) || std::isnan(level) || std::isnan(target) || std::isnan(rate) || std::isnan(shown))
         return std::nullopt;
     bool reached;
+    // Flag 3, it is on: go toward the target, up or down
     if (((flags >> 3) & 1) != 0)
     {
         bool up = level < target;
@@ -189,11 +209,13 @@ H3_REPLACE_STORES(82323BC8, unit_fade_update, {
     }
     else
     {
+        // It is off: go down to 0
         level = Single(-(tick * rate - level));
         target = zero;
         reached = level < zero;
     }
     memory.Store32(data + 856, SingleBits(level));
+    // Don't go past the target. The network has to know that it is there
     if (reached)
     {
         memory.Store32(data + 856, SingleBits(target));
@@ -203,15 +225,19 @@ H3_REPLACE_STORES(82323BC8, unit_fade_update, {
         result = *noticed;
     }
     double step = real(kVisibilityRate);
+    // The effect that is shown follows in the same way, up to 1 with flag 4 and otherwise down to 0
     if (((flags >> 4) & 1) != 0)
     {
+        // As much as belongs to one tick
         shown = Single(tick * step + shown);
         memory.Store32(data + 864, SingleBits(shown));
+        // Never over 1
         if (shown > one)
             memory.Store32(data + 864, SingleBits(one));
     }
     else
     {
+        // And down again in the same way, but never below 0
         shown = Single(-(tick * step - shown));
         memory.Store32(data + 864, SingleBits(shown));
         if (shown < zero)

@@ -1,3 +1,5 @@
+// In short: Loading further program files while the game runs.
+//
 // xboxkrnl module exports (XexLoadImage and friends). Reference: Xenia's
 // xboxkrnl_modules.cc.
 
@@ -121,6 +123,7 @@ PPC_FUNC(__imp__XexGetModuleSection)
         // A size, then 16-byte entries: char name[8], address, size.
         auto* entries = reinterpret_cast<const uint8_t*>(info + 1);
         uint32_t count = (info->get() - 4) / 16;
+        // Look for the one with that name
         for (uint32_t i = 0; i < count; i++)
         {
             const uint8_t* entry = entries + i * 16;

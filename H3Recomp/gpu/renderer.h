@@ -1,3 +1,5 @@
+// In short: draws what the game wants drawn, with the PC's graphics card.
+
 #pragma once
 
 #include <cstdint>

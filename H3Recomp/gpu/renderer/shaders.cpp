@@ -1,3 +1,6 @@
+// In short: Shaders are small programs for the graphics chip. This translates the game's into ones
+// for the PC, and keeps them on the disk for the next time.
+//
 // Guest shaders as host shaders: Xenos microcode is translated to GLSL
 // (gpu/shader/translator.cpp), compiled to SPIR-V with shaderc, and turned
 // into SDL_GPU shaders. Compiled SPIR-V is cached on disk because compiling
@@ -111,6 +114,7 @@ namespace h3::gpu::renderer::internal
 
         // Not cached: compile with the optimizer (shaderc's compiler object
         // may be used from several threads at once).
+        // Another library (shaderc) translates it into the form that graphics cards take
         shaderc_compile_options_t options = CompileOptions(true);
         shaderc_compilation_result_t result = shaderc_compile_into_spv(g_compiler, glsl.data(), glsl.size(),
             stage == ShaderStage::Vertex ? shaderc_vertex_shader
@@ -259,6 +263,7 @@ namespace h3::gpu::renderer::internal
                 fclose(existing);
             else if (FILE* out = fopen(path, "wb"))
             {
+                // As on the console, the highest byte first
                 for (uint32_t i = 0; i < count; i++)
                 {
                     uint32_t big = __builtin_bswap32(dwords[i]);
@@ -267,6 +272,7 @@ namespace h3::gpu::renderer::internal
                 fclose(out);
             }
         }
+        // From the console's form into a text in GLSL, the usual language for shaders
         shader::TranslationResult translated = shader::Translate(vertex, dwords, count);
         if (!translated.ok)
             LogOnce("shader translation failed: " + translated.error);
@@ -309,6 +315,7 @@ namespace h3::gpu::renderer::internal
             LogOnce(std::string("internal shader compilation failed: ") + shaderc_result_get_error_message(result));
         else
         {
+            // Say what it needs
             SDL_GPUShaderCreateInfo info{};
             info.code_size = shaderc_result_get_length(result);
             info.code = reinterpret_cast<const Uint8*>(shaderc_result_get_bytes(result));

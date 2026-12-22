@@ -1,28 +1,23 @@
-// The tag cache: the loaded map's tags in host layout, for decompiled code
-// (docs/ROADMAP.md 6.3, native milestone A). Recompiled code keeps reading
-// the guest copy the game loaded; this converts from that copy, so both see
-// the same data.
+// Our own copies of the loaded level's definitions ("tags").
 //
-// The whole map is converted when its tags finish loading (OnTagsLoaded,
-// from the decompiled tag load: ~25 ms and about the tag section's size in
-// memory) and dropped at unload; a tag not converted yet (H3_ORIGINAL=
-// cache_file_tags) is converted on first use, and a changed tag index
-// header or checksum (another map) starts over. The tag section's bounds come from the cache file in
-// game:\maps with the loaded index's checksum (cache/cache_file.h).
+// A definition says what something is like: how fast a grenade flies, how much a Grunt can take. The game has them
+// in its memory, with the bytes in the console's order. Here all of them are turned into C++ structures, so that
+// our code can simply write weapon->magazines[0]. The game's own code still uses its copy; ours is made from that,
+// so both say the same.
 //
-// Fields the game changes at runtime (H3EK marks many with '!') go stale in
-// the host copy: decompiled code must only take static fields from here.
-// H3_CHECK_TAGS=1 reports which bytes differ from guest memory a while after
-// a map loads (RuntimeChangeReport).
+// All copies are made when a level is loaded (that takes about 25 ms) and dropped when it is over.
+//
+// Some values in the definitions are changed by the game while it runs. Our copies don't notice! So only take
+// values from here that always stay the same. H3_CHECK_TAGS=1 says which bytes have changed some time after
+// loading.
 
 #pragma once
 
 namespace h3::native::tags
 {
-    // A map's tags finished loading / are being unloaded (the decompiled
-    // tag load, cache/cache_file_tags.cpp; also the call replay,
-    // debug/call_record.cpp, after loading a memory snapshot). Present
-    // without the generated layouts too (they do nothing then).
+    // To be called when a level's definitions are loaded, and when they go away. (cache/cache_file_tags.cpp does
+    // that; and debug/call_record.cpp after it has loaded a copy of the memory.) Without the generated structures
+    // they do nothing
     void OnTagsLoaded();
     void OnTagsUnloaded();
 }
@@ -35,32 +30,24 @@ namespace h3::native::tags
 
 namespace h3::native::tags
 {
-    // The host copy of the tag in this slot (datum index & 0xFFFF), as its
-    // group's <name>_tag struct; nullptr for an empty slot or a group the
-    // layouts don't know. No salt or group check (callers that the
-    // original ran without them use this).
+    // Our copy of the definition in this place of the tag table; 0 when there is none, or when we don't know this
+    // kind. The handle's salt and the kind aren't checked
     const void* TagBySlot(uint32_t slot);
 
-    // The tag at datum if it's a T (the group, or one whose parent or
-    // grandparent it is, as tag_get checks), else nullptr. The host struct
-    // returned is the tag's own group's: T must be that group's _tag type
-    // (a parent type's prefix is not laid out the same).
+    // Our copy of a definition, if the handle is still good and it is of the kind T; or else 0
     template <typename T>
     const T* TagGet(uint32_t datum);
 
-    // The host copy of the tag in this slot if it's a T (its own group is
-    // T's), else nullptr: for code that, like its original, indexes the tag
-    // table by slot without checking the salt.
+    // Our copy of the definition in this place of the tag table, if it is of the kind T; or else 0. The handle's salt
+    // isn't checked, for code whose original doesn't do it either
     template <typename T>
     const T* TagBySlotOf(uint32_t slot);
 
-    // The group tag of the tag in this slot, or 0 for an empty slot.
+    // The kind of the definition in this place (four letters, like 'bipd'), or 0
     uint32_t SlotGroupTag(uint32_t slot);
 
-    // The part that ancestor group partGroup contributes to the tag in this
-    // slot, if the tag's group is (or derives from) it: e.g. the unit part
-    // (host::unit_struct_definition) of a biped, vehicle or giant. nullptr
-    // otherwise. Part is the struct that group adds.
+    // A part of a definition. Some kinds are built on others: a biped is a unit, and a unit is an object. So a
+    // biped's definition has a part for units, and that is what one gets here. 0 when it isn't built on that
     template <typename Part>
     const Part* TagPartBySlot(uint32_t slot, uint32_t partGroup)
     {
@@ -68,13 +55,11 @@ namespace h3::native::tags
         return group ? static_cast<const Part*>(host::TagPart(TagBySlot(slot), group, partGroup)) : nullptr;
     }
 
-    // Internal: the slot's group tag if datum names a live tag of a group
-    // that is (or descends from) group, else 0.
+    // Only for this file: the kind, if the handle is still good and it is of this kind or built on it; or else
+    // 0
     uint32_t CheckedGroup(uint32_t datum, uint32_t group);
 
-    // TagBySlotOf and TagGet (declared above): the slot's tag as a T when its
-    // group is T's own; TagGet also checks the datum's salt and group the way
-    // tag_get does.
+    // The code of both from above
     template <typename T>
     const T* TagBySlotOf(uint32_t slot)
     {
@@ -89,21 +74,19 @@ namespace h3::native::tags
         return static_cast<const T*>(TagBySlot(datum & 0xFFFF));
     }
 
-    // The loaded map's global scenario and game globals ('scnr', 'matg', as
-    // the tag load published them), or nullptr.
+    // Our copy of the level's definition (the "scenario") and of the game's globals, or 0
     const host::scenario_tag* GlobalScenario();
     const host::globals_tag* GlobalGameGlobals();
-    // The game globals tag's own guest address (to change it in place), or 0.
+    // Where the game's globals are in the game's memory (to change something there), or 0
     uint32_t GlobalGameGlobalsAddress();
 
-    // The loaded tag index: its slot count, a slot's tag data in guest
-    // memory (0 for an empty slot), and a value that changes with each map
-    // load (0 while none is loaded). For changing tags in place.
+    // The loaded tag table: how many places it has, where the data of one is, and a number that changes with each
+    // level. For changing definitions where they are
     uint32_t TagSlotCount();
     uint32_t TagSlotAddress(uint32_t slot);
     uint32_t LoadedTagsIdentity();
 
-    // Called once per presented frame: H3_CHECK_TAGS reports (tags.cpp).
+    // Called once in each picture: for H3_CHECK_TAGS
     void RuntimeChangeReport();
 }
 
