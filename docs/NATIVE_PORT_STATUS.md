@@ -3,7 +3,7 @@ title: Native port
 nav_order: 9
 ---
 
-# Native port: where things stand (2026-12-22)
+# Native port: where things stand (2026-12-26)
 
 Working notes on the decompilation and native port ([roadmap](ROADMAP.html)
 phase 6): read this first, then the roadmap. New to the code? Start with
@@ -14,11 +14,12 @@ aren't in the repository.
 
 ## Progress
 
-As of 2026-12-22: **2,772 of the game's 22,400 functions rewritten** (12.4%;
-8.0% of the code bytes). 2,722 of them are verified by
-replaying recorded calls through both versions (all replacements on 22
-recordings, 4.17 million calls; most of the rest have no recorded calls
-yet). Charts, history and the numbers per
+As of 2026-12-26: **3,843 of the game's 22,400 functions rewritten** (17.2%;
+15.2% of the code bytes). 3,656 of them are verified by replaying recorded
+calls through both versions (5.3 million calls from 22 recordings). Most of the
+rest have no recorded calls yet; 15 are left out because some stored bytes
+differ (nearly always old values from the stack in unused places, or the bits
+of an invalid number). Charts, history and the numbers per
 subsystem: [Port progress](progress.html). To update the site:
 `tools/re/publish_progress.sh` (replays the recordings, regenerates
 `docs/_data/progress.json` with `tools/re/progress.py`, commits only that
@@ -34,16 +35,21 @@ between porting batches: work in progress counts as rewritten.
    (`--native` adds `check_native.sh`), and does before every release and
    after any change that could touch the simulation ([Testing](testing.html)).
    Since 2026-12-18 the films replay deterministically: compared unmasked
-   against raw-hash references (`<film>.rawhash.txt`). Left in 6.1: the
-   tick a sound starts at could depend on the host's speed. Film tests now
+   against raw-hash references (`<film>.rawhash.txt`). Film tests
    wait for sounds that are still being read (`H3_RESOURCE_WAIT=1`) and
-   hold the sound groups' fades until the level has started. On Oddball,
-   two replays with the replacements on match on every tick; on and off
-   match up to tick 2626, where one sound still starts a tick apart. The
-   other films haven't been replayed with this yet.
+   hold the sound groups' fades until the level has started, so the
+   host's speed doesn't matter. Since 2026-12-25 all nine campaign films
+   play the same with the replacements on and off (683,259 ticks, no
+   mask, 0 differ). The checksum covers the 4 MB game state; the AI's own
+   tables, and those of particles and trails, are checked separately
+   (`H3_STATE_HASH_TABLES`): checked on Tsavo and Oddball so far, where
+   what differs are values that also change from run to run without the
+   replacements, and old values from the stack. Left in 6.1:
+   new references from these runs, and a set of reference pictures.
 2. **Checking ports (6.1).** While porting, check against recorded calls:
-   `tools/films/replay_calls.sh private/calls` (all replacements, a few
-   seconds per film; recordings from `tools/films/record_calls.sh`, see
+   `tools/films/replay_calls.sh private/calls` (all replacements, about
+   an hour per film, or much less for a few functions by name; recordings from
+   `tools/films/record_calls.sh`, see
    [tools/films/README.md](https://github.com/george0815/halo-3-recomp/blob/main/tools/films/README.md)).
    The full film library with `--native` is the final check once a
    subsystem is done, and before merging into main.
