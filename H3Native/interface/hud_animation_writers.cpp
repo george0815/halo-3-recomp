@@ -177,11 +177,13 @@ namespace
 //   Out: r3 = 1, or 0 before the first and after the last key
 // (name unconfirmed)
 H3_REPLACE_STORES(824E42A0, hud_animation_key_evaluate, {
+    // Our calculation is only right in the usual mode for very small numbers
     if (ppc::FlushModeOn())
         return std::nullopt;
     StoreOverlay memory(stores);
     uint32_t keys = ctx.r3.u32, time = ctx.r4.u32, out = ctx.r6.u32;
     bool smooth = (ctx.r5.u32 & 0xFF) != 0;
+    // Find the two keys around the time, and mix them
     uint32_t frame = PushFrame(memory, ctx, 29, 128);
     std::optional<KeyValue> value = KeyEvaluate(memory, ctx, base, frame, keys, time, smooth);
     if (!value)
@@ -198,11 +200,13 @@ H3_REPLACE_STORES(824E42A0, hud_animation_key_evaluate, {
 //   Out: r3 = 1, or 0 before the first and after the last key
 // (name unconfirmed)
 H3_REPLACE_STORES(824E44B8, hud_animation_vector_key_evaluate, {
+    // Our calculation is only right in the usual mode for very small numbers
     if (ppc::FlushModeOn())
         return std::nullopt;
     StoreOverlay memory(stores);
     uint32_t keys = ctx.r3.u32, time = ctx.r4.u32, out = ctx.r6.u32;
     bool smooth = (ctx.r5.u32 & 0xFF) != 0;
+    // Find the two keys around the time, and mix them
     uint32_t frame = PushFrame(memory, ctx, 29, 128);
     std::optional<KeyValue> value = KeyEvaluate(memory, ctx, base, frame, keys, time, smooth, 3);
     if (!value)

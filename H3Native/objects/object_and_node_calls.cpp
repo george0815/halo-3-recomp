@@ -9,12 +9,16 @@
 #include "guest_call.h"
 #include "objects/object_reads.h"
 #include "replace.h"
+#include "types/behavior_names.h"
+#include "types/string_names.h"
 
 #include <cmath>
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
 #include <optional>
+
+namespace names = h3::native::names;  // the game's own names for parts, animations and values
 
 PPC_EXTERN_FUNC(sub_8209A080);  // object_get_origin
 PPC_EXTERN_FUNC(sub_8209B308);  // vector3d_normalize
@@ -24,7 +28,7 @@ PPC_EXTERN_FUNC(sub_8209F668);  // object_get_collision_model_info
 PPC_EXTERN_FUNC(sub_8209F8F0);  // mapped_bytes_set
 PPC_EXTERN_FUNC(sub_8209F9D0);  // model_section_iterator_next
 PPC_EXTERN_FUNC(sub_8209FDE0);
-PPC_EXTERN_FUNC(sub_820A0538);  // object_channel_plays
+PPC_EXTERN_FUNC(sub_820A0538);  // unit_state_animation_is
 PPC_EXTERN_FUNC(sub_820A1CB8);  // vehicle_passenger_iterator_new
 PPC_EXTERN_FUNC(sub_820A1D78);  // object_passenger_iterator_next
 PPC_EXTERN_FUNC(sub_820ADB80);  // actor_has_free_unit
@@ -35,7 +39,7 @@ PPC_EXTERN_FUNC(sub_820C51D0);
 PPC_EXTERN_FUNC(sub_820EB010);  // physics_body_part_get_angular_velocity
 PPC_EXTERN_FUNC(sub_820F3050);  // matrix3x3_transform_vector
 PPC_EXTERN_FUNC(sub_821099A8);  // bit_set_highest
-PPC_EXTERN_FUNC(sub_82119EA0);  // player_get_body_kind
+PPC_EXTERN_FUNC(sub_82119EA0);  // player_get_representation
 PPC_EXTERN_FUNC(sub_8211A000);
 PPC_EXTERN_FUNC(sub_8211A5F8);
 PPC_EXTERN_FUNC(sub_82122710);  // point_ground_height
@@ -56,7 +60,7 @@ PPC_EXTERN_FUNC(sub_82298678);
 PPC_EXTERN_FUNC(sub_822B42B0);  // effect_inputs_refresh
 PPC_EXTERN_FUNC(sub_822B4450);  // effect_inputs_source_set
 PPC_EXTERN_FUNC(sub_822FBF28);  // animation_channel_blend_orientations
-PPC_EXTERN_FUNC(sub_822FE450);  // animation_channel_mark_events
+PPC_EXTERN_FUNC(sub_822FE450);  // animation_channel_mark_bones
 PPC_EXTERN_FUNC(sub_8231E108);
 PPC_EXTERN_FUNC(sub_8232FBB8);  // object_find_havok_component_region
 PPC_EXTERN_FUNC(sub_82334D00);
@@ -77,6 +81,7 @@ PPC_EXTERN_FUNC(sub_82561CD0);
 
 namespace
 {
+    namespace behaviors = h3::native::behaviors;  // the numbers of what AI characters do
     namespace objects = h3::native::objects;
     namespace ppc = h3::native::cseries::ppc;
     namespace tls = h3::native::game::tls;
@@ -268,7 +273,7 @@ H3_REPLACE_INT(8231E398, object_animate_nodes, {
 //   In:  r3 object
 //   Out: r3 is what the last function left, or the object
 // (name unconfirmed)
-H3_REPLACE_INT(8231FA68, object_update_attached_effects, {
+H3_REPLACE_INT(8231FA68, object_move_attached_effects, {
     uint32_t object = ctx.r3.u32, data = Data(ctx, object), definition = objects::RawTagAddress(Load32(data)), result = object;
     uint32_t attachments = data + uint32_t(Short(data + 324));
     GuestFrame frame(ctx, base, 144);
@@ -385,12 +390,11 @@ H3_REPLACE_INT(82462B20, particle_emitter_set_constants, {
     return SendConstant(ctx, base, sub_8214D8E0, frame.Address(0), state, 48, definition + 584);
 })
 
-// Whether an actor should get out of its vehicle because that is badly damaged. Not while a friend of the player's
-// side is in it.
-//   In:  r3 actor {+904 vehicle}; r4 where to put details
-//   Out: r3 = 66 (the behavior), or NONE
-// (name unconfirmed)
-H3_REPLACE_INT(8253C640, actor_choose_abandon_vehicle, {
+// Whether an actor takes cover with its vehicle, because that is badly damaged. Not with a player who isn't its friend in it.
+//   In:  r3 actor {+904 vehicle}; r4 the state of the cover behavior {+12 and +13 how, +16 which impulse it comes from}
+//   Out: r3 = 66 (self_preservation, which leads to cover), or NONE
+// (name from the game's own list of behaviors: "damage_vehicle_cover")
+H3_REPLACE_INT(8253C640, impulse_damage_vehicle_cover, {
     ppc::FlushModeOff flushModeOff(ctx);
     uint32_t handle = ctx.r3.u32, out = ctx.r4.u32, actor = Actor(ctx, handle);
     GuestFrame frame(ctx, base, 80);
@@ -412,11 +416,11 @@ H3_REPLACE_INT(8253C640, actor_choose_abandon_vehicle, {
     double least = Real(style + 172);
     if (!(least > Real(0x8202251C)) || !(Real(vehicle + 268) > least))  // 0.0
         return kNone;
-    // Fill in what it does: play animation 112
+    // Yes. Note why: because of this impulse, number 112
     Store8(out + 12, 4);
     Store8(out + 13, 8);
-    Store16(out + 16, 112);
-    return 66;
+    Store16(out + 16, behaviors::kDamageVehicleCover);
+    return behaviors::kSelfPreservation;
 })
 
 // Notes where a body of the physics is and which parts of the object's model belong to it, for an object that moves
@@ -540,7 +544,7 @@ H3_REPLACE_INT(82473780, unit_find_first_person_animation, {
             if (Load8(held + 602) != 255 && Load8(held + 603) != 255)
                 mode = 486;
         }
-        found = Call(ctx, base, sub_8228E838, state, mode, 226u, name);
+        found = Call(ctx, base, sub_8228E838, state, mode, names::kCurrent, name);
     }
     Call(ctx, base, sub_823497F8, state);
     return found;
@@ -842,16 +846,16 @@ H3_REPLACE_INT(82503918, actor_check_wait, {
     return result;
 })
 
-// Marks which bones are moved by those animations that lie on top of others.
-//   In:  r3 animation state; r4 where to put them, one bit each
+// Marks which bones are moved by a face that speaks or blinks.
+//   In:  r3 the animation state; r4 where to put them, one bit each
 //   Out: r3 = 1 when there are any, else 0
 // (name unconfirmed)
-H3_REPLACE_INT(8228F938, animation_state_update_layers, {
+H3_REPLACE_INT(8228F938, mixing_board_mark_face_bones, {
     uint32_t state = ctx.r3.u32, time = ctx.r4.u32, kind = Load32(state + 116), any = 0;
     if (kind > 2)
         return 0;
-    // A table says how many channels this kind of state has, and where they are (92 bytes each)
-    uint32_t layout = 0x8279D458 + kind * 300;  // the three kinds of animation states, 300 bytes for each: +52 where in the data
+    // The mixing board says how many faces there are, and where (92 bytes each)
+    uint32_t layout = 0x8279D458 + kind * 300;  // the three mixing boards, 300 bytes each; see types/mixing_boards.h
     int32_t count = int32_t(Load32(layout + 56));
     uint32_t channels = Load32(layout + 52) + state + 176;
     GuestFrame frame(ctx, base, 64);
@@ -861,7 +865,7 @@ H3_REPLACE_INT(8228F938, animation_state_update_layers, {
         // It plays nothing
         if (Load8(channel + 17) == 0 || Load32(channel) == kNone || Load16(channel + 10) >= 0x8000)
             continue;
-        // It doesn't lie on top
+        // It neither speaks nor blinks now
         if ((Load8(channel + 91) & 3) == 0 && Short(channel + 88) <= 0 && Load32(channel + 64) == kNone)
             continue;
         any = 1;

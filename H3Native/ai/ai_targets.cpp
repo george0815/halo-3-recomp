@@ -11,10 +11,13 @@
 #include "native_helpers.h"
 #include "objects/object_reads.h"
 #include "replace.h"
+#include "types/string_names.h"
 
 #include <climits>
 #include <cmath>
 #include <cstdint>
+
+namespace names = h3::native::names;  // the game's own names for parts, animations and values
 
 PPC_EXTERN_FUNC(sub_82081428);
 PPC_EXTERN_FUNC(sub_82084740);  // data_iterator_next
@@ -94,12 +97,12 @@ H3_REPLACE_INT(8211DA18, actor_note_target_bounds, {
     return found;
 })
 
-// Collects up to 32 marker entries of three kinds into one list.
-// Asks sub_820FCF30 for the object's markers named 723, then 724, then 725, each filling the room left.
+// Collects the places of an object behind which AI characters can take cover, 32 at most: a left corner, a right corner, or a
+// wall to look over ("hint_corner_left", "hint_corner_right", "hint_bunker").
 //   In:  r3 object handle; r4 list of 112-byte entries; r5 list of kinds (u16), or 0
 //   Out: the entries, and beside each its kind (2, 1 and 3 in that order); r3 = how many
 // (name unconfirmed)
-H3_REPLACE_INT(8255A350, actor_collect_targets, {
+H3_REPLACE_INT(8255A350, object_get_cover_markers, {
     uint32_t source = ctx.r3.u32, entries = ctx.r4.u32, kinds = ctx.r5.u32;
     GuestFrame frame(ctx, base, 48);
     // Write the same kind beside entries `from` to `to`
@@ -107,15 +110,15 @@ H3_REPLACE_INT(8255A350, actor_collect_targets, {
         for (int32_t i = from; i < to; i = int16_t(i + 1))
             Store16(kinds + uint32_t(i) * 2, kind);
     };
-    // First the markers named 723 (string ids are numbers), up to 32 of them, as kind 2
-    uint32_t found = Call(ctx, base, sub_820FCF30, source, 723u, entries, 32u, 0u);
+    // First the left corners, up to 32 of them, as kind 2
+    uint32_t found = Call(ctx, base, sub_820FCF30, source, names::kHintCornerLeft, entries, 32u, 0u);
     if (kinds != 0 && int16_t(found) > 0)
         Fill(0, int16_t(found), 2);
     // The lower 16 bits are the count
     int32_t count = int16_t(found);
     uint32_t result = found;  // the first early return gives the callee's r3 as it is
     // Then the other two names, with the kind each one gets
-    const uint32_t kNext[][2] = { { 724u, 1u }, { 725u, 3u } };
+    const uint32_t kNext[][2] = { { names::kHintCornerRight, 1u }, { names::kHintBunker, 3u } };
     for (const auto& next : kNext)
     {
         // The list is full
@@ -155,7 +158,7 @@ H3_REPLACE_INT(8256FEA8, actor_test_firing_line, {
     ctx.r8.u64 = 0;
     ctx.r9.u64 = hit;
     ctx.f1.f64 = distance;
-    sub_820C9B58(ctx, base);
+    Call(ctx, base, sub_820C9B58);
     // Did it hit anything?
     uint32_t blocked = Load8(hit);
     bool keep = false;

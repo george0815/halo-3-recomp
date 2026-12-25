@@ -10,11 +10,14 @@
 #include "guest_call.h"
 #include "objects/object_reads.h"
 #include "replace.h"
+#include "types/string_names.h"
 
 #include <cmath>
 #include <cstdint>
 #include <cstring>
 #include <optional>
+
+namespace names = h3::native::names;  // the game's own names for parts, animations and values
 
 PPC_EXTERN_FUNC(sub_82081358);  // sin
 PPC_EXTERN_FUNC(sub_82081428);  // cos
@@ -80,6 +83,13 @@ namespace
     {
         for (uint32_t i = 0; i < 12; i += 4)
             memory.Store32(to + i, memory.Load32(from + i));
+    }
+    // Copies a result from a GuestFrame buffer to where the caller wants it. It is read from the game's memory itself:
+    // the overlay would answer with the registers that we have noted as saved at the same addresses
+    void CopyOut(StoreOverlay& memory, uint32_t to, uint32_t buffer)
+    {
+        for (uint32_t i = 0; i < 12; i += 4)
+            memory.Store32(to + i, objects::Load32(buffer + i));
     }
 }
 
@@ -279,13 +289,13 @@ H3_REPLACE_STORES(820BF368, unit_get_head_position, {
     PushFrame(memory, ctx, 30, 224);
     GuestFrame buffer(ctx, base, 144);
     uint32_t marker = buffer.Address(0), point = buffer.Address(96);
-    // Try one after the other: the marker with the name 972 ("head"), two other places, and at last where the object
+    // Try one after the other: the marker "aim", two other places, and at last where the object
     // is
-    if ((Call(ctx, base, sub_820FCF30, object, 972u, marker, 1u, 0u) & 0xFFFF) != 1)
+    if ((Call(ctx, base, sub_820FCF30, object, names::kAim, marker, 1u, 0u) & 0xFFFF) != 1)
         if ((Call(ctx, base, sub_820ADF48, object, point) & 0xFF) == 0
             && (Call(ctx, base, sub_820C04A8, object, 1u, point) & 0xFF) == 0)
             Call(ctx, base, sub_8209A080, object, point);
-    CopyVector(memory, out, point);
+    CopyOut(memory, out, point);
     return 1;
 })
 
@@ -308,6 +318,7 @@ H3_REPLACE_STORES(8218E800, rectangle2d_scale, {
         slot -= 8;
     }
     for (uint32_t i = 0; i < 4; i++)
+        // All four are whole numbers of 16 bits; what is behind the point was cut off
         memory.Store16(rectangle + i * 2, uint16_t(values[i]));
     return rectangle;
 })
@@ -436,22 +447,23 @@ H3_REPLACE_STORES(8254F7D0, actor_set_weapon_raised, {
     return result;
 })
 
-// Copies the players' settings from the session to a table of 16 entries.
+// Copies what is known about the 16 players of a network game from the session to the table that the rest of the game reads.
 //   In:  r3 session (312 bytes for each player)
 //   Out: r3 as it came
 // (name unconfirmed)
-H3_REPLACE_STORES(823C2080, controller_bindings_refresh, {
+H3_REPLACE_STORES(823C2080, network_players_refresh, {
     StoreOverlay memory(stores);
     uint32_t state = ctx.r3.u32;
     for (uint32_t i = 0; i < 16; i++)
     {
-        uint32_t entry = 0x82809E78 + 196 + i * 36, from = state + 4832 + i * 312;  // the devices (memory cards, hard disk), 36 bytes each
+        // The players of a network game, 36 bytes each from +192
+        uint32_t entry = 0x82809E78 + 196 + i * 36, from = state + 4832 + i * 312;
         uint32_t flags = Load8(entry - 4);
         // Not in use
         if ((flags & 1) == 0)
             continue;
         memory.Store32(entry - 24, Load32(from - 40));
-        // Flag 2: this one keeps its own second value
+        // Flag 2: a player at this console. Here the second value is known better than in the session
         if ((flags & 2) == 0)
             memory.Store32(entry, Load32(from));
     }
@@ -595,7 +607,7 @@ H3_REPLACE_STORES(82180D90, light_get_position, {
         uint32_t matrix = buffer.Address(0), point = buffer.Address(64);
         Call(ctx, base, sub_82153830, matrix);
         Call(ctx, base, sub_820ADE58, matrix, place, point);
-        CopyVector(memory, out, point);
+        CopyOut(memory, out, point);
         return out;
     }
     // A normal one: it is where it is

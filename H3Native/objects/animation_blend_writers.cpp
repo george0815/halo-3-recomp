@@ -184,17 +184,17 @@ H3_REPLACE_STORES(820EDC40, animation_blend_clamp_weights, {
     return ctx.r3.u32;
 })
 
-// Gives how strongly one of an object's animation channels counts in the end. A channel can be part of another one,
-// and then only counts as much as that one lets it.
-//   In:  r3 where to put it; r4 the object's animations; r5 channel; r6 2 the rest instead (8192 less it)
+// Gives how much something on an object's mixing board counts in the end. A weight can depend on another one, and then only
+// counts as much as that one lets it.
+//   In:  r3 where to put it, 0 to 8192; r4 the animation state; r5 which weight; r6 2: the rest instead (8192 less it)
 //   Out: r3 as it came
 // (name unconfirmed)
-H3_REPLACE_STORES(820C0CC8, animation_manager_get_channel_weight, {
+H3_REPLACE_STORES(820C0CC8, mixing_board_get_weight, {
     constexpr uint32_t kManagerKind = 116;
-    constexpr uint32_t kManagerKinds = 0x8279D458;  // the three kinds of animation states, 300 bytes for each: +52 where in the data
+    constexpr uint32_t kManagerKinds = 0x8279D458;  // the three mixing boards, 300 bytes each; see types/mixing_boards.h
     constexpr uint32_t kManagerKindBytes = 300;
     constexpr uint32_t kKindRecordOffset = 20;
-    constexpr uint32_t kRecordStride = 0x8273DDF4;  // which place each kind of state uses
+    constexpr uint32_t kRecordStride = 0x8273DDF4;  // how big an entry of each kind on a mixing board is
     constexpr uint32_t kRecords = 176;
     constexpr uint32_t kRecordParentMode = 10;
     constexpr uint32_t kRecordParent = 11;

@@ -845,7 +845,7 @@ H3_REPLACE_INT(8245D5B8, light_add_to_list, {
     ctx.f4.f64 = f4;
     ctx.f5.f64 = f5;
     // The function is called by hand because "Call" can't hand over such pairs
-    sub_8245D2D8(ctx, base);
+    Call(ctx, base, sub_8245D2D8);
     return ctx.r3.u32;
 })
 
@@ -932,7 +932,7 @@ H3_REPLACE_INT(822B5990, contrail_add_profiles_split, {
         bool inside;
         {
             ppc::FlushModeOff flushModeOff(ctx);
-            inside = !(edge <= Single(from + Real(kInset))) && !(edge >= Single(to - Real(kInset)));
+            inside = edge > Single(from + Real(kInset)) && edge < Single(to - Real(kInset));
         }
         if (inside)
         {
@@ -943,7 +943,7 @@ H3_REPLACE_INT(822B5990, contrail_add_profiles_split, {
             ppc::FlushModeOff flushModeOff(ctx);
             // The same for where it ends
             edge = Single(Real(surface + 4) + Real(surface + 8));
-            inside = !(edge <= Single(from + Real(kInset))) && !(edge >= Single(to - Real(kInset)));
+            inside = edge > Single(from + Real(kInset)) && edge < Single(to - Real(kInset));
         }
         if (inside)
         {

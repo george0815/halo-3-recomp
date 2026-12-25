@@ -12,6 +12,10 @@ fails at that tick.
   for the details.
 - `compare_hashes.py <reference> <run>`: compares two `hash.txt` over the
   film's level; exits 1 and prints the first differing tick if any differs.
+- `compare_tables.py <run A> <run B>`: the same for the tables that the
+  checksum doesn't cover (the AI's, the scripts' variables, particles), from
+  runs with `H3_STATE_HASH_TABLES=<file>`: which table differs first, and in
+  which tick
 - `learn_mask.py learn|check|dumps`: learns which cosmetic state to leave
   out of the checksum from recorded replays (below), or from raw state
   dumps (`run_film.sh --dump`).

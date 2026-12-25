@@ -13,6 +13,7 @@
 #include "cseries/store_overlay.h"
 #include "objects/object_reads.h"
 #include "replace.h"
+#include "types/behavior_names.h"
 
 #include <cmath>
 #include <cstdint>
@@ -21,6 +22,7 @@
 
 namespace
 {
+    namespace behaviors = h3::native::behaviors;  // the numbers of what AI characters do
     namespace objects = h3::native::objects;
     namespace cseries = h3::native::cseries;
     namespace ppc = h3::native::cseries::ppc;
@@ -40,7 +42,7 @@ namespace
     constexpr uint32_t kGlobals = 0x8272D358;  // the table of the AI's behaviors, 12 bytes for each: +0 where its description is
     constexpr uint32_t kKey = 0x8272DFB4;  // "no behavior"
     constexpr uint32_t kMask = 0x82897E68;  // which behaviors are allowed: a bit for each
-    constexpr uint32_t kFlags = 0x8315FBB4;  // +8: which skulls are on, a bit for each
+    constexpr uint32_t kFlags = 0x8315FBB4;  // which behaviors are switched on: 32 in each word
     constexpr uint32_t kRealHalf = 0x82022DC0;  // 0.5
 
     // A longer list can't be right (it may go round in a circle)
@@ -211,11 +213,11 @@ namespace
     }
 }
 
-// Whether an actor runs away because its shield or health is low and the player has done something special.
-//   In:  r3 actor; r4 where to put how it will do it
-//   Out: r3 = 82 (run away), or NONE
-// (name unconfirmed: what exactly has to happen isn't known)
-H3_REPLACE_STORES(820CA5D0, actor_retreat_impulse_check, {
+// Whether an actor runs away because it is in too much danger.
+//   In:  r3 actor; r4 the state of the retreat behavior {+36 begun by an impulse, +40 from whom, +44 the reason}
+//   Out: r3 = 82 (retreat), or NONE
+// (name from the game's own list of behaviors: "danger_retreat")
+H3_REPLACE_STORES(820CA5D0, impulse_danger_retreat, {
     if (ppc::FlushModeOn())
         return std::nullopt;
     StoreOverlay memory(stores);
@@ -236,7 +238,7 @@ H3_REPLACE_STORES(820CA5D0, actor_retreat_impulse_check, {
     // It isn't in enough danger
     if (Real(memory, actor + 1432) < Real(memory, *properties + 12))
         return 0xFFFFFFFFu;
-    // Three settings that all have to be on
+    // Is the retreat, behavior 82, allowed and switched on?
     uint32_t record = memory.Load32(kGlobals + 984);
     if (memory.Load32(record + 8) == memory.Load32(kKey))
         return 0xFFFFFFFFu;
@@ -247,14 +249,14 @@ H3_REPLACE_STORES(820CA5D0, actor_retreat_impulse_check, {
         return 0xFFFFFFFFu;
     // 35 is the reason
     StoreImpulse(memory, out, reference, 35);
-    return 82u;
+    return behaviors::kRetreat;
 })
 
 // Whether an actor runs away because its target has come too near.
-//   In:  r3 actor; r4 where to put how it will do it
-//   Out: r3 = 82 (run away), or NONE
-// (name unconfirmed)
-H3_REPLACE_STORES(820CA6A8, actor_retreat_prop_impulse_check, {
+//   In:  r3 actor; r4 the state of the retreat behavior {+36 begun by an impulse, +40 from whom, +44 the reason}
+//   Out: r3 = 82 (retreat), or NONE
+// (name from the game's own list of behaviors: "proximity_retreat")
+H3_REPLACE_STORES(820CA6A8, impulse_proximity_retreat, {
     if (ppc::FlushModeOn())
         return std::nullopt;
     StoreOverlay memory(stores);
@@ -283,14 +285,14 @@ H3_REPLACE_STORES(820CA6A8, actor_retreat_prop_impulse_check, {
         return 0xFFFFFFFFu;
     // 38 is the reason
     StoreImpulse(memory, out, reference, 38);
-    return 82u;
+    return behaviors::kRetreat;
 })
 
-// Whether an actor runs away because it can't take much more.
-//   In:  r3 actor; r4 where to put how it will do it
-//   Out: r3 = 82 (run away), or NONE
-// (name unconfirmed)
-H3_REPLACE_STORES(820C8EB0, actor_retreat_danger_impulse_check, {
+// Whether an actor runs away because its shield is almost gone.
+//   In:  r3 actor; r4 the state of the retreat behavior {+36 begun by an impulse, +40 from whom, +44 the reason}
+//   Out: r3 = 82 (retreat), or NONE
+// (name from the game's own list of behaviors: "low_shield_retreat")
+H3_REPLACE_STORES(820C8EB0, impulse_low_shield_retreat, {
     if (ppc::FlushModeOn())
         return std::nullopt;
     StoreOverlay memory(stores);
@@ -310,14 +312,14 @@ H3_REPLACE_STORES(820C8EB0, actor_retreat_danger_impulse_check, {
         return 0xFFFFFFFFu;
     // 39 is the reason
     StoreImpulse(memory, out, memory.Load32(actor + 1196), 39);
-    return 82u;
+    return behaviors::kRetreat;
 })
 
 // Whether an actor takes cover because its target is too near.
-//   In:  r3 actor; r4 where to put how it will do it
-//   Out: r3 = 66 (take cover), or NONE
-// (name unconfirmed)
-H3_REPLACE_STORES(8253C568, actor_cover_prop_impulse_check, {
+//   In:  r3 actor; r4 the state of the cover behavior {+12 and +13 how, +16 which impulse it comes from}
+//   Out: r3 = 66 (self_preservation, which leads to cover), or NONE
+// (name from the game's own list of behaviors: "proximity_self_preservation")
+H3_REPLACE_STORES(8253C568, impulse_proximity_self_preservation, {
     if (ppc::FlushModeOn())
         return std::nullopt;
     StoreOverlay memory(stores);
@@ -326,7 +328,7 @@ H3_REPLACE_STORES(8253C568, actor_cover_prop_impulse_check, {
     memory.Store32(frame, sp);
     uint32_t tls = objects::Load32(ctx.r13.u32);
     uint32_t actor = Element(memory, TlsArray(ctx, kTlsActors), ctx.r3.u32, 2700);
-    // It has taken cover already, or may not
+    // It has gone berserk (+834), or may not
     if (memory.Load8(actor + 834) != 0 || memory.Load8(actor + 832) != 0 || (memory.Load8(actor + 835) & 1) != 0)
         return 0xFFFFFFFFu;
     // It needs a target
@@ -350,9 +352,9 @@ H3_REPLACE_STORES(8253C568, actor_cover_prop_impulse_check, {
         return 0xFFFFFFFFu;
     memory.Store8(out + 12, 4);
     memory.Store8(out + 13, 8);
-    // 75 is the reason
-    memory.Store16(out + 16, 75);
-    return 66u;
+    // Note why: because of this impulse, number 75
+    memory.Store16(out + 16, behaviors::kProximitySelfPreservation);
+    return behaviors::kSelfPreservation;
 })
 
 // Counts for an actor how many of its shots have hit what they were meant for. So it notices when something is in the
@@ -483,11 +485,11 @@ namespace
     }
 }
 
-// Decides where an actor looks and whether it shoots, by how well it sees its target.
-//   In:  r3 actor; r4 state {+36 for how many ticks still}
+// Where an actor looks that goes around its enemy, and whether it shoots, by how well it sees that one.
+//   In:  r3 actor; r4 the behavior's state {+36 for how many ticks still}
 //   Out: r3 is what the original leaves there
-// (name unconfirmed)
-H3_REPLACE_STORES(82549990, actor_firing_state_from_prop_reference, {
+// (name from the game's own list of behaviors: "perimeter")
+H3_REPLACE_STORES(82549990, behavior_perimeter_act, {
     uint32_t handle = ctx.r3.u32, record = ctx.r4.u32, sp = ctx.r1.u32, frame = sp - 128;
     StoreOverlay memory(stores);
     SaveGprLr(memory, ctx, 27);
@@ -538,12 +540,11 @@ H3_REPLACE_STORES(82549990, actor_firing_state_from_prop_reference, {
     return result;
 })
 
-// Lets an actor shoot at its target while it does something special, and tells it to throw a grenade when that is
-// wanted.
-//   In:  r3 actor; r4 state {+46, +47 throw one, +48 and +50 counts, +52 to +64 how}
+// Has an actor aim while it leaps at its enemy, and tells it to throw a grenade when that is wanted.
+//   In:  r3 actor; r4 the behavior's state {+46, +47 throw one, +48 and +50 counts, +52 to +64 how}
 //   Out: r3 as it came
-// (name unconfirmed)
-H3_REPLACE_STORES(8252E118, actor_firing_state_reset_with_target, {
+// (name from the game's own list of behaviors: "melee_leaping_charge")
+H3_REPLACE_STORES(8252E118, behavior_melee_leaping_charge_act, {
     uint32_t handle = ctx.r3.u32, record = ctx.r4.u32, sp = ctx.r1.u32;
     StoreOverlay memory(stores);
     memory.Store32(sp - 8, uint32_t(ctx.lr));
@@ -597,8 +598,8 @@ H3_REPLACE_STORES(8252E118, actor_firing_state_reset_with_target, {
 // Lets an actor look straight ahead while a certain movement plays, and crouch if that movement wants it.
 //   In:  r3 actor; r4 order {+12 kind, +16 which movement}
 //   Out: r3 as it came
-// (name unconfirmed)
-H3_REPLACE_STORES(825483F8, actor_firing_state_from_order, {
+// (name from the game's own list of behaviors: "activity_default")
+H3_REPLACE_STORES(825483F8, behavior_activity_default_act, {
     constexpr uint32_t kOrderRows = 0x820237B4;  // 35 lines of 16 bytes, one for each order
     uint32_t handle = ctx.r3.u32, order = ctx.r4.u32, sp = ctx.r1.u32;
     StoreOverlay memory(stores);
@@ -713,8 +714,8 @@ H3_REPLACE_STORES(82533728, actor_engage_delay_roll, {
 // Begins the fighting of an actor.
 //   In:  r3 actor; r4 state (36 to 43)
 //   Out: r3 = 1
-// (name unconfirmed)
-H3_REPLACE_STORES(82533350, actor_engage_delay_start, {
+// (name from the game's own list of behaviors: "fight")
+H3_REPLACE_STORES(82533350, behavior_fight_begin, {
     constexpr uint32_t kRealFifth = 0x8203385C;  // 0.2
     if (ppc::FlushModeOn())
         return std::nullopt;
@@ -778,11 +779,11 @@ namespace
     }
 }
 
-// Whether an actor takes cover because its target seems about to do something dangerous, by what it knows about it.
-//   In:  r3 actor; r4 where to put how it will do it
-//   Out: r3 = 66 (take cover), or NONE
-// (name unconfirmed)
-H3_REPLACE_STORES(820C3950, actor_cover_target_impulse_check, {
+// Whether an actor takes cover because its enemy is frightening.
+//   In:  r3 actor; r4 the state of the cover behavior {+12 and +13 how, +16 which impulse it comes from}
+//   Out: r3 = 66 (self_preservation, which leads to cover), or NONE
+// (name from the game's own list of behaviors: "scary_target_cover")
+H3_REPLACE_STORES(820C3950, impulse_scary_target_cover, {
     if (ppc::FlushModeOn())
         return std::nullopt;
     StoreOverlay memory(stores);
@@ -790,7 +791,7 @@ H3_REPLACE_STORES(820C3950, actor_cover_target_impulse_check, {
     SaveGprLr(memory, ctx, 28);
     memory.Store32(frame, sp);
     uint32_t actor = Element(memory, TlsArray(ctx, kTlsActors), ctx.r3.u32, 2700);
-    // It has taken cover already
+    // It has gone berserk (+834)
     if (memory.Load8(actor + 834) != 0)
         return 0xFFFFFFFFu;
     uint32_t handle = memory.Load32(actor + 1196);
@@ -813,7 +814,7 @@ H3_REPLACE_STORES(820C3950, actor_cover_target_impulse_check, {
         return std::nullopt;
     if (*properties == 0)
         return 0xFFFFFFFFu;
-    // Is the danger as great as the character says?
+    // Is the enemy as frightening as the character says?
     float threshold = Real(memory, *properties + 68);
     if (!(threshold > Real(memory, kRealZero)))
         return 0xFFFFFFFFu;
@@ -821,16 +822,16 @@ H3_REPLACE_STORES(820C3950, actor_cover_target_impulse_check, {
         return 0xFFFFFFFFu;
     memory.Store8(out + 12, 4);
     memory.Store8(out + 13, 8);
-    // 78 is the reason
-    memory.Store16(out + 16, 78);
-    return 66u;
+    // Note why: because of this impulse, number 78
+    memory.Store16(out + 16, behaviors::kScaryTargetCover);
+    return behaviors::kSelfPreservation;
 })
 
 // Decides whether an actor crouches in a fight, by how much danger there is.
 //   In:  r3 actor
 //   Out: r3 = NONE
-// (name unconfirmed)
-H3_REPLACE_STORES(820C4DA0, actor_engage_flags_update, {
+// (name from the game's own list of behaviors: "danger crouch impulse")
+H3_REPLACE_STORES(820C4DA0, impulse_danger_crouch, {
     if (ppc::FlushModeOn())
         return std::nullopt;
     StoreOverlay memory(stores);

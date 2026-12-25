@@ -17,7 +17,7 @@ PPC_EXTERN_FUNC(sub_820AFB40);  // actor_get_current_weapon_properties
 PPC_EXTERN_FUNC(sub_820B4710);  // actor_get_style
 PPC_EXTERN_FUNC(sub_820AFE20);  // actor_get_perception_properties
 PPC_EXTERN_FUNC(sub_8250B5C8);  // character_get_morph_form
-PPC_EXTERN_FUNC(sub_820A0538);  // object_channel_plays: object_has_marker_type (r3 object, r4 type)
+PPC_EXTERN_FUNC(sub_820A0538);  // unit_state_animation_is: object_has_marker_type (r3 object, r4 type)
 
 namespace
 {

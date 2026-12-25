@@ -1,8 +1,11 @@
 // What a player's body is (the Master Chief, the Arbiter, a Spartan, an Elite, or the floating monitor of Forge), and which
 // of the three displays on the screen (the HUD: health, radar, ammunition) goes with it.
 //
-// The kinds of body: 0 Master Chief, 1 Arbiter, 2 Spartan, 3
-// Elite, 4 another Elite in the campaign, 5 monitor. Which is which is a guess, but it fits the three displays.
+// The kinds of body are the places in the list "player representation" of the globals tag, which has the arms and the body that
+// the player sees, and the character that the others see:
+//   0 the Master Chief, 1 the Arbiter ("dervish"), 4 one of the two Elites of the third and fourth player: for the campaign
+//   2 a Spartan, 3 an Elite: for multiplayer (the campaign's maps have nothing in these places)
+//   5 the monitor of Forge
 //
 // An "output user" is one of the up to four parts of the screen.
 // H3Native/README.md explains how to read these functions; names are guesses.
@@ -23,8 +26,7 @@ namespace
 {
     namespace objects = h3::native::objects;
 
-    // What a player is now, as a number from 0 to 5: 0, 1 and 4 for special cases in the campaign, 2 or 3 for
-    // ordinary players, 5 when they aren't there
+    // What body a player has now, 0 to 5: see the list at the top of this file
     uint32_t PlayerBodyKind(PPCContext& ctx, uint8_t* base, uint32_t player)
     {
         uint32_t address = objects::PlayerAddress(ctx, player);
@@ -33,7 +35,7 @@ namespace
         // The campaign has bodies of its own...
         bool special = game != 0 && objects::Load8(game + 63520) != 0 && objects::Load8(game) == 0 &&
             objects::Load8(game + 1) != 0;
-        // ... by a number of the player's; "below 1" is without a sign, so it is only 0
+        // ... by which player it is: the first is the Master Chief, the second the Arbiter, the others are Elites
         if (special && objects::Load32(game + 16) == 1)
         {
             uint32_t state = uint32_t(int32_t(objects::LoadS8(address + 687)));
@@ -77,7 +79,7 @@ namespace
 //   In:  r3 player
 //   Out: r3 = 0 to 5 (see the list at the top of this file)
 // (name unconfirmed)
-H3_REPLACE_INT(82119EA0, player_get_body_kind, {
+H3_REPLACE_INT(82119EA0, player_get_representation, {
     return PlayerBodyKind(ctx, base, ctx.r3.u32);
 })
 

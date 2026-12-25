@@ -25,7 +25,7 @@ namespace
     // A longer list can't be right: then the original function handles it
     constexpr uint32_t kMaxChain = 0x10000;
 
-    constexpr uint32_t kStateKinds = 0x8279D458;  // the three kinds of animation states, 300 bytes for each: +52 where in the data
+    constexpr uint32_t kStateKinds = 0x8279D458;  // the three mixing boards, 300 bytes each; see types/mixing_boards.h
 
     // An object's data, if the object still exists and is of one of the types in "mask"; or else 0
     uint32_t ObjectTry(const StoreOverlay& memory, const PPCContext& ctx, uint32_t handle, uint32_t mask)
@@ -93,11 +93,11 @@ H3_REPLACE_STORES(821B9248, scripted_visible_cluster_get, {
     return uint32_t(memory.Load16(object + 28));
 })
 
-// Tells an object's animation at what it should point one of its limbs, and how strongly.
-//   In:  r3 object; r4 what; r5 {+15 which part of it}; f1 how strongly
+// Tells the face of a biped which sound it speaks, so that its mouth moves with it.
+//   In:  r3 object; r4 the sound; r5 the version of it {+15 its number}; f1 for how many seconds it has been playing
 //   Out: r3 is what the original leaves there
 // (name unconfirmed)
-H3_REPLACE_STORES(822001F8, object_state_slot_set_target, {
+H3_REPLACE_STORES(822001F8, biped_face_set_sound, {
     if (ppc::FlushModeOn())
         return std::nullopt;
     StoreOverlay memory(stores);
@@ -116,7 +116,7 @@ H3_REPLACE_STORES(822001F8, object_state_slot_set_target, {
     uint32_t block = object + uint32_t(int32_t(int16_t(memory.Load16(object + 336))));
     if (block == 0)
         return object;
-    // There are three kinds, and not all have such limbs
+    // There are three mixing boards, and only the one for bipeds has a face
     uint32_t kind = memory.Load32(block + 116);
     int32_t source = int8_t(memory.Load8(ctx.r5.u32 + 15));
     if (kind > 2)
@@ -124,7 +124,7 @@ H3_REPLACE_STORES(822001F8, object_state_slot_set_target, {
     uint32_t entry = kStateKinds + kind * 300;
     if (entry == 0 || int32_t(memory.Load32(entry + 56)) <= 0)
         return object;
-    // Note it there
+    // Note it there: flag 4 says that it speaks
     uint32_t slot = memory.Load32(entry + 52) + block + 176;
     if (slot == 0)
         return object;

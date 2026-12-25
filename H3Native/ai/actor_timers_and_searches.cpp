@@ -11,6 +11,7 @@
 #include "native_helpers.h"
 #include "objects/object_reads.h"
 #include "replace.h"
+#include "types/behavior_names.h"
 
 #include <climits>
 #include <cmath>
@@ -29,6 +30,7 @@ PPC_EXTERN_FUNC(sub_82518ED8);  // character_get_morph_properties
 
 namespace
 {
+    namespace behaviors = h3::native::behaviors;  // the numbers of what AI characters do
     using namespace h3::native::helpers;
     namespace objects = h3::native::objects;
     namespace ppc = h3::native::cseries::ppc;
@@ -75,14 +77,13 @@ H3_REPLACE_INT(8251CF68, actor_pick_reaction_delay, {
     return result;
 })
 
-// Starts the actor's search behaviour with a time limit of random length.
+// Begins the search for a lost enemy, with a time limit of random length.
 // The length comes from the character's search properties (sub_820D2588), or is 8 seconds without any.
-//   In:  r3 actor handle; r4 behaviour state
-//   Out: state +36 = length in ticks, +40 = the time now, +44 = NONE; r3 = 1 actor +831 and +1445 = 1, +821 = 0; +820
-//        = 1 when behaviour 59 is available (its entry in the behaviour table at 0x8272D358 and its bit in the set at
-//        0x8315FBB4)
-// (name unconfirmed)
-H3_REPLACE_INT(8253B1D0, actor_search_start, {
+//   In:  r3 actor; r4 the behavior's state
+//   Out: r3 = 1; state +36 = length in ticks, +40 = the time now, +44 = NONE; actor +831 and +1445 = 1, +821 = 0, and +820 = 1
+//        when the whole group may follow the enemy (pursuit_sync is allowed)
+// (name from the game's own list of behaviors: "search")
+H3_REPLACE_INT(8253B1D0, behavior_search_begin, {
     uint32_t handle = ctx.r3.u32, timer = ctx.r4.u32;
     GuestFrame frame(ctx, base, 48);
     uint32_t actor = Load32(objects::TlsSlot(ctx, 92) + 68) + (handle & 0xFFFF) * 2700;
@@ -111,8 +112,9 @@ H3_REPLACE_INT(8253B1D0, actor_search_start, {
     uint32_t wanted = Load32(0x8272DFB4);  // "no behavior"
     Store32(timer + 40, now);
     Store8(actor + 831, 1);
-    // Is behaviour 59 available? Its entry in the table is at 59 * 12 = 708
-    uint32_t game = Load32(0x8272D358 + 708);  // the table of the AI's behaviors, 12 bytes for each: +0 where its description is
+    // Is pursuit_sync (behavior 59) allowed? Its entry in the table is at 59 * 12 = 708
+    // The table of the AI's behaviors, 12 bytes for each: +0 where its description is
+    uint32_t game = Load32(0x8272D358 + behaviors::kPursuitSync * 12);
     uint32_t on = 0;
     // It needs a real definition...
     if (Load32(game + 8) != wanted)
@@ -120,7 +122,7 @@ H3_REPLACE_INT(8253B1D0, actor_search_start, {
         // ... with all flags that are wanted now, and its bit in the set of behaviours that are switched on (bit 59
         // is bit 27 of the second word)
         uint32_t mask = Load32(0x82897E68);  // which behaviors are allowed: a bit for each
-        if ((Load32(game + 4) & mask) == mask && ((Load32(0x8315FBB4 + 4) >> 27) & 1) != 0)  // +8: which skulls are on, a bit for each
+        if ((Load32(game + 4) & mask) == mask && ((Load32(0x8315FBB4 + 4) >> 27) & 1) != 0)  // which behaviors are switched on
             on = 1;
     }
     // Then note it all in the actor
@@ -181,15 +183,13 @@ H3_REPLACE_INT(8251D068, actor_pick_search_delay, {
     return 1;
 })
 
-// Prepares an actor to change form (the Flood's morphing). Only the three actor types numbered 20 to 22 (+4) get
-// waits: 5 seconds when behaviour 39 is enabled, and, when behaviour 40 is, 1 to 2 seconds if a random roll beats the
-// chance in the character's morph properties (sub_82518ED8 +160). The enabled behaviours are the bit set at
-// 0x8315FBB4.
-//   In:  r3 actor handle; r4 behaviour state
-//   Out: state +36 = first wait, +38 = second wait (ticks), +42 = whether the roll succeeded, +40 = 0; r3 = 1
-//        actor's path state (+1724 on) cleared
-// (name unconfirmed)
-H3_REPLACE_INT(82548FC0, actor_morph_start, {
+// Begins to go around the enemy. A flood creature that can change its form (the three actor types 20 to 22) may do two more
+// things then: after 5 seconds it changes (perimeter@timeout_morph, 39), and with some luck (sub_82518ED8 +160) it spits out small
+// ones (perimeter@infection_spew, 40), the first after 1 to 2 seconds. Both only when they are switched on.
+//   In:  r3 actor; r4 the behavior's state
+//   Out: r3 = 1; state +36 = ticks until it changes, +38 = until it spits, +42 = whether it does, +40 = 0; no way to go any more
+// (name from the game's own list of behaviors: "perimeter")
+H3_REPLACE_INT(82548FC0, behavior_perimeter_begin, {
     uint32_t handle = ctx.r3.u32, search = ctx.r4.u32;
     GuestFrame frame(ctx, base, 48);
     uint32_t actor = Load32(objects::TlsSlot(ctx, 92) + 68) + (handle & 0xFFFF) * 2700;
@@ -207,10 +207,10 @@ H3_REPLACE_INT(82548FC0, actor_morph_start, {
     // 0x00700000 has bits 20, 21 and 22 on: only those three types
     if (kind < 32 && ((1u << kind) & 0x00700000u) != 0)
     {
-        constexpr uint32_t kSkulls = 0x8315FBB4;  // +8: which skulls are on, a bit for each
+        constexpr uint32_t kSwitchedOn = 0x8315FBB4;  // which behaviors are switched on, a bit for each
         // The set of behaviours that are switched on, 32 to a word: behaviour 39 is bit 7 of the second one
-        uint32_t skulls = Load32(kSkulls + 4);
-        if ((skulls >> 7) & 1)
+        uint32_t switchedOn = Load32(kSwitchedOn + 4);
+        if ((switchedOn >> 7) & 1)
         {
             int32_t ticks;
             {
@@ -220,10 +220,10 @@ H3_REPLACE_INT(82548FC0, actor_morph_start, {
             }
             Store32(frame.Address(0), uint32_t(ticks));
             Store16(search + 36, uint32_t(ticks));
-            skulls = Load32(kSkulls + 4);
+            switchedOn = Load32(kSwitchedOn + 4);
         }
         // And behaviour 40 is bit 8
-        if ((skulls >> 8) & 1)
+        if ((switchedOn >> 8) & 1)
         {
             uint32_t chance = Call(ctx, base, sub_82518ED8, Load32(actor + 92));
             uint32_t roll = 0;
@@ -268,8 +268,8 @@ H3_REPLACE_INT(82548FC0, actor_morph_start, {
 //   In:  r3 actor handle; r4 behaviour state {+36 flags, +38 / +46 duration in ticks, +40, +44}
 //   Out: state flag 0x40 off, +44 = 0, and flag 0x100 on when the actor has a prop reference (+1196) and its +1212 is
 //        more than half a second; actor +842 = NONE, the low two bits of +835 off; r3 = 1
-// (name unconfirmed)
-H3_REPLACE_INT(82530AE8, actor_cover_start, {
+// (name from the game's own list of behaviors: "cover")
+H3_REPLACE_INT(82530AE8, behavior_cover_begin, {
     uint32_t handle = ctx.r3.u32, search = ctx.r4.u32;
     GuestFrame frame(ctx, base, 64);
     // How long this kind of character stays in cover
@@ -343,13 +343,11 @@ H3_REPLACE_INT(82530AE8, actor_cover_start, {
     return 1;
 })
 
-// Clears the actor's path and gives the caller's record fresh time limits.
-// Also sets bit 0 of +187 on the object the actor's prop reference (by actor +1196) points at.
-//   In:  r3 actor handle; r4 record
-//   Out: record +42 = 15 seconds and +40 = 4 seconds in ticks, +36 = the prop reference, +44 = 0; r3 = 1 actor's path
-//        state (+1724 on) cleared
-// (name unconfirmed)
-H3_REPLACE_INT(825385A0, actor_reset_path, {
+// Begins to shoot at a dead enemy, for four seconds at most. The dead one is marked (+187 bit 0), so that only one does it.
+//   In:  r3 actor {+1196 the enemy}; r4 the behavior's state {+36 the enemy, +40 4 seconds and +42 15 seconds in ticks, +44 = 0}
+//   Out: r3 = 1; the actor has no way to go any more
+// (name from the game's own list of behaviors: "shoot_corpse")
+H3_REPLACE_INT(825385A0, behavior_shoot_corpse_begin, {
     uint32_t handle = ctx.r3.u32, path = ctx.r4.u32;
     GuestFrame frame(ctx, base, 48);
     uint32_t actor = ActorOf(ctx, handle);
@@ -497,20 +495,18 @@ H3_REPLACE_INT(82566530, actor_set_look_target, {
     ppc::FlushModeOff flushModeOff(ctx);
     double ahead = Real(out + 12);
     StoreFloat(out + 16, Single(Real(range + 8) * Single(ctx.f1.f64)));
-    // Pointing backwards: don't wait. (Written this way round so that "not a number" does the same as in the
-    // original)
-    if (!(ahead >= Real(kZero)))
+    // Pointing backwards: don't wait
+    if (ahead < Real(kZero))
         Store16(out + 8, 0);
     return 1;
 })
 
-// Decides, partly by chance, whether the actor should start behaviour 66 (it reads the cover properties).
-// The actor needs a prop reference (+1196), must be inside the limits in its character's cover properties
-// (sub_820C3870), and behaviour 66 must be enabled. The chance grows between two limits of actor +1432.
-//   In:  r3 actor handle; r4 out record
-//   Out: r3 = 66 with record +12 = 4, +13 = 8, +16 = 72 when it should; else r3 = NONE
-// (name unconfirmed)
-H3_REPLACE_INT(820C3658, actor_consider_cover, {
+// Whether an actor takes cover because it is in danger. Partly that is chance: the more danger (+1432), the more likely, between
+// two limits that its character's cover properties (sub_820C3870) give.
+//   In:  r3 actor; r4 the state of the cover behavior {+12 and +13 how, +16 which impulse it comes from}
+//   Out: r3 = 66 (self_preservation, which leads to cover), or NONE
+// (name from the game's own list of behaviors: "danger cover impulse")
+H3_REPLACE_INT(820C3658, impulse_danger_cover, {
     uint32_t out = ctx.r4.u32;
     GuestFrame frame(ctx, base, 64);
     uint32_t actor = Load32(objects::TlsSlot(ctx, 92) + 68) + (ctx.r3.u32 & 0xFFFF) * 2700;
@@ -526,8 +522,8 @@ H3_REPLACE_INT(820C3658, actor_consider_cover, {
     if (range == 0)
         return kNone;
     // Three limits from the tag that the actor has to be inside
-    double health = Real(actor + 1432), least = Real(range + 24);
-    if (health < least || Real(actor + 1004) > Real(range + 16))
+    double danger = Real(actor + 1432), least = Real(range + 24);
+    if (danger < least || Real(actor + 1004) > Real(range + 16))
         return kNone;
     double distance = Real(actor + 1008);
     if (distance > Real(range + 12))
@@ -536,31 +532,32 @@ H3_REPLACE_INT(820C3658, actor_consider_cover, {
     uint32_t propRef = Load32(objects::TlsSlot(ctx, 104) + 68) + (propRefHandle & 0xFFFF) * 60;
     if (!(Real(propRef + 52) >= Real(range + 20)) && int32_t((Load8(propRef + 30) << 24) & 0xF0000000u) >= 0x10000000)
         return kNone;
-    // Is behaviour 66 available? Its entry in the table is at 66 * 12 = 792
-    uint32_t game = Load32(0x8272D358 + 792);  // the table of the AI's behaviors, 12 bytes for each: +0 where its description is
+    // Is self_preservation (behavior 66) allowed? Its entry in the table is at 66 * 12 = 792
+    // The table of the AI's behaviors, 12 bytes for each: +0 where its description is
+    uint32_t game = Load32(0x8272D358 + behaviors::kSelfPreservation * 12);
     if (Load32(game + 8) == Load32(0x8272DFB4))  // "no behavior"
         return kNone;
     // All flags that are wanted now, and its bit in the set of behaviours that are switched on (66 is bit 2 of the
     // third word)
     uint32_t mask = Load32(0x82897E68);  // which behaviors are allowed: a bit for each
-    if ((Load32(game + 4) & mask) != mask || ((Load32(0x8315FBB4 + 8) >> 2) & 1) == 0)  // +8: which skulls are on, a bit for each
+    if ((Load32(game + 4) & mask) != mask || ((Load32(0x8315FBB4 + 8) >> 2) & 1) == 0)  // which behaviors are switched on
         return kNone;
     // How far is the value between the two limits? 0 at the lower, 1 at the upper
     double zero = Real(kZero), progress;
     {
         ppc::FlushModeOff flushModeOff(ctx);
         double most = Real(range + 28);
-        if (!(health <= most))  // "Not a number" (NaN) has to go the same way here as on the console
+        if (danger > most)
             progress = Real(kOne);
         else
         {
             double span = Single(most - least);
-            progress = span > zero ? Single(Single(health - least) / span) : zero;
+            progress = span > zero ? Single(Single(danger - least) / span) : zero;
         }
         // There are two pairs of chances. The second is for when there is a distance, and only if the tag filled it
         // in
         uint32_t pair = range + 32;
-        if (!(distance <= zero) && (!(Real(range + 40) == zero) || !(Real(range + 44) == zero)))
+        if (distance > zero && (!(Real(range + 40) == zero) || !(Real(range + 44) == zero)))
             pair = range + 40;
         // The chance for this value, on the line between the pair's two numbers
         double from = Real(pair);
@@ -579,9 +576,9 @@ H3_REPLACE_INT(820C3658, actor_consider_cover, {
     // Not this time
     if (roll >= ctx.f1.f64)
         return kNone;
-    // Yes: fill in how the behaviour should start
+    // Yes. Note why: because of this impulse, number 72
     Store8(out + 12, 4);
     Store8(out + 13, 8);
-    Store16(out + 16, 72);
-    return 66;
+    Store16(out + 16, behaviors::kDangerCoverImpulse);
+    return behaviors::kSelfPreservation;
 })

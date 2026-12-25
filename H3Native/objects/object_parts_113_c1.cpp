@@ -9,6 +9,7 @@
 #include "guest_call.h"
 #include "objects/object_reads.h"
 #include "replace.h"
+#include "types/behavior_names.h"
 
 #include <cmath>
 #include <cstdint>
@@ -17,7 +18,7 @@
 
 PPC_EXTERN_FUNC(sub_82080608);  // system_milliseconds
 PPC_EXTERN_FUNC(sub_82080618);  // game_can_use_flashlights
-PPC_EXTERN_FUNC(sub_820807A0);  // game_globals_option_304_active
+PPC_EXTERN_FUNC(sub_820807A0);  // game_is_playback
 PPC_EXTERN_FUNC(sub_82084740);  // data_iterator_next
 PPC_EXTERN_FUNC(sub_8208B0E8);  // signed_in_user_find
 PPC_EXTERN_FUNC(sub_8208B370);  // controller_get_output_user
@@ -87,6 +88,7 @@ PPC_EXTERN_FUNC(sub_8258E5C0);  // memset
 
 namespace
 {
+    namespace behaviors = h3::native::behaviors;  // the numbers of what AI characters do
     namespace objects = h3::native::objects;
     namespace ppc = h3::native::cseries::ppc;
     namespace tls = h3::native::game::tls;
@@ -786,8 +788,8 @@ H3_REPLACE_INT(820B67E0, actor_behavior_choose_child, {
 // Whether an actor should attack at close range because its enemy has come too near. Then not again for some time.
 //   In:  r3 actor {+720 when it last did, +1196 target}
 //   Out: r3 = 27 (the behavior), or -1
-// (name unconfirmed)
-H3_REPLACE_INT(820D2028, actor_should_flee_near_target, {
+// (name from the game's own list of behaviors: "proximity_melee")
+H3_REPLACE_INT(820D2028, impulse_proximity_melee, {
     ppc::FlushModeOff flushModeOff(ctx);
     uint32_t handle = ctx.r3.u32, actor = Actor(ctx, handle), target = Load32(actor + 1196);
     if (target == kNone || True(Call(ctx, base, sub_823559C8, Load32(actor + 20))))
@@ -812,11 +814,11 @@ H3_REPLACE_INT(820D2028, actor_should_flee_near_target, {
         return kNone;
     uint32_t last = Load32(actor + 720);
     if (last == kNone)
-        return 27;
+        return behaviors::kMeleeCharge;
     uint32_t time = objects::TlsSlot(ctx, tls::kGameTimeGlobals);
     // How long ago was the last time?
     double passed = Single(Single(double(int32_t(Load32(time + 12) - last))) * Real(time + 8));
-    return passed > wait ? 27u : kNone;
+    return passed > wait ? behaviors::kMeleeCharge : kNone;
 })
 
 // Finds out who is to blame for damage that an object does: which player, which object, which team.

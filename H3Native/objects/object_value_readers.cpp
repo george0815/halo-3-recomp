@@ -11,13 +11,19 @@
 #include "guest_call.h"
 #include "objects/object_reads.h"
 #include "replace.h"
+#include "types/string_names.h"
+#include "types/mixing_boards.h"
 
 #include <cstdint>
 #include <optional>
 
+namespace mixing_boards = h3::native::mixing_boards;
+
+namespace names = h3::native::names;  // the game's own names for parts, animations and values
+
 PPC_EXTERN_FUNC(sub_8209B148);  // acos: arc cosine
 PPC_EXTERN_FUNC(sub_820A00B0);  // vector3d_angle_between
-PPC_EXTERN_FUNC(sub_820C0CC8);  // animation_manager_get_channel_weight
+PPC_EXTERN_FUNC(sub_820C0CC8);  // mixing_board_get_weight
 PPC_EXTERN_FUNC(sub_820E84A8);  // object_animation_find
 
 namespace
@@ -49,15 +55,15 @@ namespace
     uint32_t Data(const PPCContext& ctx, uint32_t object) { return Load32(Header(ctx, object) + 12); }
 }
 
-// Whether nothing plays on channel 3 of an object's animations.
-//   In:  r3 object
-//   Out: r3 = 1 when its weight is 0, else 0
+// Whether a unit has its weapon up, and doesn't begin to lower it.
+//   In:  r3 unit
+//   Out: r3 = 1 when the weight "weapon_down" of its mixing board is 0, else 0
 // (name unconfirmed)
-H3_REPLACE_INT(820C0C60, object_animation_channel_3_is_silent, {
+H3_REPLACE_INT(820C0C60, unit_weapon_is_up, {
     uint32_t data = Data(ctx, ctx.r3.u32);
     // The answer is written to the stack
     GuestFrame buffer(ctx, base, 16);
-    Call(ctx, base, sub_820C0CC8, buffer.Address(0), data + uint32_t(Short(data + 336)), 3u, 1u);
+    Call(ctx, base, sub_820C0CC8, buffer.Address(0), data + uint32_t(Short(data + 336)), mixing_boards::kWeaponDown, 1u);
     return Load16(buffer.Address(0)) == 0 ? 1u : 0u;
 })
 
@@ -169,7 +175,7 @@ H3_REPLACE_STORES_FLOAT(820D83C0, unit_weapon_ready_part, {
 //   Out: r3 = 1 or 0
 // (name unconfirmed)
 H3_REPLACE_INT(820D9308, seat_has_boarding_animation, {
-    constexpr uint32_t kNames = 0x8273D504;  // names of five ways to hold a weapon
+    constexpr uint32_t kNames = 0x8273D504;  // the names "enter" and "enter_a" to "enter_d"
     // The vehicle's definition has 228 bytes for each seat; +4 is the name of the way one sits there
     uint32_t seats = Load32(objects::RawTagAddress(Load32(Data(ctx, ctx.r4.u32))) + 676);
     uint32_t mode = Load32(seats + uint32_t(int32_t(int16_t(uint16_t(ctx.r5.u32))) * 228) + 4);
@@ -183,7 +189,7 @@ H3_REPLACE_INT(820D9308, seat_has_boarding_animation, {
         // names
         h3::GuestRef<uint32_t>(handle) = kNone;
         h3::GuestRef<uint32_t>(buffer.Address(4)) = handle;  // the stack argument
-        Call(ctx, base, sub_820E84A8, animations, mode, 226u, 226u, Load32(kNames + i * 4), 0u, buffer.Address(48),
+        Call(ctx, base, sub_820E84A8, animations, mode, names::kCurrent, names::kCurrent, Load32(kNames + i * 4), 0u, buffer.Address(48),
             buffer.Address(32));
         // A negative index means none
         if (Short(handle + 2) >= 0)
@@ -192,20 +198,20 @@ H3_REPLACE_INT(820D9308, seat_has_boarding_animation, {
     return 0;
 })
 
-// How far a weapon is charged up (like the plasma pistol's strong shot).
-//   In:  r3 weapon {+992 charge, +996 how much was left when it was let go}
-//   Out: f1 = 0 to 1 while charging; after that how much is still to come out
+// How strongly a vehicle boosts at the moment (the Ghost, the Banshee and the Chopper can go much faster for a while).
+//   In:  r3 vehicle {+992 how much it has boosted, +996 how much of that is behind it since the driver let go, 0 until then}
+//   Out: f1 = 0 (not at all) to 1 (as much as it can)
 // (name unconfirmed)
-H3_REPLACE_FLOAT(820DA2E8, weapon_overcharge_part, {
+H3_REPLACE_FLOAT(820DA2E8, unit_get_boost, {
     ppc::FlushModeOff flushModeOff(ctx);
     uint32_t data = Data(ctx, ctx.r3.u32), definition = objects::RawTagAddress(Load32(data));
-    double charge = Real(data + 992), released = Real(data + 996);
-    // Not charged at all
-    if (!(charge > 0.0))
+    double boost = Real(data + 992), released = Real(data + 996);
+    // It doesn't boost
+    if (!(boost > 0.0))
         return 0.0f;
-    // Still charging: a part of what the definition says is full
+    // The driver still does it: it rises to the most (+724 in the definition: "boost rise power")
     if (released == 0.0)
-        return charge < Real(definition + 724) ? float(Single(charge / Real(definition + 724))) : 1.0f;
-    // Let go: a part of how much comes out
-    return charge > released ? float(Single(Single(charge - released) / Real(definition + 732))) : 0.0f;
+        return boost < Real(definition + 724) ? float(Single(boost / Real(definition + 724))) : 1.0f;
+    // The driver let go: it falls back to nothing (+732: "boost fall power")
+    return boost > released ? float(Single(Single(boost - released) / Real(definition + 732))) : 0.0f;
 })

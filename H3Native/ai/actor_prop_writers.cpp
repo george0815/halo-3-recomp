@@ -12,12 +12,14 @@
 #include "game/game_state_layout.h"
 #include "objects/object_reads.h"
 #include "replace.h"
+#include "types/behavior_names.h"
 
 #include <cstdint>
 #include <optional>
 
 namespace
 {
+    namespace behaviors = h3::native::behaviors;  // the numbers of what AI characters do
     namespace objects = h3::native::objects;
     namespace ppc = h3::native::cseries::ppc;
     namespace tls = h3::native::game::tls;
@@ -52,16 +54,18 @@ namespace
 // Lets an actor aim at its target and shoot as it likes.
 //   In:  r3 actor
 //   Out: r3 as it came
-// (name unconfirmed)
-H3_REPLACE_STORES(8252CDD8, actor_reset_firing_state_full, {
+// (name from the game's own list of behaviors: "melee_charge")
+H3_REPLACE_STORES(8252CDD8, behavior_melee_charge_act, {
     StoreOverlay memory(stores);
     uint32_t actor = Element(memory, ctx, tls::kActors, ctx.r3.u32, kActorBytes);
+    // What it aims at: kind 4 with a 2 (its target)
     memory.Store16(actor + 1512, 4);
     memory.Store32(actor + 1516, 2);
     actor = Element(memory, ctx, tls::kActors, ctx.r3.u32, kActorBytes);
     // While it walks along a way it can also look elsewhere
     if (memory.Load8(actor + 1836) != 0 && memory.Load16(actor + 1828) == 1)
         memory.Store8(actor + 1567, 1);
+    // Three switches for this tick, and it forgets for how long it has waited
     memory.Store8(actor + 1627, 1);
     memory.Store8(actor + 1636, 1);
     memory.Store8(actor + 1630, 1);
@@ -162,21 +166,22 @@ H3_REPLACE_STORES(82555490, actor_remove_from_group, {
     return result;
 })
 
-// Whether an actor has to do something first that it was told to (to answer an order with a gesture, for example).
-//   In:  r3 actor {+1168 state, +1170 how long still}
-//   Out: r3 = 3 when it does, else 0
-// (name unconfirmed)
-H3_REPLACE_STORES(82571B68, actor_pending_action_update, {
+// Whether a flood creature that sneaks wants to become something else.
+// The three forms are 0 (shoots), 1 (tank) and 2 (sneaks). It is one that sneaks already: for that, there is nothing to do.
+//   In:  r3 actor {+60 it is time to decide, +1168 into which form, or -1, +1170 ticks that it still has to wait}
+//   Out: r3 = 3 or 0
+// (name from the game's own list of behaviors: "stealth_morph")
+H3_REPLACE_STORES(82571B68, behavior_stealth_morph_wants, {
     uint32_t actor = Element(ctx, tls::kActors, ctx.r3.u32, kActorBytes);
-    // -1: nothing is waiting
-    int32_t state = objects::LoadS16(actor + 1168);
-    if (state == -1)
+    // -1: it doesn't want to change
+    int32_t form = objects::LoadS16(actor + 1168);
+    if (form == -1)
         return 0;
     if (objects::Load8(actor + 60) == 0)
         return 0;
-    if (uint32_t(state) < 2)
+    if (uint32_t(form) < 2)
         return 3;
-    if (uint32_t(state) != 2)
+    if (uint32_t(form) != 2)
         return 0;
     // Still some time left
     if (objects::LoadS16(actor + 1170) >= 1)
@@ -227,77 +232,80 @@ H3_REPLACE_STORES(825689B8, actor_recent_target_remember, {
     return ctx.r3.u32;
 })
 
-// Lets an actor go on searching for its target for a while longer, when it has found nothing at one place.
-//   In:  r4 actor's state; r5 the search, or 0
-//   Out: r3 = 1 when it may go on, else 0
-// (name unconfirmed)
-H3_REPLACE_STORES(82561490, actor_search_timer_advance, {
+// One of the last rules by which an AI character rates a place where it could stand and shoot: 20 points for the best grade, 10
+// for the second; one with a worse grade has to be near the target.
+//   In:  r4 the choice {+20 keep places that are out, +1816 whether this rule counts, +1820 range, +1920 the most points
+//        possible}; r5 the place {+8 a grade, 0 = best, +48 how far the target is, squared, +76 it is possible, +77 a rule speaks
+//        against it, +88 its points}, or 0: then add the most points that this rule can give to +1920
+//   Out: r3 = 1 it stays possible, 0 it is out
+// (name unconfirmed; it is in the list of last rules at 0x82022660)
+H3_REPLACE_STORES(82561490, firing_position_rule_grade_or_near, {
     if (ppc::FlushModeOn())
         return std::nullopt;
-    uint32_t actor = ctx.r4.u32, search = ctx.r5.u32;
+    uint32_t choice = ctx.r4.u32, place = ctx.r5.u32;
     StoreOverlay memory(stores);
-    if (memory.Load8(actor + 1816) != 0)
+    if (memory.Load8(choice + 1816) != 0)
     {
-        // Without a common search: only for itself
-        if (search == 0)
+        // No place: what is the most that this rule can give?
+        if (place == 0)
         {
-            memory.Store32(actor + 1920, SingleBits(Single(Real(memory, actor + 1920) + Real(memory, kRealTwenty))));
+            memory.Store32(choice + 1920, SingleBits(Single(Real(memory, choice + 1920) + Real(memory, kRealTwenty))));
             return 1;
         }
-        // How many places has it looked at? Each gives it less time
-        uint32_t kind = uint32_t(int32_t(int16_t(memory.Load16(search + 8))));
-        double step = Real(memory, kRealZero);
-        if (kind < 1)
-            step = Real(memory, kRealTwenty);
-        else if (kind == 1)
-            step = Real(memory, kRealTen);
+        // Points for a good grade
+        uint32_t grade = uint32_t(int32_t(int16_t(memory.Load16(place + 8))));
+        double points = Real(memory, kRealZero);
+        if (grade < 1)
+            points = Real(memory, kRealTwenty);
+        else if (grade == 1)
+            points = Real(memory, kRealTen);
         else
         {
-            // More than that: if it is too far from where it began, the search is over. Compare the squares: that saves
-            // a square root
-            double f0 = Single(Real(memory, actor + 1820) - Real(memory, kRealSevenAndHalf));
-            bool mark = true;
-            if (!(f0 < step))
+            // A bad grade: only possible when the target is near, 7.5 units inside of the range. Compare the squares:
+            // that saves a square root
+            double f0 = Single(Real(memory, choice + 1820) - Real(memory, kRealSevenAndHalf));
+            bool isOut = true;
+            if (!(f0 < points))
             {
                 f0 = Single(f0 * f0);
-                if (!(Real(memory, search + 48) > f0))
-                    mark = false;
+                if (!(Real(memory, place + 48) > f0))
+                    isOut = false;
             }
-            if (mark)
+            if (isOut)
             {
-                // Note that in the search
-                memory.Store8(search + 77, 1);
-                if (memory.Load8(actor + 20) == 0)
-                    memory.Store8(search + 76, 0);
+                // Note it, and take the place out, unless the choice wants to keep such places
+                memory.Store8(place + 77, 1);
+                if (memory.Load8(choice + 20) == 0)
+                    memory.Store8(place + 76, 0);
             }
         }
-        // Add this step to the way it has gone so far
-        memory.Store32(search + 88, SingleBits(Single(Real(memory, search + 88) + step)));
+        // Write its points down
+        memory.Store32(place + 88, SingleBits(Single(Real(memory, place + 88) + points)));
     }
-    if (search == 0)
+    if (place == 0)
         return 1;
-    return memory.Load8(search + 76);
+    return memory.Load8(place + 76);
 })
 
-// Whether an actor's behavior should begin, by how well it sees its target.
-//   In:  r3 actor; r4 behavior's settings; r5 behavior's state
-//   Out: r3 = 5 begin, -1 no, -2 not now
-// (name unconfirmed)
-H3_REPLACE_STORES(82533408, actor_behavior_check_prop_reference, {
+// Whether an actor goes on standing and shooting, by how well it sees its target.
+//   In:  r3 actor; r4 the behavior's state {+40 it was told to guard the place}; r5 the next one's state
+//   Out: r3 = 5 (guard), -2 (go on) or -1 (over)
+// (name from the game's own list of behaviors: "fight")
+H3_REPLACE_STORES(82533408, behavior_fight_check, {
     uint32_t actor = Element(ctx, tls::kActors, ctx.r3.u32, kActorBytes);
     uint32_t reference = objects::Load32(actor + 1196);
     if (reference == objects::kNone)
         return objects::kNone;
     uint32_t state = ctx.r5.u32;
     uint32_t prop = Element(ctx, tls::kPropReferences, reference, kPropReferenceBytes);
-    // A script has ordered it
+    // It guards this place from now on
     if (objects::Load8(ctx.r4.u32 + 40) != 0)
     {
         stores.Store8(state + 37, 1);
         stores.Store16(state + 40, 2);
         stores.Store8(state + 38, 1);
         stores.Store8(state + 36, 1);
-        return 5;
+        return behaviors::kGuard;
     }
     // The upper four bits say how well it sees the target
     int32_t nibble = int32_t((uint32_t(objects::Load8(prop + 30)) << 24) & 0xF0000000u);

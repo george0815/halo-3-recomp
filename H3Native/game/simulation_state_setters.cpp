@@ -19,7 +19,7 @@
 #include <cstdint>
 #include <optional>
 
-PPC_EXTERN_FUNC(sub_820807A0);  // game_globals_option_304_active
+PPC_EXTERN_FUNC(sub_820807A0);  // game_is_playback
 PPC_EXTERN_FUNC(sub_82280130);  // the last used entry of 16 (reads only)
 
 namespace
@@ -303,6 +303,7 @@ H3_REPLACE_STORES(821B2C28, stream_window_set, {
     memory.Store32(sp - 8, start);
     memory.Store32(sp - 4, rest);
     memory.Store32(sp - 16, start);
+    // Write it into the stream, and give the caller a copy
     for (uint32_t to : { stream + 0x2ACD0, ctx.r4.u32 })
     {
         memory.Store32(to, start);
@@ -409,11 +410,11 @@ H3_REPLACE_STORES(82286FB0, hash_table_relocate, {
     return table;
 })
 
-// Sets an object's number at +1704 to 1. What it means isn't known.
+// Something has ended a character's jump before it left the ground. What the number is for isn't known.
 //   In:  r3 object
-//   Out: r3 = 1
-// (name unconfirmed)
-H3_REPLACE_STORES(82382348, object_real_1704_set_one, {
+//   Out: r3 = 1; +1704 is 1.0
+// (the game's own name for it, except for the last word; see types/motor_names.h)
+H3_REPLACE_STORES(82382348, motor_task_biped_ground_jump_interrupted, {
     uint32_t headers = Load32(objects::TlsSlot(ctx, tls::kObjects) + kDataOffset);
     uint32_t data = Load32(headers + ((ctx.r3.u32 << 4) & 0x000FFFF0) + 12);
     stores.Store32(data + 1704, FloatRegisterBits(Load32(kRealOne)));
@@ -443,11 +444,11 @@ H3_REPLACE_STORES(8252AC08, record_real_36_copy, {
     return ctx.r3.u32;
 })
 
-// Starts a behavior: clears the byte at +36 of its record.
-//   In:  r4 record
+// Begins to fight from a vehicle.
+//   In:  r4 the behavior's state {+36 it keeps going: cleared}
 //   Out: r3 = 1
-// (name unconfirmed)
-H3_REPLACE_STORES(825404D8, behavior_state_byte_clear, {
+// (name from the game's own list of behaviors: "vehicle_fight")
+H3_REPLACE_STORES(825404D8, behavior_vehicle_fight_begin, {
     stores.Store8(ctx.r4.u32 + 36, 0);
     return 1;
 })

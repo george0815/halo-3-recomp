@@ -97,20 +97,20 @@ namespace
     }
 }
 
-// Lets a biped's animation end, and go on with state 3.
-//   In:  r3 object
+// A vehicle has opened: its animation may end, and it is in step 3 from now on (0 and 1 closed, 2 opening, 3 open).
+//   In:  r3 vehicle
 //   Out: r3 = 1
-// (name unconfirmed)
-H3_REPLACE_STORES(8238F1F0, object_animation_state_3_set, {
+// (the game's own name for it, except for the last word; see types/motor_names.h)
+H3_REPLACE_STORES(8238F1F0, motor_task_vehicle_open_ended, {
     StoreOverlay memory(stores);
     return LinkedFlagAndState(memory, ctx, 3);
 })
 
-// Lets a biped's animation end, and go on with state 1.
-//   In:  r3 object
+// A vehicle has closed: its animation may end, and it is in step 1 from now on (0 and 1 closed, 2 opening, 3 open).
+//   In:  r3 vehicle
 //   Out: r3 = 1
-// (name unconfirmed)
-H3_REPLACE_STORES(8238F3F0, object_animation_state_1_set, {
+// (the game's own name for it, except for the last word; see types/motor_names.h)
+H3_REPLACE_STORES(8238F3F0, motor_task_vehicle_close_ended, {
     StoreOverlay memory(stores);
     return LinkedFlagAndState(memory, ctx, 1);
 })
@@ -195,13 +195,12 @@ H3_REPLACE_STORES(82524F48, swarm_link_object, {
     return 1;
 })
 
-// Whether an actor should stop trying to get to a vehicle (turning it over, for example), as it can't be done or
-// isn't needed any more.
-//   In:  r4 state {+36 number of the shared order, 204 bytes: +126 how many are there, +128 state, +144 vehicle,
-//        +150 how many are needed}
-//   Out: r3 = NONE stop, -2 go on
-// (name unconfirmed)
-H3_REPLACE_STORES(825419C0, vehicle_entry_give_up_check, {
+// Whether an actor goes on turning over a vehicle with others: until that isn't needed or can't be done any more.
+//   In:  r4 the behavior's state {+36 number of the order that they share, 204 bytes: +126 how many are there, +128 state,
+//        +144 vehicle, +150 how many are needed}
+//   Out: r3 = -2 (go on) or -1 (over: another behavior is chosen)
+// (name from the game's own list of behaviors: "vehicle_flip")
+H3_REPLACE_STORES(825419C0, behavior_vehicle_flip_check, {
     StoreOverlay memory(stores);
     PushFrame(memory, ctx, 29, 112);
     uint32_t element = Element(memory, ctx, 180, memory.Load32(ctx.r4.u32 + 36), 204), vehicle = memory.Load32(element + 144);

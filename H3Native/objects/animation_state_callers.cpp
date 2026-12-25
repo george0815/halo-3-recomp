@@ -58,6 +58,7 @@ namespace
 H3_REPLACE_STORES(820DB468, animation_state_record_initialize, {
     uint32_t record = ctx.r3.u32;
     StoreOverlay memory(stores);
+    // No animation is chosen (-1), and it is at the beginning
     memory.Store16(record + 8, 0xFFFF);
     memory.Store16(record + 10, 0xFFFF);
     memory.Store16(record + 12, 0);

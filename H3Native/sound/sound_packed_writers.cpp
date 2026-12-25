@@ -96,6 +96,7 @@ H3_REPLACE_STORES(821F9590, sound_record_value_get, {
     uint32_t source = ctx.r3.u32, record = ctx.r5.u32;
     StoreOverlay memory(stores);
     uint32_t flags = memory.Load32(ctx.r4.u32);
+    // Were notes made for this sound when it began?
     if ((flags & 0x30) != 0 && memory.Load32(record + 96) != 0xFFFFFFFF)
     {
         // Is there a note?
@@ -105,6 +106,7 @@ H3_REPLACE_STORES(821F9590, sound_record_value_get, {
             memory.Store32(slot, 0);
         return value;
     }
+    // No: look it up. The sound says where its part of the table begins, 12 bytes for each entry
     int32_t index = int32_t(int16_t(memory.Load16(source + 6))) + int32_t(int16_t(ctx.r7.u32));
     uint32_t entry = ((uint32_t(index) * 3) << 2) + memory.Load32(memory.Load32(kPacked) + 64);
     return PackedValue(memory, stores, uint32_t(ctx.lr), ctx.r1.u64, source, entry);

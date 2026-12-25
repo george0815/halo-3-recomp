@@ -277,13 +277,12 @@ H3_REPLACE_STORES(822AEB40, pooled_reference_drop, {
     return ctx.r3.u32;
 })
 
-// Whether a door or the like is on the border of a cluster that is in a list: what stands in a doorway is in both
-// rooms.
+// Whether a machine (a door) is on the border of a cluster that is in a list: what stands in a doorway is in both rooms.
 //   In:  r3 object {+562 first portal, +564 how many, +566 part of the level}; r4 list of clusters, one bit each,
 //        32 bytes for each part of the level; r5 where to put a 1 when it is so
 //   Out: r3 = 1, or 0 when the object isn't in any portal
-// (name unconfirmed)
-H3_REPLACE_STORES(82348ED0, object_bsp_triggers_test, {
+// (named after its place in the game's table of what objects consist of; see types/object_parts.md)
+H3_REPLACE_STORES(82348ED0, machine_is_in_clusters, {
     // What the original function leaves on the stack
     SaveGprLr27(stores, ctx);
     uint32_t data = Load32(Load32(objects::TlsSlot(ctx, tls::kObjects) + kDataOffset) + ((ctx.r3.u32 << 4) & 0x000FFFF0) + 12);

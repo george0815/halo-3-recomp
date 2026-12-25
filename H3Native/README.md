@@ -150,11 +150,15 @@ rewritten file by file. In both forms:
 | `s16`, `u8`, `f32` | Signed 16-bit, unsigned 8-bit, 32-bit float field |
 | `{+4 time, +8 count}` | A structure's fields by offset |
 | `TLS 92` | Game state slot 92: a pointer the game keeps per thread to one of its big tables. Slot names and sizes: `types/game_state_slots.h` (92 = actors, 2700 bytes each; 96 = players; 168 = objects) |
+| `names::kHead`, `string id` | The game compares numbers in place of short texts. `types/string_names.h` has the original names; `tools/re/string_ids.py` looks up others |
+| `behaviors::kCover` | What an AI character does, by the game's own number and name: `types/behavior_names.h`, which also explains what the functions `behavior_<name>_wants`, `_begin`, `_check`... are for |
+| `surfaces::kAlbedo`, `shaders::kCopy` | A picture that the game draws into, or one of its own shaders: `types/graphics_names.h` |
 | handle, datum | A reference into such a table: index in the low 16 bits, a "salt" in the high 16 that catches stale references |
 | `NONE` | `0xFFFFFFFF` (-1): no handle / not found |
 | `0x8202251C  // lis -32254 + 9500` | An address in the game's image; the comment shows how the original code builds it (two 16-bit halves), so you can find it in the listing |
 | `sub_820C9B58` | A function that is still generated (not yet rewritten) |
 | `(name unconfirmed)` | The name describes the behaviour; it may not be what Bungie called it |
+| `(name from the game's own list of behaviors: "cover")` | The game has a list of these names with their functions, so this one is certain |
 | `(name from the game's own list ...)` | The real name: the game has a table of all functions that level scripts can call, and this is one of them (or the one it calls to do the work) |
 
 Fields named by offset (`actor + 1196`) are the code's honest state: the
@@ -179,6 +183,9 @@ forces a few habits that look odd at first:
 - **`ppc::FlushModeOff flushModeOff(ctx);`** makes the host's float unit
   treat tiny (denormal) numbers like the console does, for the block it is
   in.
+  A game function that uses vector code can leave the other mode switched
+  on when it returns; `Call(...)` puts the mode back, so a native doesn't
+  have to think about it.
 - **`ppc::Fctiwz(x)`**: float to int conversion with the PowerPC's rules for
   overflow and NaN.
 - **`int16_t(Load16(...))`, `int8_t(Load8(...))`**: sign extension exactly
@@ -188,6 +195,14 @@ forces a few habits that look odd at first:
 - **`GuestFrame frame(ctx, base, N)`** reserves stack space where the
   original had its local buffers, at the same addresses, for callees that
   write through pointers into them.
+  `N` is the size of the original's stack frame minus 80. The same frame
+  holds a call's ninth and later values, which don't fit in registers.
+- **`Whole{value}`** passes all 64 bits of a register to a callee. `Call`
+  normally passes 32, which is right for addresses, handles and numbers, but
+  cuts a pair of flags or a 64-bit key in half.
+- **`KeptRegister keep(ctx.r26, value);`** puts a value in a register that
+  callees save on the stack (r14 to r31, f14 to f31). Few functions need it:
+  those where the game later reads what such a save left behind.
 - **`ctx.r4.u32` passed on unchanged, or `ctx.r8.u64` left alone** where the
   original relied on a register keeping whatever an earlier call left in
   it. The comment says so when it happens.
@@ -222,6 +237,18 @@ says where the port stands.
   any different result or write (`MISSED STORE`: the original wrote a byte
   the native did not; `CALLEE STORE`: a function both call wrote something
   different). Zero differences on every recording is the bar.
+- **Changed inputs (every native, after the replay check):**
+  `tools/films/fuzz_calls.sh <recording> <names>` takes the same recorded
+  calls, but changes some of the values the function reads, again and
+  again. So it also tests the branches that the recorded moment didn't
+  need, where most of the faults that films found had been hiding. Read
+  what it reports: some inputs can't happen in the game.
+- **Read the jumps twice.** Most mistakes that were found late had the same
+  cause: an `if` in the original that skips only one step, where the native
+  returned early or put the following steps inside the `if` as well. Look up
+  the exact address each branch jumps to, and ask what still runs there. This
+  matters most for functions that no recording calls, where only reading
+  protects us.
 - **Switches:** `H3_ORIGINAL=name1,name2` (or `*`) runs the originals
   instead of those natives, to bisect a problem; `H3_CHECK_NATIVE=1` runs
   both on every call in a live game.

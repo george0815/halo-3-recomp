@@ -11,15 +11,20 @@
 #include "native_helpers.h"
 #include "objects/object_reads.h"
 #include "replace.h"
+#include "types/string_names.h"
+#include "types/motor_names.h"
 
 #include <climits>
 #include <cmath>
 #include <cstdint>
 
+namespace names = h3::native::names;  // the game's own names for parts, animations and values
+namespace actions = h3::native::actions;
+
 PPC_EXTERN_FUNC(sub_8209B308);  // vector3d_normalize
 PPC_EXTERN_FUNC(sub_8209D1A0);
 PPC_EXTERN_FUNC(sub_8209FB10);  // matrix4x3_inverse_transform_point
-PPC_EXTERN_FUNC(sub_820A0538);  // object_channel_plays
+PPC_EXTERN_FUNC(sub_820A0538);  // unit_state_animation_is
 PPC_EXTERN_FUNC(sub_820C1A90);  // vector3d_to_angles
 PPC_EXTERN_FUNC(sub_820DC250);  // record36_initialize
 PPC_EXTERN_FUNC(sub_820DC840);
@@ -73,7 +78,7 @@ namespace
         ctx.r4.u64 = tag;
         ctx.r5.u64 = seat;
         ctx.r9.u64 = extra;
-        sub_82353DB8(ctx, base);
+        Call(ctx, base, sub_82353DB8);
         return ctx.r3.u32;
     }
 
@@ -90,13 +95,14 @@ namespace
     uint32_t Data(const PPCContext& ctx, uint32_t object) { return Load32(Header(ctx, object) + 12); }
 }
 
-// Corrects a biped's transform for the height its tag gives (+920).
-// Only for bipeds with a body in the physics (+160) and +1218 of 1.
+// During a long jump, a character turns around its middle and not around its feet: corrects its matrix for that, one way ..
+// Only for bipeds with a body in the physics (+160) and +1218 of 1 (in the air).
 //   In:  r3 biped handle; r4 its matrix, changed in place
-//   Out: the rotation adjusted (sub_8238CD68); the position moved up the biped's own up vector by the height, then
-//        down by the same height in the world: zero when it stands upright
+//   Out: the rotation adjusted (sub_8238CD68); the position moved up the biped's own up vector by the height that its tag gives
+//        (+920),
+//        then down by the same height in the world: zero when it stands upright
 // (name unconfirmed)
-H3_REPLACE_INT(8238E660, biped_apply_crouch_offset, {
+H3_REPLACE_INT(8238E660, motor_leap_turn_matrix, {
     uint32_t handle = ctx.r3.u32, transform = ctx.r4.u32;
     uint32_t object = ObjectOf(ctx, handle);
     // Without a physics body, or not in state 1
@@ -267,7 +273,7 @@ H3_REPLACE_INT(8227AC38, object_target_get_markers, {
     return 1;
 })
 
-// Sets two animations (names 90 and 91) from two angles.
+// Sets two animations ("l_lift_aim" and "r_lift_aim") from two angles.
 //   In:  r3 state {+28 / +32 and +44 / +48 angles, +84 and +88 the animations}; r4 object handle; r6 out
 //        matrices; r7 channel; r8 1 to look the animations up again
 //   Out: each animation that exists is started on the channel and moved to its (negated) angles
@@ -286,10 +292,10 @@ H3_REPLACE_INT(82376DA0, object_update_two_axis_animations, {
     if ((refresh & 0xFF) != 0)
     {
         uint32_t found = frame.Address(0);
-        uint32_t marker = Call(ctx, base, sub_8228E7A8, found, block, 226u, 226u, 90u);
+        uint32_t marker = Call(ctx, base, sub_8228E7A8, found, block, names::kCurrent, names::kCurrent, names::kLLiftAim);
         Store16(state + 84, Load16(marker));
         Store16(state + 86, Load16(marker + 2));
-        marker = Call(ctx, base, sub_8228E7A8, found, block, 226u, 226u, 91u);
+        marker = Call(ctx, base, sub_8228E7A8, found, block, names::kCurrent, names::kCurrent, names::kRLiftAim);
         Store16(state + 88, Load16(marker));
         Store16(state + 90, Load16(marker + 2));
         r3 = marker;
@@ -299,7 +305,7 @@ H3_REPLACE_INT(82376DA0, object_update_two_axis_animations, {
     return AimAtMarker(ctx, base, state, 88, 44, handle, block, seat, extra, tag, r3);
 })
 
-// Sets a vehicle's two speed animations (names 129 and 124). The first follows the speed (+40) as a part of the top
+// Sets a vehicle's two animations "ground_speed" and "steering". The first follows the speed (+40) as a part of the top
 // speed in the tag (+884, then +56), the second the value at +48. (See object_update_two_axis_animations, which works
 // the same way.)
 //   In:  r3 state {+20 and +24 the animations}; r4 vehicle handle; r6 out matrices; r7 channel; r8 1 to look the
@@ -320,10 +326,10 @@ H3_REPLACE_INT(823784D0, vehicle_update_speed_animations, {
     if ((refresh & 0xFF) != 0)
     {
         uint32_t found = frame.Address(0);
-        uint32_t marker = Call(ctx, base, sub_8228E7A8, found, block, 226u, 226u, 129u);
+        uint32_t marker = Call(ctx, base, sub_8228E7A8, found, block, names::kCurrent, names::kCurrent, names::kGroundSpeed);
         Store16(state + 20, Load16(marker));
         Store16(state + 22, Load16(marker + 2));
-        marker = Call(ctx, base, sub_8228E7A8, found, block, 226u, 226u, 124u);
+        marker = Call(ctx, base, sub_8228E7A8, found, block, names::kCurrent, names::kCurrent, names::kSteering);
         Store16(state + 24, Load16(marker));
         Store16(state + 26, Load16(marker + 2));
         r3 = marker;
@@ -339,7 +345,7 @@ H3_REPLACE_INT(823784D0, vehicle_update_speed_animations, {
         ctx.r4.u64 = tag;
         ctx.r5.u64 = seat;
         ctx.r9.u64 = extra;
-        sub_82353DB8(ctx, base);
+        Call(ctx, base, sub_82353DB8);
         return ctx.r3.u32;
     };
     // The first one: speed as a part of the top speed
@@ -349,7 +355,7 @@ H3_REPLACE_INT(823784D0, vehicle_update_speed_animations, {
         if (True(r3))
         {
             double speed = Real(turret + 56), angle = zero;
-            if (!(speed <= zero))  // "Not a number" (NaN) has to go the same way here as on the console
+            if (speed > zero)
             {
                 ppc::FlushModeOff flushModeOff(ctx);
                 angle = Single(Real(state + 40) / speed);
@@ -367,12 +373,12 @@ H3_REPLACE_INT(823784D0, vehicle_update_speed_animations, {
     return r3;
 })
 
-// Tests whether an object could be somewhere else without being stuck, probably when leaving a seat.
-// Works out where it would be (sub_820DC840), then asks sub_82358270 whether it fits there.
+// Each tick in a seat: the character doesn't move by itself, but its animation goes on ("idle", unless the seat wants another
+// one).
 //   In:  r3 object handle
-//   Out: r3 = 1 when it fits
+//   Out: r3 = 1 when an animation plays
 // (name unconfirmed)
-H3_REPLACE_INT(8238A308, object_has_live_seat_marker, {
+H3_REPLACE_INT(8238A308, motor_seated_move, {
     uint32_t object = ctx.r3.u32;
     GuestFrame frame(ctx, base, 208);
     // `at(96)` is the place that is at +96 in the original's stack
@@ -380,7 +386,7 @@ H3_REPLACE_INT(8238A308, object_has_live_seat_marker, {
     Call(ctx, base, sub_820DC250, at(96));
     uint32_t headers = Load32(objects::TlsSlot(ctx, 168) + 68);
     uint32_t data = Data(ctx, object);
-    // Fill in a question about the object: "any" way of standing (226), action 12
+    // What it should do: "idle" (12), in its current way of holding itself (226)
     if (Load32(data + 160) != kNone)
     {
         uint32_t parent = headers + ((Load32(data + 16) << 4) & 0x000FFFF0);
@@ -403,51 +409,51 @@ H3_REPLACE_INT(8238A308, object_has_live_seat_marker, {
     Store32(at(80), 0);
     Store32(at(84), 0);
     Store32(at(88), 0);
-    // Where would it be, and does it fit there?
+    // Choose the animation for that, and begin it
     Call(ctx, base, sub_820DC840, object, at(96), at(80), at(144));
     uint32_t result = Call(ctx, base, sub_82358270, object, 0u, kNone, at(144), 1u, uint32_t(Load8(at(104))));
     return result != 0 ? 1u : 0u;
 })
 
-// Starts a unit's animation for getting into, out of or changing a seat.
-//   In:  r3 unit handle; r4 action {+0 kind, +4 already allowed, +5, +6}
-//   Out: r3 = 1 when it started; refused when the seat stays the same or the unit may not leave it now
+// Lets a character take another weapon into its right or left hand.
+//   In:  r3 unit handle; r4 the wish {+0 action: 54 the first weapon, 55 the second, +4 it is already decided, +5, +6}
+//   Out: r3 = 1 when it began; refused when the weapon stays the same or the unit may not change it now
 // (name unconfirmed)
-H3_REPLACE_INT(8237EBC8, unit_try_seat_action, {
+H3_REPLACE_INT(8237EBC8, action_weapon_switch_begin, {
     uint32_t unit = ctx.r3.u32, action = ctx.r4.u32;
     GuestFrame frame(ctx, base, 64);
     uint32_t data = Data(ctx, unit), kind = Load32(action);
-    // 54 is one of the kinds of action; what it does depends on whether a seat (+607) is chosen
-    uint32_t passenger = kind == 54 ? 1 : 0, other = passenger == 0 ? 1 : 0;
-    uint32_t mode = passenger ? (Load8(data + 607) == 255 ? 12u : 4u) : 8u;
-    // Not allowed yet, so check: does it change anything, is there an animation for it, and may the unit do it now?
+    // Which hand is it about? The first weapon uses both hands (channels 4 and 8) when there is none for the second (+607)
+    uint32_t isFirst = kind == actions::kPrimaryWeaponSwitch ? 1 : 0, hand = isFirst == 0 ? 1 : 0;
+    uint32_t channels = isFirst ? (Load8(data + 607) == 255 ? 12u : 4u) : 8u;
+    // Not decided yet, so check: does it change anything, and does what the unit does now give way to it?
     if (Load8(action + 4) == 0)
     {
-        if (Load8(data + other + 606) == Load8(data + other + 602))
+        if (Load8(data + hand + 606) == Load8(data + hand + 602))
             return 0;
-        if (!True(Call(ctx, base, sub_820DD5B0, unit, kind, mode)))
+        if (!True(Call(ctx, base, sub_820DD5B0, unit, kind, channels)))
             return 0;
         if (Load8(data + 372) & 1)
             return 0;
     }
-    // Which object is it about? Up to four of them are in a list at +608 (152 * 4)
-    uint32_t seat = data + other;
-    int32_t index = int8_t(Load8(seat + 606));
-    uint32_t object = index != -1 ? Load32(data + uint32_t(index + 152) * 4) : kNone;
-    // There is one: is that possible?
-    if (Load8(seat + 606) != 255)
+    // Which weapon is it? It carries up to four of them: the list is at +608 (152 * 4)
+    uint32_t wanted = data + hand;
+    int32_t index = int8_t(Load8(wanted + 606));
+    uint32_t weapon = index != -1 ? Load32(data + uint32_t(index + 152) * 4) : kNone;
+    // There is one: can the unit use it?
+    if (Load8(wanted + 606) != 255)
     {
-        if (object == kNone)
+        if (weapon == kNone)
             return 0;
-        if (!True(Call(ctx, base, sub_823291B0, unit, kNone, object)))
+        if (!True(Call(ctx, base, sub_823291B0, unit, kNone, weapon)))
             return 0;
     }
     // Start it, and then the animation
     if (True(Call(ctx, base, sub_8237E6A8, unit, Load32(action), uint32_t(Load8(action + 4)), uint32_t(Load8(action + 5)),
-                  uint32_t(Load8(action + 6)), passenger)))
+                  uint32_t(Load8(action + 6)), isFirst)))
     {
         uint32_t style = Load8(action + 6);
-        Call(ctx, base, sub_820EE150, unit, 226u, style, style, passenger);
+        Call(ctx, base, sub_820EE150, unit, 226u, style, style, isFirst);
     }
     return 1;
 })
@@ -507,10 +513,11 @@ H3_REPLACE_INT(82362490, node_aim_at_point, {
     return result;
 })
 
-// Answers 15 when a player's unit has a weapon of type 2, else NONE.
-//   In:  r4 player handle; r5 where to put a 1
-// (name unconfirmed: what 15 stands for isn't known)
-H3_REPLACE_INT(822E8428, unit_query_kind_15, {
+// The rules of Oddball: gives the mark for a player who carries the ball.
+//   In:  r4 player; r5 where to put a 1
+//   Out: r3 = 15 for the one with the ball, else NONE
+// (name unconfirmed)
+H3_REPLACE_INT(822E8428, game_engine_oddball_get_player_mark, {
     // Always note a 1
     GuestFrame frame(ctx, base, 16);
     Store8(ctx.r5.u32, 1);

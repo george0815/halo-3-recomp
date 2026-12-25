@@ -52,7 +52,12 @@ namespace
 
     // value held in [-most, most], as the originals' branches do it.
     // Not more than "most" up or down
-    double Limit(double value, double most) { return !(value > -most) ? -most : value < most ? value : most; }
+    double Limit(double value, double most)
+    {
+        // Not below the lowest first, then not above the highest
+        double limited = value > -most ? value : -most;
+        return limited < most ? limited : most;
+    }
 }
 
 // Lets something sway at random: it goes softly from one random place to the next.

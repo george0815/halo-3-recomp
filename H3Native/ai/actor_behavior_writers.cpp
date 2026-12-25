@@ -9,12 +9,14 @@
 #include "game/game_state_layout.h"
 #include "objects/object_reads.h"
 #include "replace.h"
+#include "types/behavior_names.h"
 
 #include <cstdint>
 #include <optional>
 
 namespace
 {
+    namespace behaviors = h3::native::behaviors;  // the numbers of what AI characters do
     namespace objects = h3::native::objects;
     namespace tls = h3::native::game::tls;
     using h3::native::GuestStores;
@@ -31,8 +33,8 @@ namespace
     constexpr uint32_t kTls180Bytes = 204;        // TLS 180 (array not named yet)
 
     constexpr uint32_t kBehaviorTable = 0x8272D358;  // the table of the AI's behaviors, 12 bytes for each: +0 where its description is
-    constexpr uint32_t kSignalPointer1008 = 0x8272D748;  // where the description of one of the behaviors is (entry 84 of the table)
-    constexpr uint32_t kSignalPointer1020 = 0x8272D754;  // where the description of one of the behaviors is (entry 85 of the table)
+    constexpr uint32_t kFleeDescription = 0x8272D748;  // where the description of flee (behavior 84) is
+    constexpr uint32_t kCowerDescription = 0x8272D754;  // where the description of cower (behavior 85) is
     constexpr uint32_t kSignalValue = 0x8272DFB4;  // "no behavior"
     constexpr uint32_t kRecordFill = 0x8272D274;  // "none", as a place to shoot from
 
@@ -60,28 +62,29 @@ namespace
     }
 }
 
-// Decides whether a behavior about the object at +1204 is finished.
-//   In:  r3 actor; r4 record {+38 ticks left}
-//   Out: r3 = -1 when there is no such object, -2 while there are ticks left, else 96 (the next behavior)
-// (name unconfirmed)
-H3_REPLACE_STORES(82532160, actor_behavior_check_object, {
+// Whether an actor goes on cowering in front of something frightening. When it has done that for long enough, it tries
+// an ambush instead.
+//   In:  r3 actor {+1204 what frightens it}; r4 the behavior's state {+38 ticks left}
+//   Out: r3 = 96 (ambush), -2 (go on) or -1 (over)
+// (name from the game's own list of behaviors: "cower")
+H3_REPLACE_STORES(82532160, behavior_cower_check, {
     uint32_t actor = Actor(ctx, ctx.r3.u32);
     if (Load32(actor + 1204) == kNone)
         return kStatusDone;
     if (LoadS16(ctx.r4.u32 + 38) > 0)
         return kStatusRunning;
-    // Time is up: tell the behavior that comes next why it starts
-    Signal(stores, run, kSignalPointer1020);
-    return 96;
+    // Time is up: mark this behavior as one that isn't chosen again at once
+    Signal(stores, run, kCowerDescription);
+    return behaviors::kAmbush;
 })
 
-// Puts two of an actor's firing settings back to their start, unless it is busy with action 1.
-//   In:  r3 actor {+1512, +1516 the settings, +1828 the action, +1836 whether there is one}
+// Where an actor looks that waits to attack together with others: at its target, unless it is on its way.
+//   In:  r3 actor {+1512, +1516 where to look, +1828 how it stands with its way, +1836 whether it has one}
 //   Out: r3 as it came
-// (name unconfirmed)
-H3_REPLACE_STORES(82532EE0, actor_reset_firing_counters_unless_1828, {
+// (name from the game's own list of behaviors: "engage_sync")
+H3_REPLACE_STORES(82532EE0, behavior_engage_sync_act, {
     uint32_t actor = Actor(ctx, ctx.r3.u32);
-    // Action 1 is going on: leave them alone
+    // On its way: it looks where it goes
     if (Load8(actor + 1836) != 0 && Load16(actor + 1828) == 1)
         return ctx.r3.u32;
     stores.Store16(actor + 1512, 4);
@@ -89,26 +92,26 @@ H3_REPLACE_STORES(82532EE0, actor_reset_firing_counters_unless_1828, {
     return ctx.r3.u32;
 })
 
-// Ends a behavior when either of two flags in its record is on.
-//   In:  r4 record {+53, +54 the flags}
-//   Out: r3 = -1 (finished) or -2 (still running)
-// (name unconfirmed)
-H3_REPLACE_STORES(82534778, actor_behavior_signal_flags_53_54, {
+// Whether an actor goes on running away: until it has arrived, or can't go any further.
+//   In:  r4 the behavior's state {+53, +54 it is over, for one reason or the other}
+//   Out: r3 = -2 (go on) or -1 (over: another behavior is chosen)
+// (name from the game's own list of behaviors: "flee")
+H3_REPLACE_STORES(82534778, behavior_flee_check, {
     uint32_t state = ctx.r4.u32;
     if (Load8(state + 53) == 0 && Load8(state + 54) == 0)
         return kStatusRunning;
-    // Tell the behavior that comes next why it starts
-    Signal(stores, run, kSignalPointer1008);
+    // Mark this behavior as one that isn't chosen again at once
+    Signal(stores, run, kFleeDescription);
     return kStatusDone;
 })
 
-// Gives an actor the object its behavior is about, if it has none.
-//   In:  r3 actor {+1204 the object}; r4 record {+40 the object to take}
-//   Out: r3 = -2 (still running), or -1 (finished) when there is none to take
-// (name unconfirmed)
-H3_REPLACE_STORES(8253A9E0, actor_behavior_take_object, {
+// Whether an actor goes on with its retreat: as long as there is something to run away from.
+//   In:  r3 actor {+1204 what frightens it}; r4 the behavior's state {+40 the same, from the beginning}
+//   Out: r3 = -2 (go on) or -1 (over: another behavior is chosen)
+// (name from the game's own list of behaviors: "retreat")
+H3_REPLACE_STORES(8253A9E0, behavior_retreat_check, {
     uint32_t actor = Actor(ctx, ctx.r3.u32);
-    // It has one already
+    // It is still afraid of something
     if (Load32(actor + 1204) != kNone)
         return kStatusRunning;
     uint32_t value = Load32(ctx.r4.u32 + 40);
@@ -118,22 +121,22 @@ H3_REPLACE_STORES(8253A9E0, actor_behavior_take_object, {
     return kStatusRunning;
 })
 
-// Puts two of an actor's firing settings back to their start.
+// Where an actor looks that waits to search together with others: at its target, or where that was.
 //   In:  r3 actor
 //   Out: r3 as it came; +1512 = 4, +1516 = 2
-// (name unconfirmed)
-H3_REPLACE_STORES(8253B1A0, actor_reset_firing_counters, {
+// (name from the game's own list of behaviors: "search_sync")
+H3_REPLACE_STORES(8253B1A0, behavior_search_sync_act, {
     uint32_t actor = Actor(ctx, ctx.r3.u32);
     stores.Store16(actor + 1512, 4);
     stores.Store32(actor + 1516, 2);
     return ctx.r3.u32;
 })
 
-// Turns on three of an actor's flags. What they mean isn't known.
+// How an actor walks about while it fights: turns on three of its flags (+1625, +1626, +1631).
 //   In:  r3 actor
 //   Out: r3 as it came
-// (name unconfirmed)
-H3_REPLACE_STORES(82540C98, actor_set_flags_1625_1626_1631, {
+// (name from the game's own list of behaviors: "wander behavior")
+H3_REPLACE_STORES(82540C98, behavior_wander_act, {
     uint32_t actor = Actor(ctx, ctx.r3.u32);
     stores.Store8(actor + 1625, 1);
     stores.Store8(actor + 1626, 1);
@@ -141,22 +144,22 @@ H3_REPLACE_STORES(82540C98, actor_set_flags_1625_1626_1631, {
     return ctx.r3.u32;
 })
 
-// Counts down the ticks a behavior still has.
-//   In:  r4 record {+36 ticks left}
-//   Out: r3 = -2 while there are some left, else -1 (finished)
-// (name unconfirmed)
-H3_REPLACE_STORES(82541120, actor_behavior_countdown, {
+// Whether an actor goes on getting ready: counts down the ticks that this takes.
+//   In:  r4 the behavior's state {+36 ticks left}
+//   Out: r3 = -2 (go on) or -1 (over: another behavior is chosen)
+// (name from the game's own list of behaviors: "ready")
+H3_REPLACE_STORES(82541120, behavior_ready_check, {
     uint32_t state = ctx.r4.u32;
     int16_t value = int16_t(uint16_t(Load16(state + 36) - 1));
     stores.Store16(state + 36, uint16_t(value));
     return value > 0 ? kStatusRunning : kStatusDone;
 })
 
-// Starts a behavior at the point the actor keeps at +940.
-//   In:  r3 actor; r4 record
-//   Out: r3 = 1; the record's count (+36) is 0 and its point (+40) is the actor's
-// (name unconfirmed)
-H3_REPLACE_STORES(8252B8A0, actor_behavior_copy_point, {
+// Begins to avoid an enemy or a danger.
+//   In:  r3 actor; r4 the behavior's state {+36 a count, 0 now, +40 where the actor looks at the moment}
+//   Out: r3 = 1
+// (name from the game's own list of behaviors: "avoid")
+H3_REPLACE_STORES(8252B8A0, behavior_avoid_begin, {
     uint32_t actor = Actor(ctx, ctx.r3.u32);
     uint32_t state = ctx.r4.u32;
     // The overlay lets us read back what we have just stored, as the original would
@@ -168,11 +171,11 @@ H3_REPLACE_STORES(8252B8A0, actor_behavior_copy_point, {
     return 1;
 })
 
-// Tells an actor to do something about its target: action 6.
-//   In:  r3 actor {+1196 target}
+// Has the creatures of a swarm scatter: action 6.
+//   In:  r3 actor that leads the swarm {+1196 target}
 //   Out: r3 as it came; +1664 the action, +1665 = 2, +1668 the target
-// (name unconfirmed: what the action is isn't known)
-H3_REPLACE_STORES(82570930, actor_set_target_action_6, {
+// (name from the game's own list of behaviors: "scatter")
+H3_REPLACE_STORES(82570930, behavior_scatter_act, {
     uint32_t actor = Actor(ctx, ctx.r3.u32);
     // Whom it is about
     uint32_t value = Load32(actor + 1196);
@@ -182,9 +185,9 @@ H3_REPLACE_STORES(82570930, actor_set_target_action_6, {
     return ctx.r3.u32;
 })
 
-// The same with action 1.
-// (name unconfirmed)
-H3_REPLACE_STORES(825709D8, actor_set_target_action_1, {
+// Has the creatures of a swarm attack: action 1. The rest is like behavior_scatter_act.
+// (name from the game's own list of behaviors: "swarm_attack")
+H3_REPLACE_STORES(825709D8, behavior_swarm_attack_act, {
     uint32_t actor = Actor(ctx, ctx.r3.u32);
     // Whom it is about
     uint32_t value = Load32(actor + 1196);
@@ -194,9 +197,9 @@ H3_REPLACE_STORES(825709D8, actor_set_target_action_1, {
     return ctx.r3.u32;
 })
 
-// The same with action 3.
-// (name unconfirmed)
-H3_REPLACE_STORES(82570BA8, actor_set_target_action_3, {
+// Has the creatures of a swarm help others to attack: action 3. The rest is like behavior_scatter_act.
+// (name from the game's own list of behaviors: "support_attack")
+H3_REPLACE_STORES(82570BA8, behavior_support_attack_act, {
     uint32_t actor = Actor(ctx, ctx.r3.u32);
     // Whom it is about
     uint32_t value = Load32(actor + 1196);
@@ -248,28 +251,30 @@ H3_REPLACE_STORES(825622D8, actor_recent_values_reset, {
     return ctx.r3.u32;
 })
 
-// Makes places to shoot from less attractive when the actor's flag at +2269 is on: adds 2.5 to their cost.
-//   In:  r4 actor; r5 how many places; r6 the places (136 bytes each)
+// One of the rules by which an AI character rates the places where it could stand and shoot (firing positions): 2.5 points more
+// for those with a certain mark.
+//   In:  r4 the choice {+2269 whether this rule counts}; r5 how many places; r6 the places {136 bytes each: +88 points, +102 the
+//        mark}
 //   Out: r3 as it came
 // (name unconfirmed)
-H3_REPLACE_STORES(8255F160, actor_advance_entry_timers, {
+H3_REPLACE_STORES(8255F160, firing_positions_marked_score, {
     using objects::Single;
     using objects::SingleBits;
-    // The flag is off
+    // This rule isn't on
     if (Load8(ctx.r4.u32 + 2269) == 0)
         return ctx.r3.u32;
     int32_t count = int16_t(uint16_t(ctx.r5.u32));
     if (count <= 0)
         return ctx.r3.u32;
-    double step = double(objects::LoadFloat(0x82022C0C));
-    uint32_t entry = ctx.r6.u32 + 88;
-    for (int32_t i = 0; i < count; i++, entry += 136)
+    double points = double(objects::LoadFloat(0x82022C0C));
+    uint32_t place = ctx.r6.u32 + 88;
+    for (int32_t i = 0; i < count; i++, place += 136)
     {
-        // Only those whose number at +14 isn't 0
-        if (Load16(entry + 14) == 0)
+        // Only those with the mark (+102 in the place, as this begins at +88)
+        if (Load16(place + 14) == 0)
             continue;
-        double value = Single(double(objects::LoadFloat(entry)) + step);
-        stores.Store32(entry, SingleBits(value));
+        double value = Single(double(objects::LoadFloat(place)) + points);
+        stores.Store32(place, SingleBits(value));
     }
     return ctx.r3.u32;
 })
@@ -326,11 +331,11 @@ H3_REPLACE_STORES(82558478, actor_joint_behavior_can_continue, {
     return result;
 })
 
-// Ends a behavior as soon as the actor has no command script (+2692).
-//   In:  r3 actor; r4 record
-//   Out: r3 = -2 while there is one, else -1 (finished), and the record's byte +41 = 1
-// (name unconfirmed)
-H3_REPLACE_STORES(820B6BD0, actor_behavior_check_command_script, {
+// Whether an actor goes on obeying the level's script: as long as it has a command script.
+//   In:  r3 actor {+2692 command script}; r4 the behavior's state {+41 it is over}
+//   Out: r3 = -2 (go on) or -1 (over: another behavior is chosen)
+// (name from the game's own list of behaviors: "obey")
+H3_REPLACE_STORES(820B6BD0, behavior_obey_check, {
     uint32_t actor = Actor(ctx, ctx.r3.u32);
     if (Load32(actor + 2692) != kNone)
         return kStatusRunning;
@@ -353,12 +358,11 @@ H3_REPLACE_STORES(820BBEE0, actor_set_flags_1720_2616, {
     return ctx.r3.u32;
 })
 
-// Starts a behavior: empties the actor's four small records (see actor_recent_values_reset) and the record's byte
-// +36.
-//   In:  r3 actor; r4 record
+// Begins to attack: the actor forgets the firing positions that it has had lately (see actor_recent_values_reset).
+//   In:  r3 actor; r4 the behavior's state {+36 cleared}
 //   Out: r3 = 1
-// (name unconfirmed)
-H3_REPLACE_STORES(820CA7B8, actor_recent_values_behavior_start, {
+// (name from the game's own list of behaviors: "engage")
+H3_REPLACE_STORES(820CA7B8, behavior_engage_begin, {
     uint32_t sp = ctx.r1.u32;
     StoreOverlay memory(stores);
     // The original leaves these on the stack: where it returns to, and where the stack was

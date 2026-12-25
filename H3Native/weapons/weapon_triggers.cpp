@@ -38,10 +38,12 @@ namespace
 // (name unconfirmed)
 H3_REPLACE_INT(823511E8, weapon_has_autofire_charge_trigger, {
     uint32_t data = objects::ObjectData(ctx, ctx.r3.u32);
+    // Our own copy of the weapon's tag. Without it the original decides
     const host::weapon* weapon = WeaponPart(data);
     if (!weapon)
         return std::nullopt;
     const auto& triggers = weapon->new_triggers;
+    // A weapon without triggers
     if (triggers.storedCount <= 0)
         return 0u;
     if (triggers.count <= 0)
@@ -49,6 +51,7 @@ H3_REPLACE_INT(823511E8, weapon_has_autofire_charge_trigger, {
     // It isn't charged
     if ((ctx.r4.u32 & 0xFF) == 0 && objects::Load8(data + game::weapon::kTriggerStates) != kTriggerStateCharged)
         return 0u;
+    // Only the first trigger counts: it has to shoot by itself while it is held, and to charge as its second use
     const host::weapon_triggers& trigger = triggers[0];
     return (trigger.behavior == kBehaviorLatchAutofire && trigger.autofire.secondary_action == kSecondaryActionCharge) ? 1u
                                                                                                                        : 0u;
@@ -60,6 +63,7 @@ H3_REPLACE_INT(823511E8, weapon_has_autofire_charge_trigger, {
 // (name unconfirmed)
 H3_REPLACE_FLOAT(8234BC18, weapon_trigger_get_charge_fraction, {
     uint32_t data = objects::ObjectData(ctx, ctx.r3.u32);
+    // Our own copy of the weapon's tag. Without it the original decides
     const host::weapon* weapon = WeaponPart(data);
     if (!weapon)
         return std::nullopt;
@@ -70,6 +74,7 @@ H3_REPLACE_FLOAT(8234BC18, weapon_trigger_get_charge_fraction, {
     // No such trigger
     if (triggers.storedCount <= index)
         return zero;
+    // What does this trigger do now?
     uint32_t state = data + game::weapon::kTriggerStates + uint32_t(index) * game::weapon::kTriggerStateBytes;
     int8_t value = objects::LoadS8(state);
     if (value == kTriggerStateCharging)

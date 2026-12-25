@@ -251,11 +251,11 @@ H3_REPLACE_STORES(8255BAE8, flock_remove_object, {
     return 0;
 })
 
-// Prepares an actor's behavior in which it waits for 10 to 15 seconds.
-//   In:  r3 actor; r4 state {+36 its target, +40 how long already, +42 how long at most}
+// Begins to look around after a fight, for 10 to 15 seconds.
+//   In:  r3 actor; r4 the behavior's state {+36 its last target, +40 how long already, +42 how long at most}
 //   Out: r3 = 1
-// (name unconfirmed)
-H3_REPLACE_STORES(82539530, behavior_wait_state_initialize, {
+// (name from the game's own list of behaviors: "postcombat")
+H3_REPLACE_STORES(82539530, behavior_postcombat_begin, {
     if (ppc::FlushModeOn())
         return std::nullopt;
     StoreOverlay memory(stores);

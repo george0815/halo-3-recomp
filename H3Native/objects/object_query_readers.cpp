@@ -2,7 +2,7 @@
 //
 // Structures used:
 //   - object header (16 bytes, TLS 16): +3 type, +12 address of the object's data
-//   - object data: +4 flags, +16 parent, +154 type, +364 driver of a vehicle, +380 player, +602 which weapon is held
+//   - object data: +4 flags, +16 parent, +154 type, +364 owner of a vehicle, +380 player, +602 which weapon is held
 //     in each hand, +608 the four weapons
 // H3Native/README.md explains how to read these functions; names are guesses.
 
@@ -19,7 +19,7 @@
 PPC_EXTERN_FUNC(sub_82087C20);  // record_flags_predicate
 PPC_EXTERN_FUNC(sub_820E8850);  // animation_table_find: an animation table's entry by name
 PPC_EXTERN_FUNC(sub_820F4228);  // object_is_map_variant_placed
-PPC_EXTERN_FUNC(sub_82208008);  // engine_player_in_state_2
+PPC_EXTERN_FUNC(sub_82208008);  // player_has_infinite_ammo
 
 namespace
 {
@@ -48,18 +48,18 @@ namespace
     // An object's data: where it is, how fast it moves, what it belongs to, and so on
     uint32_t Data(const PPCContext& ctx, uint32_t object) { return Load32(Header(ctx, object) + 12); }
 
-    // Whether a player steers this object in a multiplayer game, because they drive the vehicle
-    bool SteeredByPlayer(PPCContext& ctx, uint8_t* base, uint32_t object)
+    // Whether the player who holds this weapon has infinite ammunition
+    bool OwnerHasInfiniteAmmo(PPCContext& ctx, uint8_t* base, uint32_t object)
     {
         // Only in multiplayer (game mode 2)
         if (Load32(objects::TlsSlot(ctx, 128) + 16) != 2)
             return false;
-        // It has to have a driver...
-        uint32_t data = Data(ctx, object), driver = Load32(data + 364);
-        if (Load8(data + 353) == 0 || driver == kNone)
+        // Somebody has to hold it...
+        uint32_t data = Data(ctx, object), owner = Load32(data + 364);
+        if (Load8(data + 353) == 0 || owner == kNone)
             return false;
-        // ... who is a player, in state 2
-        uint32_t player = Load32(Data(ctx, driver) + 380);
+        // ... who is a player, and the rules say so
+        uint32_t player = Load32(Data(ctx, owner) + 380);
         return player != kNone && (Call(ctx, base, sub_82208008, player) & 0xFF) != 0;
     }
 }
@@ -210,7 +210,7 @@ H3_REPLACE_INT(82320120, seat_references_equal, {
 //   In:  r3 unit, or NONE
 //   Out: r3 = 1 or 0
 // (name unconfirmed)
-H3_REPLACE_INT(823273C0, unit_or_driver_is_player, {
+H3_REPLACE_INT(823273C0, unit_or_owner_is_player, {
     if (ctx.r3.u32 == kNone)
         return 0;
     // +664 is the unit it is with
@@ -255,19 +255,19 @@ H3_REPLACE_INT(82332408, emitter_mode_get, {
     return (objects::ShiftBit(uint32_t(Byte(emitter + 62))) & 7183) == 0 ? 1u : 0u;
 })
 
-// Whether a player drives a vehicle, in multiplayer. See SteeredByPlayer above.
-//   In:  r3 vehicle
+// Whether a weapon never runs out, because the player who holds it has infinite ammunition. See OwnerHasInfiniteAmmo above.
+//   In:  r3 weapon
 //   Out: r3 = 1 or 0
 // (name unconfirmed)
-H3_REPLACE_INT(82350F90, vehicle_steered_by_player, { return SteeredByPlayer(ctx, base, ctx.r3.u32) ? 1u : 0u; })
+H3_REPLACE_INT(82350F90, weapon_has_infinite_ammo, { return OwnerHasInfiniteAmmo(ctx, base, ctx.r3.u32) ? 1u : 0u; })
 
-// Gives how invisible a vehicle is. One that a player drives in multiplayer never is.
-//   In:  r3 vehicle
-//   Out: f1 = 0 (visible) to 1 (its +400)
+// Gives how much of a weapon's battery is used up (the game calls that its "age"). With infinite ammunition it is always 0.
+//   In:  r3 weapon {+400 the age}
+//   Out: f1 = 0 (full) to 1 (empty)
 // (name unconfirmed)
-H3_REPLACE_FLOAT(82351268, vehicle_camouflage_get, {
+H3_REPLACE_FLOAT(82351268, weapon_get_age, {
     uint32_t vehicle = ctx.r3.u32;
-    return SteeredByPlayer(ctx, base, vehicle) ? 0.0f : objects::LoadFloat(Data(ctx, vehicle) + 400);
+    return OwnerHasInfiniteAmmo(ctx, base, vehicle) ? 0.0f : objects::LoadFloat(Data(ctx, vehicle) + 400);
 })
 
 // Finds the outermost vehicle that an object is part of, for example the ship that carries a tank.
@@ -288,15 +288,15 @@ H3_REPLACE_INT(82354898, object_get_outermost_vehicle, {
     return found;
 })
 
-// Finds which of an object's four animation channels plays a certain animation.
-//   In:  r3 object; r4 the animation's name (a string id)
-//   Out: r3 = the channel (28 bytes), or 0
+// Finds which of a unit's four slots is busy with a certain action.
+//   In:  r3 unit; r4 the action's number (actions:: in types/motor_names.h)
+//   Out: r3 = the slot (28 bytes), or 0
 // (name unconfirmed)
-H3_REPLACE_INT(82355EC8, object_channel_find, {
-    // The object says at +354 where its channels begin
+H3_REPLACE_INT(82355EC8, motor_find_slot_of_action, {
+    // The unit says at +354 where its slots begin
     uint32_t data = Data(ctx, ctx.r3.u32), channel = data + uint32_t(Short(data + 354));
     for (uint32_t i = 0; i < 4; i++, channel += 28)
-        // It has a graph and an animation, is running (+26), and has that name
+        // It has a task and a state, is in use (+26), and it is that action
         if (Load32(channel) != kNone && Load32(channel + 8) != kNone && Load8(channel + 26) != 0
             && Load32(channel + 4) == ctx.r4.u32)
             return channel;

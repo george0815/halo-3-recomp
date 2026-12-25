@@ -412,6 +412,8 @@ namespace h3::gpu::renderer::internal
     void ApplyGammaRamp(SDL_GPUTexture* source, int32_t sourceX, int32_t sourceY, SDL_GPUTexture* destination, uint32_t width,
         uint32_t height, const GammaRamp& ramp);
 
+    // Sets a whole texture to zero (depth: a depth target). Between passes only.
+    void ClearTexture(SDL_GPUTexture* texture, bool depth);
     // Fills a rectangle of a render target with one color.
     void FillRect(SDL_GPUTexture* destination, SDL_GPUTextureFormat format, int32_t x, int32_t y, uint32_t w, uint32_t h,
         const float color[4]);
@@ -462,6 +464,8 @@ namespace h3::gpu::renderer::internal
     bool IsFloatHostFormat(SDL_GPUTextureFormat format);
     // Host render targets and their video memory (for logs).
     VideoMemoryUse RenderTargetMemory();
+    // Empties all render targets (film tests, at the start of a level).
+    void ClearRenderTargets();
     // Releases color targets no longer in use (see targets.cpp); once a
     // frame.
     void TrimRenderTargets();
@@ -554,6 +558,8 @@ namespace h3::gpu::renderer::internal
     void InvalidateResolved(uint32_t begin, uint32_t end);
     // Completes write-backs whose GPU downloads finished (wait: all of them).
     void PollWriteBacks(bool wait = false);
+    // Empties all resolved textures (film tests, at the start of a level).
+    void ClearResolved();
     // Frees views of resolved textures (ResolvedView) that went unused for
     // a while. Once per frame. ResolvedViewCount is for logs.
     void TrimResolvedViews();
@@ -730,6 +736,8 @@ namespace h3::gpu::renderer::internal
     // submit), and take in counts that came back.
     void EndFrameQueries();
     void PollOcclusionQueries();
+    // Forgets all counts so far (film tests, at the start of a level).
+    void ForgetOcclusionQueries();
     // A nearest, clamped sampler (copy.cpp).
     SDL_GPUSampler* PointSampler();
     // Writes this frame's memory exports so far into a buffer holding

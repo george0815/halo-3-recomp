@@ -95,11 +95,46 @@ PPC_FUNC(sub_8216AE48)
     __imp__sub_8216AE48(ctx, base);
 }
 
+PPC_FUNC_IMPL(__imp__sub_8216B718);
+// Finds the brightness the graphics card measured (a texture of one pixel,
+// r3 = 42 + which of eight; *r5 = where its number is). Only for
+// H3_LOG_EXPOSURE: writes the number down as the game sees it now, and looks
+// once more at the one from the last call. If that has changed since, the
+// game had read it before the graphics card was finished.
+PPC_FUNC(sub_8216B718)
+{
+    static const bool log = h3::EnvFlag("H3_LOG_EXPOSURE");
+    const uint32_t which = ctx.r3.u32, result = ctx.r5.u32;
+    __imp__sub_8216B718(ctx, base);
+    if (!log)
+        return;
+    static uint32_t lastPlace = 0;
+    static uint16_t lastValue = 0;
+    if (lastPlace && uint16_t(h3::GuestRef<uint16_t>(lastPlace)) != lastValue)
+        fprintf(stderr, "[exposure] tick %u: the last value was read too early: %04X, now %04X\n", GameTick(ctx), lastValue,
+                uint16_t(h3::GuestRef<uint16_t>(lastPlace)));
+    lastPlace = h3::GuestRef<uint32_t>(result);
+    lastValue = lastPlace ? uint16_t(h3::GuestRef<uint16_t>(lastPlace)) : uint16_t(0);
+    fprintf(stderr, "[exposure] tick %u: texture %u at %08X measured %04X\n", GameTick(ctx), which, lastPlace, lastValue);
+}
+
 PPC_FUNC_IMPL(__imp__sub_8216B4B8);
 // The auto exposure update (see the top of the file): puts the patched
 // rate back when it returns.
 PPC_FUNC(sub_8216B4B8)
 {
+    // Film tests: the first update of a level would use a brightness that was measured before it, in the
+    // menu. The state (r4) says at +4 which measurement to use; -1 is none.
+    if (h3::hooks::FilmDeterminism())
+    {
+        constexpr uint32_t kStateMeasurement = 4;
+        static uint32_t levels = 0;
+        if (const uint32_t loads = h3::hooks::LevelLoads(); loads != levels)
+        {
+            levels = loads;
+            h3::GuestRef<uint32_t>(ctx.r4.u32 + kStateMeasurement) = 0xFFFFFFFF;
+        }
+    }
     // H3_LOG_EXPOSURE=1 (testing): updates per game tick.
     static const bool log = h3::EnvFlag("H3_LOG_EXPOSURE");
     if (log)

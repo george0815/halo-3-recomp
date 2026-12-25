@@ -325,6 +325,7 @@ H3_REPLACE_INT(820D8188, object_any_slot_allows, {
     for (uint32_t i = 0; i < 4 && !True(result); ++i)
     {
         uint32_t slot = slots + i * 28;
+        // Look at those that use this channel, until one of them is active
         if ((Load16(slot + 24) & objects::ShiftBit(bit)) != 0)
             result = Call(ctx, base, sub_823557A8, object, slot, i, first, second);
     }
@@ -456,6 +457,7 @@ H3_REPLACE_INT(82081DC8, map_cache_files_update, {
 // (name unconfirmed)
 H3_REPLACE_INT(820933D8, network_map_set, {
     uint32_t owner = ctx.r3.u32, map = ctx.r4.u32, held = owner + 4;
+    // Is it the same? All four numbers and the name have to be equal
     if (Load32(map + 256) == Load32(held + 256) && Load32(map + 260) == Load32(held + 260) && Load32(map + 264) == Load32(held + 264)
         && Call(ctx, base, sub_8258F280, map, held, 256u) == 0 && Load32(map + 268) == Load32(held + 268))
         return 0;
@@ -466,6 +468,7 @@ H3_REPLACE_INT(820933D8, network_map_set, {
     Store32(held + 264, Load32(map + 264));
     Store32(held + 256, Load32(map + 256));
     Store32(held + 268, Load32(map + 268));
+    // It is new: tell the others
     return Call(ctx, base, sub_823C3100, owner);
 })
 

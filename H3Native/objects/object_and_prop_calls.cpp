@@ -51,7 +51,7 @@ PPC_EXTERN_FUNC(sub_82302918);
 PPC_EXTERN_FUNC(sub_82302A30);
 PPC_EXTERN_FUNC(sub_82350678);
 PPC_EXTERN_FUNC(sub_823A2908);
-PPC_EXTERN_FUNC(sub_823B08F8);  // network_session_is_in_squad
+PPC_EXTERN_FUNC(sub_823B08F8);  // life_cycle_is_matchmaking
 PPC_EXTERN_FUNC(sub_823B5178);  // network_session_get_film
 PPC_EXTERN_FUNC(sub_823C5EF0);
 PPC_EXTERN_FUNC(sub_823C6A10);
@@ -213,7 +213,7 @@ H3_REPLACE_INT(823B0980, network_squad_get_start_error, {
     uint32_t session = EstablishedSession();
     if (session == 0)
         return 0;
-    // Is somebody not ready yet? (sub_823B08F8)
+    // In matchmaking the server decides when the game begins
     if (True(Call(ctx, base, sub_823B08F8)))
         return 18;
     // How many may play, and how many are there?
@@ -425,17 +425,17 @@ H3_REPLACE_INT(82503700, actor_check_follow, {
 //   In:  r3 objective; r4 time; r5 answers (8 bytes for each task); r6 the tasks, one bit each; r7 and r8 the list
 //   Out: r3 is what the last function left, or the objective
 // (name unconfirmed)
-H3_REPLACE_INT(8250EB78, zone_update_squads, {
-    uint32_t zone = ctx.r3.u32, time = ctx.r4.u32, answers = ctx.r5.u32, bits = ctx.r6.u32, a = ctx.r7.u32, b = ctx.r8.u32, result = zone;
+H3_REPLACE_INT(8250EB78, objective_gather_squads, {
+    uint32_t objective = ctx.r3.u32, time = ctx.r4.u32, answers = ctx.r5.u32, bits = ctx.r6.u32, a = ctx.r7.u32, b = ctx.r8.u32, result = objective;
     // Go through the squads of this objective; each knows the next one
-    for (uint32_t squad = uint32_t(Short(TlsElement(ctx, 368, zone, 10) + 4)); squad != kNone;)
+    for (uint32_t squad = uint32_t(Short(TlsElement(ctx, 368, objective, 10) + 4)); squad != kNone;)
     {
         uint32_t element = TlsElement(ctx, 132, squad, 176), next = uint32_t(Short(element + 168));
         uint32_t index = uint32_t(Short(element + 98));
         // Is its task one of them? >> 5 picks the word (32 bits in each), & 31 the bit
         if ((Load32(bits + uint32_t(int32_t(index) >> 5) * 4) & (1u << (index & 31))) != 0 && Load8(answers + index * 8 + 6) == 0)
         {
-            Call(ctx, base, sub_82511550, squad, zone, time, 1u);
+            Call(ctx, base, sub_82511550, squad, objective, time, 1u);
             result = Call(ctx, base, sub_8250DF90, squad, 1u, answers, a, b);
         }
         squad = next;
@@ -462,23 +462,25 @@ H3_REPLACE_INT(822B7730, beam_submit, {
     return Call(ctx, base, sub_821634D0, location + 20, 0u, 0u, uint32_t(Load8(definition + 58)), 0x822B7600u, beam, kNone);
 })
 
-// Slows an object's turning around its own long axis.
-//   In:  r3 {+4 how much}; r4 object; r5 {+8 how it is turned}
+// Keeps a chopper (a brute's bike) from falling over: its big wheel works like a spinning top. The faster it spins, the more the
+// chopper's rolling to the side is slowed down.
+//   In:  r3 {+4 how fast the wheel spins}; r4 vehicle; r5 {+8 how it is turned}
 //   Out: r3 is what the last function left, or as it came
-// (name unconfirmed)
-H3_REPLACE_INT(82378AF8, object_apply_friction, {
+// (name after what it does; the kind of vehicle is known from vehicle_step, 0x820F1B88, and from its tag)
+H3_REPLACE_INT(82378AF8, chopper_damp_roll, {
     ppc::FlushModeOff flushModeOff(ctx);
-    uint32_t input = ctx.r3.u32, object = ctx.r4.u32, rotation = ctx.r5.u32 + 8;
+    uint32_t wheel = ctx.r3.u32, object = ctx.r4.u32, rotation = ctx.r5.u32 + 8;
     uint32_t definition = Load32(objects::RawTagAddress(Load32(Data(ctx, object))) + 884);
-    // The definition says how long it should take. Without a time there is nothing to do
-    double time = Real(definition + 24);
-    if (!(std::fabs(time) > Real(0x8203AA78)))  // 0.001
-        return input;
-    double step = Single(Real(objects::TlsSlot(ctx, 188) + 8) / time), amount = Single(std::fabs(Real(input + 4)) * step);
+    // How fast the engine can turn at most. Without that there is nothing to do
+    double fastest = Real(definition + 24);
+    if (!(std::fabs(fastest) > Real(0x8203AA78)))  // 0.001
+        return wheel;
+    double step = Single(Real(objects::TlsSlot(ctx, 188) + 8) / fastest), amount = Single(std::fabs(Real(wheel + 4)) * step);
+    // +108: the "gyroscopic damping" of its tag
     double scale = Single(-(amount * Real(definition + 108) - Real(0x820221FC)));  // 1.0
     GuestFrame frame(ctx, base, 48);
     uint32_t velocity = frame.Address(0);
-    // How does it turn now, seen from the object itself? Change only the first number, and turn it back
+    // How does it turn now, seen from the vehicle itself? Slow down only the first number (rolling over), and turn it back
     Call(ctx, base, sub_8209CB80, object, 0u, velocity);
     Call(ctx, base, sub_8209FBF0, rotation, velocity, velocity);
     StoreFloat(velocity, Single(Real(velocity) * scale));

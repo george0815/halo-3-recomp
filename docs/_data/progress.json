@@ -1,180 +1,180 @@
 {
- "updated": "2026-12-22",
+ "updated": "2026-12-26",
  "total": {
   "functions": 22400,
   "bytes": 6942364,
-  "replaced": 2772,
-  "replaced_bytes": 555732,
-  "verified": 2722
+  "replaced": 3843,
+  "replaced_bytes": 1052876,
+  "verified": 3656
  },
  "subsystems": [
   {
    "name": "cinematics, objects, units, vehicles, devices, scenery, weapons",
    "functions": 1487,
    "bytes": 643056,
-   "replaced": 325,
-   "replaced_bytes": 67132,
-   "verified": 318
+   "replaced": 485,
+   "replaced_bytes": 142636,
+   "verified": 460
   },
   {
    "name": "objects, units, players",
    "functions": 598,
    "bytes": 262136,
-   "replaced": 295,
-   "replaced_bytes": 64556,
-   "verified": 292
-  },
-  {
-   "name": "interface, game, objects (early), HaloScript core",
-   "functions": 530,
-   "bytes": 196776,
-   "replaced": 238,
-   "replaced_bytes": 46912,
-   "verified": 235
-  },
-  {
-   "name": "HaloScript handlers (hs_*)",
-   "functions": 2229,
-   "bytes": 585600,
-   "replaced": 234,
-   "replaced_bytes": 47012,
-   "verified": 227
-  },
-  {
-   "name": "AI (squads, actors), UI mission list",
-   "functions": 1082,
-   "bytes": 390272,
-   "replaced": 232,
-   "replaced_bytes": 48008,
-   "verified": 231
-  },
-  {
-   "name": "AI (actors, paths, props, squads)",
-   "functions": 353,
-   "bytes": 163760,
-   "replaced": 213,
-   "replaced_bytes": 46424,
-   "verified": 213
-  },
-  {
-   "name": "players, sound, camera, game_engine, campaign",
-   "functions": 717,
-   "bytes": 196256,
-   "replaced": 141,
-   "replaced_bytes": 23940,
-   "verified": 139
-  },
-  {
-   "name": "AI (part), physics, cinematics, effects",
-   "functions": 585,
-   "bytes": 172032,
-   "replaced": 140,
-   "replaced_bytes": 26632,
-   "verified": 135
-  },
-  {
-   "name": "AI (rest), CRT",
-   "functions": 1231,
-   "bytes": 330584,
-   "replaced": 136,
-   "replaced_bytes": 28552,
-   "verified": 135
-  },
-  {
-   "name": "campaign progress, HUD, GUI screens, profiles",
-   "functions": 1747,
-   "bytes": 524392,
-   "replaced": 130,
-   "replaced_bytes": 22272,
-   "verified": 129
+   "replaced": 372,
+   "replaced_bytes": 104852,
+   "verified": 359
   },
   {
    "name": "rasterizer device state, render, shaders",
    "functions": 644,
    "bytes": 302792,
-   "replaced": 123,
-   "replaced_bytes": 21896,
-   "verified": 123
+   "replaced": 341,
+   "replaced_bytes": 113048,
+   "verified": 330
+  },
+  {
+   "name": "AI (squads, actors), UI mission list",
+   "functions": 1082,
+   "bytes": 390272,
+   "replaced": 324,
+   "replaced_bytes": 96000,
+   "verified": 317
+  },
+  {
+   "name": "HaloScript handlers (hs_*)",
+   "functions": 2229,
+   "bytes": 585600,
+   "replaced": 322,
+   "replaced_bytes": 80924,
+   "verified": 289
+  },
+  {
+   "name": "interface, game, objects (early), HaloScript core",
+   "functions": 530,
+   "bytes": 196776,
+   "replaced": 293,
+   "replaced_bytes": 69800,
+   "verified": 280
+  },
+  {
+   "name": "AI (actors, paths, props, squads)",
+   "functions": 353,
+   "bytes": 163760,
+   "replaced": 252,
+   "replaced_bytes": 68008,
+   "verified": 251
+  },
+  {
+   "name": "AI (rest), CRT",
+   "functions": 1231,
+   "bytes": 330584,
+   "replaced": 188,
+   "replaced_bytes": 57144,
+   "verified": 183
+  },
+  {
+   "name": "players, sound, camera, game_engine, campaign",
+   "functions": 717,
+   "bytes": 196256,
+   "replaced": 181,
+   "replaced_bytes": 43932,
+   "verified": 171
+  },
+  {
+   "name": "AI (part), physics, cinematics, effects",
+   "functions": 585,
+   "bytes": 172032,
+   "replaced": 172,
+   "replaced_bytes": 43040,
+   "verified": 166
+  },
+  {
+   "name": "campaign progress, HUD, GUI screens, profiles",
+   "functions": 1747,
+   "bytes": 524392,
+   "replaced": 164,
+   "replaced_bytes": 36872,
+   "verified": 153
   },
   {
    "name": "rasterizer (Xenon), textures",
    "functions": 467,
    "bytes": 155232,
-   "replaced": 87,
-   "replaced_bytes": 14736,
-   "verified": 82
+   "replaced": 137,
+   "replaced_bytes": 39408,
+   "verified": 127
   },
   {
    "name": "objects, animation, sound, units (mixed)",
    "functions": 173,
    "bytes": 98496,
-   "replaced": 86,
-   "replaced_bytes": 20432,
-   "verified": 84
+   "replaced": 106,
+   "replaced_bytes": 31664,
+   "verified": 104
   },
   {
    "name": "networking (online, sessions, statistics), saved films",
    "functions": 2435,
    "bytes": 687856,
-   "replaced": 80,
-   "replaced_bytes": 14908,
+   "replaced": 92,
+   "replaced_bytes": 20988,
+   "verified": 91
+  },
+  {
+   "name": "sound (XMA voices), rasterizer sync, particles",
+   "functions": 184,
+   "bytes": 65656,
+   "replaced": 92,
+   "replaced_bytes": 27696,
    "verified": 80
   },
   {
    "name": "game, game time, saved films",
    "functions": 555,
    "bytes": 208424,
-   "replaced": 70,
-   "replaced_bytes": 11096,
-   "verified": 67
-  },
-  {
-   "name": "sound (XMA voices), rasterizer sync, particles",
-   "functions": 184,
-   "bytes": 65656,
-   "replaced": 50,
-   "replaced_bytes": 11056,
-   "verified": 47
-  },
-  {
-   "name": "model animation",
-   "functions": 125,
-   "bytes": 33040,
-   "replaced": 48,
-   "replaced_bytes": 11608,
-   "verified": 48
+   "replaced": 86,
+   "replaced_bytes": 16712,
+   "verified": 80
   },
   {
    "name": "rasterizer present, main loop",
    "functions": 311,
    "bytes": 102376,
-   "replaced": 47,
-   "replaced_bytes": 10408,
-   "verified": 45
+   "replaced": 67,
+   "replaced_bytes": 20576,
+   "verified": 60
+  },
+  {
+   "name": "model animation",
+   "functions": 125,
+   "bytes": 33040,
+   "replaced": 49,
+   "replaced_bytes": 12624,
+   "verified": 49
   },
   {
    "name": "object animation",
    "functions": 73,
    "bytes": 32720,
-   "replaced": 40,
-   "replaced_bytes": 7192,
-   "verified": 40
+   "replaced": 47,
+   "replaced_bytes": 10208,
+   "verified": 47
   },
   {
    "name": "other",
    "functions": 1106,
    "bytes": 424736,
-   "replaced": 35,
-   "replaced_bytes": 6712,
-   "verified": 34
+   "replaced": 41,
+   "replaced_bytes": 9208,
+   "verified": 38
   },
   {
    "name": "saved games, content catalogue, storage",
    "functions": 442,
    "bytes": 114736,
-   "replaced": 10,
-   "replaced_bytes": 2080,
-   "verified": 6
+   "replaced": 20,
+   "replaced_bytes": 5368,
+   "verified": 9
   },
   {
    "name": "bit streams (networking)",
@@ -547,6 +547,41 @@
     "campaign progress, HUD, GUI screens, profiles": 130,
     "AI (squads, actors), UI mission list": 232,
     "AI (rest), CRT": 136,
+    "XAPI fibers, XMemCpy, Direct3D 9 (static lib)": 0,
+    "Havok physics (streams, sockets, memory)": 3,
+    "Havok physics": 0,
+    "Havok physics (debug display, TOI)": 0,
+    "XMA / XAudio": 1,
+    "Havok physics (MOPP, ray casts)": 0
+   }
+  },
+  {
+   "date": "2026-12-26",
+   "replaced": 3843,
+   "verified": 3656,
+   "subsystems": {
+    "interface, game, objects (early), HaloScript core": 293,
+    "AI (actors, paths, props, squads)": 252,
+    "object animation": 47,
+    "objects, units, players": 372,
+    "objects, animation, sound, units (mixed)": 106,
+    "sound (XMA voices), rasterizer sync, particles": 92,
+    "rasterizer device state, render, shaders": 341,
+    "rasterizer present, main loop": 67,
+    "other": 41,
+    "game, game time, saved films": 86,
+    "players, sound, camera, game_engine, campaign": 181,
+    "bit streams (networking)": 8,
+    "AI (part), physics, cinematics, effects": 172,
+    "HaloScript handlers (hs_*)": 322,
+    "saved games, content catalogue, storage": 20,
+    "model animation": 49,
+    "cinematics, objects, units, vehicles, devices, scenery, weapons": 485,
+    "networking (online, sessions, statistics), saved films": 92,
+    "rasterizer (Xenon), textures": 137,
+    "campaign progress, HUD, GUI screens, profiles": 164,
+    "AI (squads, actors), UI mission list": 324,
+    "AI (rest), CRT": 188,
     "XAPI fibers, XMemCpy, Direct3D 9 (static lib)": 0,
     "Havok physics (streams, sockets, memory)": 3,
     "Havok physics": 0,

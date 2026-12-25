@@ -130,13 +130,14 @@ H3_REPLACE_STORES(82523CE8, vocalization_unlink, {
     return 0;
 })
 
-// Asks an actor to do something, unless something more important was asked before.
-//   In:  r3 actor; r4 what; r5 a detail; r6 how important; r7 1 to remember it as well
+// Asks a flood creature that can change its form to do so, unless something more important was asked before.
+//   In:  r3 actor; r4 into which form: 0 (shoots), 1 (tank) or 2 (sneaks); r5 a detail that is passed on; r6 how important;
+//        r7 1 = that is its usual form from now on
 //   Out: r3 = 1 when it was taken, else 0
 // (name unconfirmed)
-H3_REPLACE_STORES(8250B430, actor_request_set, {
+H3_REPLACE_STORES(8250B430, actor_request_morph, {
     uint32_t actor = Actor(ctx, ctx.r3.u32);
-    // +1170 is how important the present one is
+    // +1170 is how important the present wish is
     if (int32_t(LoadS16(actor + 1170)) > ctx.r6.s32)
         return 0;
     // It is more important, or the same: take the new one
@@ -144,17 +145,17 @@ H3_REPLACE_STORES(8250B430, actor_request_set, {
     stores.Store8(actor + 1165, uint8_t(ctx.r7.u32));
     stores.Store8(actor + 1166, uint8_t(ctx.r5.u32));
     stores.Store16(actor + 1168, uint16_t(ctx.r4.u32));
-    // This one is also kept as the last one that was really done
+    // The form that it goes back to when nothing else is wanted
     if ((ctx.r7.u32 & 0xFF) != 0)
         stores.Store16(actor + 1162, uint16_t(ctx.r4.u32));
     return 1;
 })
 
-// Tells an actor where to look or aim: at the behavior's point, or nowhere in particular.
-//   In:  r3 actor; r4 the behavior's record {+59 whether it has a point, +60 the point}
+// Where an actor looks that jumps onto an enemy's vehicle: at the point where it wants to go, if it has one.
+//   In:  r3 actor; r4 the behavior's state {+59 whether it has a point, +60 the point}
 //   Out: r3 as it came
-// (name unconfirmed)
-H3_REPLACE_STORES(82544C30, actor_firing_point_set, {
+// (name from the game's own list of behaviors: "vehicle_board")
+H3_REPLACE_STORES(82544C30, behavior_vehicle_board_act, {
     StoreOverlay memory(stores);
     uint32_t actor = Actor(ctx, ctx.r3.u32), state = ctx.r4.u32;
     // No point
@@ -173,11 +174,11 @@ H3_REPLACE_STORES(82544C30, actor_firing_point_set, {
     return ctx.r3.u32;
 })
 
-// Puts an actor's aiming back to its start, and forgets how often it failed to get somewhere.
+// Where an actor looks that picks up others with its vehicle. Forgets how often it failed to get somewhere, too.
 //   In:  r3 actor
 //   Out: r3 as it came
-// (name unconfirmed)
-H3_REPLACE_STORES(825403F0, actor_firing_mode_4_reset, {
+// (name from the game's own list of behaviors: "vehicle_pickup")
+H3_REPLACE_STORES(825403F0, behavior_vehicle_pickup_act, {
     uint32_t actor = Actor(ctx, ctx.r3.u32);
     // How often it failed
     stores.Store16(actor + 2054, 0);
@@ -199,11 +200,11 @@ H3_REPLACE_STORES(8253BCC0, actor_byte_1662_set, {
     return ctx.r3.u32;
 })
 
-// Notes the present tick in an actor's field at +1440.
+// Ends a charge with a vehicle: notes when that was (+1440).
 //   In:  r3 actor
 //   Out: r3 as it came
-// (name unconfirmed)
-H3_REPLACE_STORES(82530100, actor_stamp_time_1440, {
+// (name from the game's own list of behaviors: "vehicle_charge")
+H3_REPLACE_STORES(82530100, behavior_vehicle_charge_end, {
     stores.Store32(Actor(ctx, ctx.r3.u32) + 1440, Load32(objects::TlsSlot(ctx, tls::kGameTimeGlobals) + 12));
     return ctx.r3.u32;
 })
@@ -211,8 +212,8 @@ H3_REPLACE_STORES(82530100, actor_stamp_time_1440, {
 // Remembers the last place where an actor's target was. The last five are kept.
 //   In:  r3 actor {+1196 target}
 //   Out: r3 = 1, or 0 without a target
-// (name unconfirmed)
-H3_REPLACE_STORES(8253BD58, prop_location_push, {
+// (name from the game's own list of behaviors: "pursuit")
+H3_REPLACE_STORES(8253BD58, behavior_pursuit_begin, {
     uint32_t reference = Load32(Actor(ctx, ctx.r3.u32) + 1196);
     if (reference == kNone)
         return 0;
@@ -235,11 +236,11 @@ H3_REPLACE_STORES(8253BD58, prop_location_push, {
     return 1;
 })
 
-// Updates flag 8 of an actor's u16 at +1188: is its target in the open?
-//   In:  r3 actor {+1196 target}
-//   Out: r3 = -1 (go on with the behavior)
-// (name unconfirmed: the flag's meaning is a guess)
-H3_REPLACE_STORES(82574A00, actor_target_flag_3_update, {
+// Has a scarab aim at one target and keep that, as soon as it sees it well enough.
+//   In:  r3 actor {+1188 flags: 8 = locked on, +1196 target}
+//   Out: r3 = -1: it goes on with what it does
+// (name from the game's own list of behaviors: "scarab_target_lock")
+H3_REPLACE_STORES(82574A00, impulse_scarab_target_lock, {
     uint32_t actor = Actor(ctx, ctx.r3.u32);
     uint32_t reference = Element(ctx, tls::kPropReferences, Load32(actor + 1196), 60);
     uint32_t prop = Element(ctx, tls::kProps, Load32(reference + 12), 196);
@@ -253,7 +254,7 @@ H3_REPLACE_STORES(82574A00, actor_target_flag_3_update, {
     if (entry == kNone)
         return kNone;
     uint32_t element = Load32(objects::TlsSlot(ctx, 360) + kDataOffset) + ((entry << 8) & 0x00FFFF00);
-    // Turn it on when the tracking record's number at +118 is 9 or more; otherwise leave it as it is
+    // It knows very well where the target is (9 or more): lock on. Otherwise leave it as it is
     if (element != 0 && element + 116 != 0 && LoadS16(element + 118) >= 9)
         stores.Store16(actor + 1188, uint16_t(Load16(actor + 1188) | 8));
     return kNone;
@@ -285,6 +286,7 @@ H3_REPLACE_STORES(8253A378, state_target_release, {
     uint32_t index = memory.Load32(state + 36);
     if (index == kNone)
         return ctx.r3.u32;
+    // (+152 there is the target that they all have)
     uint32_t element = Element(ctx, 180, index, 204);
     if (memory.Load32(element + 152) == handle)
         memory.Store32(element + 152, kNone);

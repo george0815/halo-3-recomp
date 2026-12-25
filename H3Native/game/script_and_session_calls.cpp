@@ -45,7 +45,7 @@ PPC_EXTERN_FUNC(sub_822BA710);  // object_list_distance_to_object
 PPC_EXTERN_FUNC(sub_822BA858);  // object_list_distance_to_flag
 PPC_EXTERN_FUNC(sub_822FC408);  // animation_graph_get_animation
 PPC_EXTERN_FUNC(sub_823A1600);  // session_is_running
-PPC_EXTERN_FUNC(sub_823B4E98);  // network_session_get_seeds
+PPC_EXTERN_FUNC(sub_823B4E98);  // network_session_get_map_ids
 PPC_EXTERN_FUNC(sub_823C9F90);  // bit_vector16_first_set
 PPC_EXTERN_FUNC(sub_823C9FE0);  // bit_vector16_next_set
 PPC_EXTERN_FUNC(sub_824858D8);
@@ -164,11 +164,13 @@ H3_REPLACE_FLOAT(8244CCB8, exposure_scale_get, {
     return float(ctx.f1.f64);
 })
 
-// Whether an object, or what it is attached to, is one of two objects the game has marked.
+// Whether an object, or what it is attached to in the end, is what the player looks through or from: the own character or the
+// vehicle that
+// it sits in. Those are always drawn with all details.
 //   In:  r3 object
 //   Out: r3 = 1 or 0
-// (name unconfirmed: what they are marked for isn't known)
-H3_REPLACE_INT(82469228, object_is_marked_root, {
+// (name unconfirmed)
+H3_REPLACE_INT(82469228, object_is_watched, {
     uint32_t object = kNone;
     uint32_t steps = 0;
     // Go up from parent to parent until there is none
@@ -179,6 +181,7 @@ H3_REPLACE_INT(82469228, object_is_marked_root, {
             return std::nullopt;
         object = parent;
     }
+    // player_find_watched_object keeps those two here: the object, and what carries it
     return object == Load32(0x827374FC) || object == Load32(0x82737500) ? 1u : 0u;
 })
 
@@ -199,13 +202,13 @@ H3_REPLACE_INT(824835A0, string_id_get_text, {
     return Call(ctx, base, sub_821BFA40, Load32(globals + 28), id, out, 0u);
 })
 
-// Gives the byte at +48 of a session, which only counts in some of its states.
-//   In:  r3 session {+8 state}
-//   Out: r3 = the byte, or 0 in other states
+// Gives the byte at +48 of the simulation's world, which only counts for some kinds of it (see types/network_names.h).
+//   In:  r3 the world {+8 its kind}
+//   Out: r3 = the byte, or 0 for the other kinds
 // (name unconfirmed)
-H3_REPLACE_INT(8239F290, session_state_flag_get, {
-    uint32_t state = Load32(ctx.r3.u32 + 8);
-    bool known = state == 2 || state == 4 || state == 5 || state == 6 || state == 8;
+H3_REPLACE_INT(8239F290, simulation_world_flag_get, {
+    uint32_t kind = Load32(ctx.r3.u32 + 8);
+    bool known = kind == 2 || kind == 4 || kind == 5 || kind == 6 || kind == 8;
     return known ? Load8(ctx.r3.u32 + 48) : 0u;
 })
 
@@ -227,11 +230,11 @@ H3_REPLACE_INT(82486918, widget_takes_input, {
     return (Load32(ctx.r3.u32 + 108) & 0x3140) != 0 || (Load32(ctx.r3.u32 + 104) & 0xA) != 0 ? 1u : 0u;
 })
 
-// Finds the entry in a list of 15 that has the same name as something else.
-//   In:  r3 the thing; sub_821F5CA8<maybe_sound_bank_find_helper> gives its name
-//   Out: r3 = the entry's number, or NONE
-// (name unconfirmed: what the list is isn't known)
-H3_REPLACE_INT(821F56E0, named_slot_find, {
+// Finds which of the 15 map files that the game keeps on the hard disk is the one of a certain map.
+//   In:  r3 the map; sub_821F5CA8<maybe_sound_bank_find_helper> gives its path
+//   Out: r3 = the file's number (0 to 2 are always mainmenu.map, shared.map and campaign.map), or NONE
+// (name unconfirmed)
+H3_REPLACE_INT(821F56E0, map_file_find, {
     GuestFrame buffer(ctx, base, 304);
     // Room for the name on the stack; it starts empty
     uint32_t name = buffer.Address(0);
@@ -333,16 +336,17 @@ H3_REPLACE_INT(82486030, window_dispose_finished, {
     return result;
 })
 
-// Gives the second of the two numbers sub_823B4E98<network_session_get_seeds> knows, in some modes.
+// Gives which map the players of a network session have chosen, in some modes.
 //   In:  nothing
-//   Out: r3 = the number, or NONE
+//   Out: r3 = the map's number (such as 3005, the first level), or NONE
 // (name unconfirmed)
-H3_REPLACE_INT(824F2C30, session_second_seed_get, {
+H3_REPLACE_INT(824F2C30, session_get_map_id, {
     auto mode = [&] { return Call(ctx, base, sub_8208DC48); };
     // Only in the modes 0, 2, 3 and 4. The original asks again each time
     if (mode() != 2 && mode() != 3 && mode() != 0 && mode() != 4)
         return kNone;
     GuestFrame buffer(ctx, base, 16);
+    // The other number is the campaign's, which nobody wants here
     Call(ctx, base, sub_823B4E98, buffer.Address(4), buffer.Address(0));
     return True(ctx.r3.u32) ? Load32(buffer.Address(0)) : kNone;
 })
@@ -409,15 +413,15 @@ H3_REPLACE_INT(8255A1B8, actor_set_conversation_target, {
     return result;
 })
 
-// Makes a unit drop what it holds.
+// A character in a seat stays there: a state of the motor can only end this one from outside. Checks the ground below it.
 //   In:  r3 unit
 //   Out: r3 = NONE
 // (name unconfirmed)
-H3_REPLACE_INT(8238A458, unit_drop_everything, {
+H3_REPLACE_INT(8238A458, motor_seated_choose_next, {
     uint32_t unit = ctx.r3.u32;
     GuestFrame buffer(ctx, base, 32);
     Call(ctx, base, sub_8210B210, unit, 0u, 0u, 0u, 0u, buffer.Address(0));
-    // The second part isn't done when the byte at +20 of the game globals is 4
+    // Does it fall too deep? Not when another console decides about that (+20 of the game globals is 4)
     if (Load8(objects::TlsSlot(ctx, 128) + 20) != 4)
         Call(ctx, base, sub_8210EE80, unit);
     return kNone;

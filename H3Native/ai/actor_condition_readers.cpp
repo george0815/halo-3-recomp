@@ -14,6 +14,7 @@
 #include "guest_call.h"
 #include "objects/object_reads.h"
 #include "replace.h"
+#include "types/behavior_names.h"
 
 #include <cmath>
 #include <cstdint>
@@ -28,6 +29,7 @@ PPC_EXTERN_FUNC(sub_820B38F0);  // object_get_attachment_pair: a unit's weapon d
 
 namespace
 {
+    namespace behaviors = h3::native::behaviors;  // the numbers of what AI characters do
     namespace objects = h3::native::objects;
     namespace ppc = h3::native::cseries::ppc;
     namespace tls = h3::native::game::tls;
@@ -111,9 +113,9 @@ H3_REPLACE_INT(820B35E0, object_stands_still_allowed, {
     return kind != 11 || Load8(data + 442) != 1 || (Load16(data + 364) & 0x80) == 0 ? 1u : 0u;
 })
 
-// Tells whether an actor may go and search for an enemy it has lost.
-//   In:  r3 actor handle
-//   Out: r3 = 1 when it is awake, alert enough, didn't start more than 20 seconds ago, and isn't in behaviour 82
+// Whether an actor may go and search for an enemy it has lost.
+//   In:  r3 actor
+//   Out: r3 = 1 when it is awake, alert enough, didn't start more than 20 seconds ago, and isn't on its retreat
 // (name unconfirmed)
 H3_REPLACE_INT(820B3780, actor_can_search, {
     // +4 of the game time globals is how many ticks there are in a second
@@ -122,7 +124,7 @@ H3_REPLACE_INT(820B3780, actor_can_search, {
         || Short(actor + 1064) > Short(objects::TlsSlot(ctx, tls::kGameTimeGlobals) + 4) * 20)
         return 0;
     // Is behaviour 82 anywhere in what it is doing? -1 means no
-    return int16_t(uint16_t(Call(ctx, base, sub_820AE5E0, ctx.r3.u32, 82u))) == -1 ? 1u : 0u;
+    return int16_t(uint16_t(Call(ctx, base, sub_820AE5E0, ctx.r3.u32, behaviors::kRetreat))) == -1 ? 1u : 0u;
 })
 
 // Gives the kind of weapon an actor's unit holds, as a place in a table of 60 names.
@@ -419,38 +421,39 @@ H3_REPLACE_INT(820BF508, prop_reference_get_state, {
     return record != 0 ? record + 4 : Element(ctx, 144, Load32(reference + 12), 196) + 84;
 })
 
-// Gives the object at +180 of a part of a vehicle's record, if that part is in use.
-//   In:  r3 vehicle handle
-//   Out: r3 = the object's handle, or NONE
-// (name unconfirmed: "contact" is a guess)
-H3_REPLACE_INT(820BF570, vehicle_contact_object_get, {
-    constexpr uint32_t kPhysicsKinds = 0x8279D458;  // the three kinds of animation states, 300 bytes for each: +52 where in the data
-    // +336 says where in the object's data this part is, and +116 of that which of three kinds it is
-    uint32_t data = Data(ctx, ctx.r3.u32), physics = data + uint32_t(Short(data + 336)), kind = Load32(physics + 116);
+// Gives the name of the animation that plays on top of a unit's main one, such as a blow with its weapon ("melee"). By that the AI
+// sees that somebody is about to strike.
+//   In:  r3 unit
+//   Out: r3 = the name (its number in the game's list of names), or NONE
+// (name unconfirmed)
+H3_REPLACE_INT(820BF570, unit_get_overlay_animation_name, {
+    constexpr uint32_t kBoards = 0x8279D458;  // the three mixing boards, 300 bytes each; see types/mixing_boards.h
+    // +336 says where in the object's data its animation state is, and +116 of that which of the three mixing boards it has
+    uint32_t data = Data(ctx, ctx.r3.u32), state = data + uint32_t(Short(data + 336)), kind = Load32(state + 116);
     // Another kind would make the original read from address 0. Let it do that itself
     if (kind > 2)
         return std::nullopt;  // the original reads through null
     // Each kind keeps it somewhere else; a table says where
-    uint32_t contact = physics + Load32(kPhysicsKinds + kind * 300 + 28);
-    return Load8(contact + 193) != 0 && Load32(contact + 176) != kNone && Load16(contact + 186) < 0x8000 ? Load32(contact + 180)
+    uint32_t overlay = state + Load32(kBoards + kind * 300 + 28);
+    return Load8(overlay + 193) != 0 && Load32(overlay + 176) != kNone && Load16(overlay + 186) < 0x8000 ? Load32(overlay + 180)
                                                                                                        : kNone;
 })
 
-// What a behaviour answers each tick: go on, or stop when the target is of kind 1.
-//   In:  r3 actor handle
-//   Out: r3 = -1 to go on, -2 to stop
-// (name unconfirmed: what kind 1 is isn't known)
-H3_REPLACE_INT(820BF608, behavior_result_by_target, { return TargetIsKind1(ctx) ? uint32_t(-2) : kNone; })
+// Whether an actor goes on with the fight: as long as its target is of kind 1. Otherwise it chooses something else.
+//   In:  r3 actor
+//   Out: r3 = -2 (go on) or -1 (over: another behavior is chosen)
+// (name from the game's own list of behaviors: "combat")
+H3_REPLACE_INT(820BF608, behavior_combat_check, { return TargetIsKind1(ctx) ? uint32_t(-2) : kNone; })
 
-// The same as behavior_result_by_target, used by another behaviour.
-// (name unconfirmed)
-H3_REPLACE_INT(820BF770, behavior_result_by_target_2, { return TargetIsKind1(ctx) ? uint32_t(-2) : kNone; })
+// The same as behavior_combat_check, used by another behaviour.
+// (name from the game's own list of behaviors: "engage")
+H3_REPLACE_INT(820BF770, behavior_engage_check, { return TargetIsKind1(ctx) ? uint32_t(-2) : kNone; })
 
 // Tells whether an actor's command script (orders from the level's designers) is in a certain state.
 //   In:  r3 actor handle; r5 address of the state wanted, or 0 for state 0
 //   Out: r3 = 3 (a high wish for this behaviour), or 0
-// (name unconfirmed)
-H3_REPLACE_INT(820BF678, actor_command_script_priority_get, {
+// (name from the game's own list of behaviors: "obey")
+H3_REPLACE_INT(820BF678, behavior_obey_wants, {
     // +2692 is the actor's command script; NONE means it has none
     uint32_t script = Load32(Actor(ctx) + 2692);
     if (script == kNone)
@@ -459,24 +462,25 @@ H3_REPLACE_INT(820BF678, actor_command_script_priority_get, {
     return Short(Element(ctx, 148, script, 392) + 2) == wanted ? 3u : 0u;
 })
 
-// Tells whether an actor should do something that needs a target, nothing else to do, and being on foot.
-//   In:  r3 actor handle
-//   Out: r3 = 3 (a high wish for this behaviour), or 0
-// (name unconfirmed: "follow" is a guess)
-H3_REPLACE_INT(820BF6F0, actor_follow_priority_get, {
+// Whether an actor wants to get into the vehicle that it has chosen.
+//   In:  r3 actor {+904 the vehicle it sits in, +1360 the one it wants, +1364 and +1374 the seat, +1376 how far it is with that,
+//        +2054 how often it failed to get somewhere}
+//   Out: r3 = 3 or 0
+// (name from the game's own list of behaviors: "enter_vehicle")
+H3_REPLACE_INT(820BF6F0, behavior_enter_vehicle_wants, {
     uint32_t actor = Actor(ctx);
     // Everything has to be right at once
-    bool follows = Load16(actor + 1376) == 3 && Load32(actor + 2688) == kNone && Load32(actor + 1364) != kNone
+    bool wants = Load16(actor + 1376) == 3 && Load32(actor + 2688) == kNone && Load32(actor + 1364) != kNone
         && Load32(actor + 1360) != kNone && Load16(actor + 1374) != 0xFFFF && Load32(actor + 904) == kNone
         && Load16(actor + 2054) == 0;
-    return follows ? 3u : 0u;
+    return wants ? 3u : 0u;
 })
 
-// What a behaviour answers each tick while it waits for the way to be worked out.
-//   In:  r3 actor handle; r4 the behaviour's state {+38 waiting}
-//   Out: r3 = -1 to go on waiting, -2 to stop
-// (name unconfirmed)
-H3_REPLACE_INT(820BF960, behavior_wait_for_path, {
-    // State 2 of the path means it is still being worked out
+// Whether an actor goes on standing guard. Not if it went to a place for that, and no way there was found.
+//   In:  r3 actor; r4 the behavior's state {+38 it was sent to a place}
+//   Out: r3 = -2 (go on) or -1 (over: another behavior is chosen)
+// (name from the game's own list of behaviors: "guard")
+H3_REPLACE_INT(820BF960, behavior_guard_check, {
+    // State 2 of the way: it didn't work
     return Load8(ctx.r4.u32 + 38) != 0 && Load16(Actor(ctx) + 1828) == 2 ? kNone : uint32_t(-2);
 })

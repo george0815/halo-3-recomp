@@ -89,14 +89,14 @@ H3_REPLACE_INT(820A67D8, request_is_pending, {
     return handle != 0 && handle != kNone && (state == 0 || state == 2) ? 1u : 0u;
 })
 
-// Tells whether any player has flag 13 on.
+// Whether any player has just joined while the game was already running. The others then have to send everything about the game.
 //   Out: r3 = 1 or 0
-// (name unconfirmed: what the flag is isn't known)
-H3_REPLACE_INT(820A8208, any_player_has_flag_13, {
+// (name unconfirmed)
+H3_REPLACE_INT(820A8208, any_player_is_new, {
     // Go through all players that exist
     uint32_t players = objects::TlsSlot(ctx, tls::kPlayers);
     for (int32_t i = cseries::DataNextIndex(players, 0); i != -1; i = cseries::DataNextIndex(players, i + 1))
-        // 0x2003 looks at bits 0, 1 and 13. 0x2001 means: 13 and 0 on, 1 off
+        // Bit 0: there is such a player, 1: they have left, 13: they are new. 0x2001 means: 0 and 13 on, 1 off
         if ((Load32(cseries::DataElement(players, uint32_t(i)) + 4) & 0x2003) == 0x2001)
             return 1;
     return 0;

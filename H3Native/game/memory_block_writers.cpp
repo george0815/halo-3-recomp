@@ -15,10 +15,13 @@
 #include "guest_call.h"
 #include "objects/object_reads.h"
 #include "replace.h"
+#include "types/string_names.h"
 
 #include <cmath>
 #include <cstdint>
 #include <optional>
+
+namespace names = h3::native::names;  // the game's own names for parts, animations and values
 
 PPC_EXTERN_FUNC(sub_820C51D0);
 PPC_EXTERN_FUNC(sub_820CEBD8);  // reference_frame_vector_to_world
@@ -236,10 +239,12 @@ H3_REPLACE_STORES(820D3650, movement_order_initialize, {
     StoreOverlay memory(stores);
     PushFrame(memory, ctx, 31, 96);
     uint32_t record = ctx.r3.u32;
+    // All 0 first
     if ((record & 3) != 0 || !cseries::MemsetZero(memory, record, 48))
         return std::nullopt;
-    memory.Store32(record, 138);
-    memory.Store32(record + 4, 12);
+    // The names of what it does at first: it stands ("idle") in the way for fights ("combat")
+    memory.Store32(record, names::kCombat);
+    memory.Store32(record + 4, names::kIdle);
     // Forward is (1, 0, 0), up is (0, 0, 1)
     for (uint32_t i = 0; i < 12; i += 4)
     {

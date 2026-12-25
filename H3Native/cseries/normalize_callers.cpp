@@ -19,6 +19,7 @@
 #include "cseries/store_overlay.h"
 #include "objects/object_reads.h"
 #include "replace.h"
+#include "types/motor_names.h"
 
 #include <cmath>
 #include <cstdint>
@@ -552,29 +553,30 @@ H3_REPLACE_STORES(822B19F8, direction_step_limited, {
     return 0u;
 })
 
-// Works out how far away a place is from an actor, and in which direction, if it is less than 20 units.
-//   In:  r3 place {+12 where, +40 the distance, +52 the direction}; r4 actor {+85 whether it wants the direction,
-//        +1824 where it is}
+// Works out how far a place where an AI character could stand is from where it is now, and in which direction, if it is less than
+// 20 units.
+//   In:  r3 place {+12 where, +40 the distance, +52 the direction}; r4 the choice {+85 whether it wants the direction,
+//        +1824 where the character is}
 //   Out: r3 is what the last function left
 // (name unconfirmed)
-H3_REPLACE_STORES(82561B00, actor_offset_direction_update, {
+H3_REPLACE_STORES(82561B00, firing_position_measure_distance, {
     if (ppc::FlushModeOn())
         return std::nullopt;
-    uint32_t record = ctx.r3.u32, actor = ctx.r4.u32, sp = ctx.r1.u32, frame = sp - 128;
+    uint32_t record = ctx.r3.u32, choice = ctx.r4.u32, sp = ctx.r1.u32, frame = sp - 128;
     StoreOverlay memory(stores);
     // The original leaves its registers on the stack; so do we
     memory.Store32(sp - 8, uint32_t(ctx.lr));
     cseries::StoreRegister(memory, sp - 24, ctx.r30.u64);
     cseries::StoreRegister(memory, sp - 16, ctx.r31.u64);
     memory.Store32(frame, sp);
-    // From the actor to the record: x, y and z of the way between them
+    // From the character to the place: x, y and z of the way between them
     Math m{ memory };
-    double x = m.S(m.L(record + 12) - m.L(actor + 1824));
+    double x = m.S(m.L(record + 12) - m.L(choice + 1824));
     m.Store(frame + 80, x);
     double xx = m.S(x * x);
-    double z = m.S(m.L(record + 20) - m.L(actor + 1832));
+    double z = m.S(m.L(record + 20) - m.L(choice + 1832));
     m.Store(frame + 88, z);
-    double y = m.S(m.L(record + 16) - m.L(actor + 1828));
+    double y = m.S(m.L(record + 16) - m.L(choice + 1828));
     m.Store(frame + 84, y);
     // Its length, squared
     double d = m.S(z * z + xx);
@@ -588,7 +590,7 @@ H3_REPLACE_STORES(82561B00, actor_offset_direction_update, {
     if (!length)
         return std::nullopt;
     m.Store(record + 40, *length);
-    if (memory.Load8(actor + 85) != 0)
+    if (memory.Load8(choice + 85) != 0)
         m.CopyWords(record + 52, frame + 80);
     return frame + 80;
 })
@@ -723,11 +725,12 @@ H3_REPLACE_STORES(8249B908, axes_from_planar_offset, {
     return 1u;
 })
 
-// Sets a biped upright when it stands on the ground by itself: its up is the sky, and its direction gets flat.
+// Whoever turns a biped has to keep it upright: its up is the sky, and its direction gets flat. Not for one that is on a wall,
+// leaps or is dead.
 //   In:  r3 biped; r5 its direction, or 0; r6 its up, or 0
 //   Out: r3 as it came, or the direction's address
-// (name unconfirmed)
-H3_REPLACE_STORES(82345E80, object_up_vectors_reset, {
+// (named after its place in the game's table of what objects consist of; see types/object_parts.md)
+H3_REPLACE_STORES(82345E80, biped_correct_orientation, {
     if (ppc::FlushModeOn())
         return std::nullopt;
     uint32_t vector = ctx.r5.u32, up = ctx.r6.u32, sp = ctx.r1.u32;
@@ -747,12 +750,12 @@ H3_REPLACE_STORES(82345E80, object_up_vectors_reset, {
     // This kind may lean (a creature that walks on walls)
     if (((memory.Load32(definition + 908) >> 3) & 1) != 0)
         return ctx.r3.u32;
-    int32_t kind = int32_t(memory.Load32(object + uint32_t(int32_t(int16_t(memory.Load16(object + 358))))));
-    // Nor when its body moves in one of these ways: 7, 8 (dead, or it flies?)
-    if (kind == 7)
+    int32_t state = int32_t(memory.Load32(object + uint32_t(int32_t(int16_t(memory.Load16(object + 358))))));
+    // Nor while it climbs or leaps, or while its body is limp (these are states of its motor, see types/motor_names.h)
+    if (state == int32_t(h3::native::motor_states::kClimb))
         return ctx.r3.u32;
-    kind = int32_t(memory.Load32(object + uint32_t(int32_t(int16_t(memory.Load16(object + 358))))));
-    if (kind == 8 || memory.Load8(object + 1218) == 3)
+    state = int32_t(memory.Load32(object + uint32_t(int32_t(int16_t(memory.Load16(object + 358))))));
+    if (state == int32_t(h3::native::motor_states::kLeap) || memory.Load8(object + 1218) == 3)
         return ctx.r3.u32;
     Math m{ memory };
     // It isn't exactly (0, 0, 1)
@@ -1677,12 +1680,12 @@ H3_REPLACE_STORES(8238CD68, matrix4x3_from_axis_matrix, {
     return AxisMatrixCall(m, CallFrame::Entry(ctx), ctx.r3.u32, ctx.r4.u32, ctx.r5.u32);
 })
 
-// Works out where a biped that holds on to something wants to be, and how it stands there.
-//   In:  r3 object {+400 and +412 its directions there, +496 and +500 how far forward and left}; r4 0 to stay flat;
-//        r5 where to put forward; r6 where to put up; r7 where to put the way
+// Gives in which direction a character wants to walk in the world, where its body points and where it aims.
+//   In:  r3 the character {+400 where its body should point, +412 where it should aim, +496 and +500 how fast forwards and to
+//        the left}; r4 0 to stay flat; r5 where to put where the body points; r6 where it aims; r7 the way
 //   Out: r3 = r6
 // (name unconfirmed)
-H3_REPLACE_STORES(8236DC20, object_basis_offset_get, {
+H3_REPLACE_STORES(8236DC20, biped_get_walk_way, {
     if (ppc::FlushModeOn())
         return std::nullopt;
     uint32_t handle = ctx.r3.u32, upOut = ctx.r6.u32, offset = ctx.r7.u32, sp = ctx.r1.u32, frame = sp - 160;
@@ -2074,11 +2077,11 @@ H3_REPLACE_STORES(825559A8, clump_nearest_player_distance_update, {
     return 0u;
 })
 
-// Moves the matrix of a biped that is in the air, so that it turns around its middle and not around its feet.
-//   In:  r3 biped {+108 up, +160 physics body, +1218 state}; r4 matrix
+// .. and the other way. During a long jump, a character turns around its middle and not around its feet.
+//   In:  r3 biped {+108 up, +160 physics body, +1218 how it is supported}; r4 matrix
 //   Out: r3 is what the last function left, or as it came
 // (name unconfirmed)
-H3_REPLACE_STORES(8238E760, object_matrix_offset_back, {
+H3_REPLACE_STORES(8238E760, motor_leap_turn_matrix_back, {
     if (ppc::FlushModeOn())
         return std::nullopt;
     uint32_t matrix = ctx.r4.u32, sp = ctx.r1.u32, frame = sp - 112;

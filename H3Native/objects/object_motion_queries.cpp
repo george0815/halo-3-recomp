@@ -97,13 +97,13 @@ H3_REPLACE_INT(8210E458, object_can_use_seat_animation, {
     return allowed ? 1u : 0u;
 })
 
-// Moves two numbers (a turret's two angles, for example) towards where they should be: faster and faster, then
-// slower, so that they stop just there.
-//   In:  r3 object; r4 the two numbers; r5 how fast they change; r6 where they should be; r7 which acceleration to
-//        use
+// Turns the two engines of a VTOL (a Hornet) towards the angles where they should be: faster and faster, then slower, so that they
+// stop just there.
+//   In:  r3 vehicle; r4 the two angles; r5 how fast they turn; r6 where they should be; r7 1 = the ones that are seen, 0 = the
+//        ones that count for flying
 //   Out: r3 as it came
-// (name unconfirmed)
-H3_REPLACE_STORES(823768D8, object_move_toward_targets, {
+// (name after what it does; the kind of vehicle is known from vehicle_step, 0x820F1B88, and from its tag)
+H3_REPLACE_STORES(823768D8, vtol_turn_engines, {
     constexpr uint32_t kRealMinusOne = 0x82032938;  // -1.0
     constexpr uint32_t kRealTwo = 0x820242D8;  // 2.0
     constexpr uint32_t kRealZero = 0x8202251C;      // 0x820242D8 - 7612
@@ -118,9 +118,9 @@ H3_REPLACE_STORES(823768D8, object_move_toward_targets, {
         stores.Watch(positions, 8);
         stores.Watch(velocities, 8);
     }
-    // How fast can it get faster? The definition says so
-    uint32_t movement = objects::Load32(objects::RawTagAddress(objects::Load32(objects::ObjectData(ctx, ctx.r3.u32))) + 872);
-    double acceleration = Real(movement + ((ctx.r7.u32 & 0xFF) ? 104 : 100));
+    // How fast can the engines begin to turn? The tag says so, once for the flying and once for the picture
+    uint32_t settings = objects::Load32(objects::RawTagAddress(objects::Load32(objects::ObjectData(ctx, ctx.r3.u32))) + 872);
+    double acceleration = Real(settings + ((ctx.r7.u32 & 0xFF) ? 104 : 100));
     double negative = -acceleration;
     double zero = Real(kRealZero), one = Real(kRealOne), minusOne = Real(kRealMinusOne), two = Real(kRealTwo);
     uint32_t time = objects::TlsSlot(ctx, 188);

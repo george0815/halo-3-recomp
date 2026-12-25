@@ -19,6 +19,9 @@
 #include "objects/object_reads.h"
 #include "replace.h"
 #include "tags/tag_cache.h"
+#include "types/string_names.h"
+
+namespace names = h3::native::names;  // the game's own names for parts, animations and values
 
 PPC_EXTERN_FUNC(sub_82088C60);  // tag_resource_data_get
 
@@ -380,14 +383,14 @@ H3_REPLACE_INT(821022B8, animation_get_dominant_animation, {
     return found->address;
 })
 
-// Whether one of the two main animations an object plays has a certain flag.
+// Whether the main animation of an object, or the first one on top of it, has a certain flag.
 //   In:  r3 object; r4 which flag (its number)
 //   Out: r3 = 1 or 0
 // (name unconfirmed)
 H3_REPLACE_INT(820DBDC8, object_animation_has_playback_flag, {
     constexpr uint32_t kObjectAnimationOffset = 336;  // s16
     constexpr uint32_t kManagerKind = 116;
-    constexpr uint32_t kManagerKinds = 0x8279D458;    // 300 bytes each: +28 the second channel's offset
+    constexpr uint32_t kManagerKinds = 0x8279D458;    // 300 bytes each: +28 where the overlays are; see types/mixing_boards.h
     constexpr uint32_t kManagerKindBytes = 300;
     constexpr uint32_t kKindSecondOffset = 28;
     constexpr uint32_t kSecondChannel = 176;
@@ -410,7 +413,7 @@ H3_REPLACE_INT(820DBDC8, object_animation_has_playback_flag, {
     std::optional<bool> first = has(manager);
     if (!first)
         return std::nullopt;
-    // Where the second channel is depends on the kind of state: a table says it
+    // The first overlay ("primary"): where it is depends on the object's mixing board
     uint32_t kind = objects::Load32(manager + kManagerKind);
     if (kind > 2)
         return std::nullopt;  // the original reads address 28
@@ -620,9 +623,9 @@ H3_REPLACE_INT(82362A88, object_animation_mode_allows, {
     if (!playing || ((objects::Load8(channel + 50) >> 2) & 1) != 0)
         return 1u;
     // 96: allowed until the moment comes; 97: allowed from then on
-    if (mode == 96)
+    if (mode == names::kOpening)
         return h3::native::Call(ctx, base, sub_82361B20, object, 1u) == 2 ? 1u : 0u;
-    if (mode == 97)
+    if (mode == names::kClosing)
         return h3::native::Call(ctx, base, sub_82361B20, object, 1u) == 1 ? 1u : 0u;
     return 1u;
 })
@@ -653,7 +656,7 @@ H3_REPLACE_INT(82355460, object_animation_exists, {
     uint32_t mode = ctx.r4.u32, b = ctx.r5.u32, c = ctx.r6.u32, d = ctx.r7.u32;
     // 138 is the usual mode, "combat"
     // 226 stands for "the one it has now". Without one it is the usual one
-    if (mode == 226)
+    if (mode == names::kCurrent)
     {
         mode = objects::Load32(state + 132);
         if (mode == objects::kNone)
@@ -671,11 +674,11 @@ H3_REPLACE_INT(82355460, object_animation_exists, {
     return AnimationGraphFind(ctx, base, graph, mode, b, c, d) >= 0 ? 1u : 0u;
 })
 
-// Whether the present weapon has one of three animations that belong together.
+// Whether a unit has animations for leaning when it is accelerated: "acc_front_back", "acc_left_right" or "acc_up_down".
 //   In:  r3 animation state
-//   Out: r3 = 1 or 0
-// (name unconfirmed; which three isn't known)
-H3_REPLACE_INT(8228EC88, weapon_has_combo_animation, {
+//   Out: r3 = 1 when there is at least one of them, else 0
+// (name unconfirmed)
+H3_REPLACE_INT(8228EC88, unit_has_acceleration_animations, {
     uint32_t state = ctx.r3.u32;
     uint32_t graph = objects::RawTagAddress(objects::Load32(state + 124));
     // One of the three is enough

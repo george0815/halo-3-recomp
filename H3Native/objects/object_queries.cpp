@@ -11,9 +11,12 @@
 #include "objects/object_reads.h"
 #include "replace.h"
 #include "tags/tag_cache.h"
+#include "types/string_names.h"
 
 #include <cmath>
 #include <cstdint>
+
+namespace names = h3::native::names;  // the game's own names for parts, animations and values
 
 namespace
 {
@@ -70,11 +73,11 @@ H3_REPLACE_FLOAT(82339F48, object_get_acceleration_scale, {
     return std::nullopt;
 })
 
-// Gives which group of the physics an object belongs to; the groups decide who bumps into whom.
-//   In:  r3 object
-//   Out: r3 = 10 for a vehicle, 0 for a biped, 4 for one that flies, 15 for all others
+// Gives the state in which the motor of a unit usually is: the one that it goes back to when something special is over.
+//   In:  r3 unit
+//   Out: r3 = its number: 10 for a vehicle, 0 (on the ground) for a biped, 4 for one that flies, 15 (giant) for the rest
 // (name unconfirmed)
-H3_REPLACE_INT(8236D598, object_get_physics_motion_class, {
+H3_REPLACE_INT(8236D598, motor_get_usual_state, {
     uint32_t data = objects::ObjectData(ctx, ctx.r3.u32);
     uint32_t type = uint32_t(int32_t(objects::LoadS8(data + kObjectType)));
     if (type == 1)
@@ -450,7 +453,7 @@ H3_REPLACE_INT(8233C5D0, object_damage_constraint_is_set, {
 })
 
 PPC_EXTERN_FUNC(sub_8209A3C8);  // unit_is_seen_in_third_person: (r3 object, r4 out) -> s32
-PPC_EXTERN_FUNC(sub_820807A0);  // game_globals_option_304_active: game globals check
+PPC_EXTERN_FUNC(sub_820807A0);  // game_is_playback: game globals check
 PPC_EXTERN_FUNC(sub_822824A0);  // projectile_owner_is_player: (r3 object) -> bool, through its +380
 
 // Whether a unit can use its flashlight or the like now: not with some weapons, not in some seats, not when dead.
@@ -548,8 +551,8 @@ H3_REPLACE_STORES(820B09F8, tag_block_iterator_new, {
 // Gives a biped's number with a certain name. Such numbers drive lights, sounds and so on.
 //   In:  r3 biped; r4 name (a string id); r6 where to put it (0 to 1); r7 where to put whether it is more than 0
 //   Out: r3 = 1, or 0 when there is no such number
-// (name unconfirmed)
-H3_REPLACE_STORES(820EA3A0, unit_get_builtin_function_value, {
+// (named after its place in the game's table of what objects consist of; see types/object_parts.md)
+H3_REPLACE_STORES(820EA3A0, biped_get_function_value, {
     constexpr uint32_t kRealTenth = 0x82022DBC;  // 0.1
     constexpr uint32_t kRealZero = 0x8202251C;  // 0.0
     constexpr uint32_t kRealOne = 0x820221FC;  // 1.0
@@ -560,7 +563,7 @@ H3_REPLACE_STORES(820EA3A0, unit_get_builtin_function_value, {
     double zero = double(objects::LoadFloat(kRealZero)), one = double(objects::LoadFloat(kRealOne));
     double value = zero;
     // How fast it moves, compared with a speed in its definition. By Pythagoras
-    if (name == 570)
+    if (name == names::kFlyingSpeed)
     {
         double scale = double(objects::LoadFloat(definition + 1056));
         if (!(scale > zero))
@@ -575,17 +578,17 @@ H3_REPLACE_STORES(820EA3A0, unit_get_builtin_function_value, {
         value = double(float(double(float(std::sqrt(sum))) / scale));
     }
     // A count of ten
-    else if (name == 482)
+    else if (name == names::kCombatStatus)
         value = double(float(double(float(double(objects::LoadS8(data + 1715)))) * double(objects::LoadFloat(kRealTenth))));
     // Whether something is on; only bipeds (type 0)
-    else if (name == 186)
+    else if (name == names::kStunned)
     {
         if (objects::Load8(data + 154) != 0 || objects::Load8(data + 1170) == 0)
             return 0u;
         value = one;
     }
     // Whether it is in state 2
-    else if (name == 476)
+    else if (name == names::kFlight)
     {
         if (objects::Load8(data + 1218) == 2)
             value = one;

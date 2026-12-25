@@ -8,6 +8,7 @@
 #include "guest_call.h"
 #include "objects/object_reads.h"
 #include "replace.h"
+#include "types/behavior_names.h"
 
 #include <cmath>
 #include <cstdint>
@@ -15,7 +16,7 @@
 #include <cstring>
 #include <optional>
 
-PPC_EXTERN_FUNC(sub_820807A0);  // game_globals_option_304_active
+PPC_EXTERN_FUNC(sub_820807A0);  // game_is_playback
 PPC_EXTERN_FUNC(sub_8209A080);  // object_get_origin
 PPC_EXTERN_FUNC(sub_8209CB80);  // object_get_velocities
 PPC_EXTERN_FUNC(sub_820A1CB8);  // vehicle_passenger_iterator_new: a unit's riders: the iterator
@@ -35,12 +36,13 @@ PPC_EXTERN_FUNC(sub_821E1E68);  // saved_film_handle_get
 PPC_EXTERN_FUNC(sub_8225A988);
 PPC_EXTERN_FUNC(sub_822A6000);  // bitmap_get_sequence_image
 PPC_EXTERN_FUNC(sub_82347268);  // unit_get_weapon_in_use
-PPC_EXTERN_FUNC(sub_82351268);  // vehicle_camouflage_get
+PPC_EXTERN_FUNC(sub_82351268);  // weapon_get_age
 PPC_EXTERN_FUNC(sub_8253DC98);  // vehicle_is_manned
-PPC_EXTERN_FUNC(sub_825409A8);  // actor_squad_has_area_for_role_5
+PPC_EXTERN_FUNC(sub_825409A8);  // behavior_wander_wants
 
 namespace
 {
+    namespace behaviors = h3::native::behaviors;  // the numbers of what AI characters do
     namespace objects = h3::native::objects;
     namespace ppc = h3::native::cseries::ppc;
     namespace tls = h3::native::game::tls;
@@ -126,15 +128,15 @@ namespace
     }
 }
 
-// Has an actor go on with fighting from a vehicle, as long as there is a place for that.
+// Has an actor drive about in its vehicle while it fights, as long as there are places for that.
 //   In:  r3 actor
-//   Out: r3 = 135 (the behavior), or NONE
-// (name unconfirmed)
-H3_REPLACE_INT(8253DDE8, actor_choose_manned_vehicle_action, {
+//   Out: r3 = 135 (wander), or NONE
+// (name from the game's own list of behaviors: "vehicle_engage_wander_impulse")
+H3_REPLACE_INT(8253DDE8, impulse_vehicle_engage_wander, {
     uint32_t actor = ctx.r3.u32;
     if ((Call(ctx, base, sub_8253DC98, actor) & 0xFF) == 0)
         return kNone;
-    return int16_t(uint16_t(Call(ctx, base, sub_825409A8, actor, 0u, 0u))) > 0 ? 135u : kNone;
+    return int16_t(uint16_t(Call(ctx, base, sub_825409A8, actor, 0u, 0u))) > 0 ? uint32_t(behaviors::kWanderBehavior) : kNone;
 })
 
 // Gives the picture an element of the menu shows. A bitmap can have several, sorted into sequences.
@@ -345,32 +347,32 @@ H3_REPLACE_FLOAT(8252FD48, actor_vehicle_range_get, {
     return range;
 })
 
-// Whether a weapon is ready again: a battery that has cooled down, for example.
+// Whether a weapon with a battery is used up.
 //   In:  r3 weapon
 //   Out: r3 = 1 or 0
 // (name unconfirmed)
-H3_REPLACE_INT(823512D0, weapon_is_usable, {
+H3_REPLACE_INT(823512D0, weapon_battery_is_empty, {
     ppc::FlushModeOff flushModeOff(ctx);
     uint32_t weapon = ctx.r3.u32, data = Data(ctx, weapon), definition = objects::RawTagAddress(Load32(data));
     Call(ctx, base, sub_82351268, weapon, definition, 0u);
-    // It has to be back at 1
+    // 1 is empty
     if (ctx.f1.f64 < Real(kOne))
         return 0;
-    // Only kind 7 has more to it
+    // Only weapons of type 7 have more to it
     if (Load16(definition + 1030) != 7)
         return 1;
-    bool loaded = false;
+    bool busy = false;
     bool timed = false;
-    // Not while a magazine is still busy
+    // It doesn't count as empty yet while one of its barrels still gives off its last shot
     for (int32_t i = 0; i < int32_t(Load32(definition + 1116)); i++)
     {
         if (Load16(data + uint32_t(i) * 52 + 442) == 0)
             continue;
-        loaded = true;
+        busy = true;
         if (Real(Load32(definition + 1120) + uint32_t(i) * 308 + 228) > Real(kZero))
             timed = true;
     }
-    return loaded && timed ? 0u : 1u;
+    return busy && timed ? 0u : 1u;
 })
 
 // Gives the place in the film that is being watched, or in the game.

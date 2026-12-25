@@ -11,6 +11,7 @@
 #include "config/env.h"
 #include "config/settings.h"
 #include "gpu/renderer/internal.h"
+#include "hooks/tick_rate.h"
 
 #include <algorithm>
 #include <chrono>
@@ -47,6 +48,62 @@ namespace h3::gpu::renderer
         // reuses are always idle.
         constexpr size_t kMaxFramesInFlight = 2;
         std::deque<SDL_GPUFence*> g_frameFences;  // oldest first
+
+        // Film tests: a level's first pictures can use what earlier ones
+        // left (last frame's depth, a glow, a light's visibility), and that
+        // came from the menu, which looks different each time. So while a
+        // level loads, everything drawn so far is emptied: before the first
+        // thing that is drawn after the load began, and after each picture
+        // until the level runs. The loading screen may turn black by it.
+        uint32_t g_levelsSeen = 0;      // the last load we saw
+        bool g_levelLoading = false;    // that one hasn't reached its first tick yet
+        uint32_t g_timesEmptied = 0;    // how often we have emptied for it
+        uint32_t g_tickBeforeLoad = 0;  // the game's clock at the last picture before it began
+
+        void EmptyOldPictures()
+        {
+            ClearResolved();
+            ClearRenderTargets();
+            ForgetOcclusionQueries();
+            g_timesEmptied++;
+        }
+
+        // Before each draw and each copy: has a new load begun?
+        void NoticeLevelLoad()
+        {
+            static const bool film = hooks::FilmDeterminism();
+            const uint32_t loads = film ? hooks::LevelLoads() : 0;
+            if (loads == g_levelsSeen)
+                return;
+            Flush();  // what was still to be drawn belongs to the old one
+            g_levelsSeen = loads, g_levelLoading = true, g_timesEmptied = 0;
+            EmptyOldPictures();
+        }
+
+        // After each picture: does the level run now?
+        void ForgetLastLevel()
+        {
+            if (!hooks::FilmDeterminism())
+                return;
+            NoticeLevelLoad();
+            const uint32_t tick = hooks::CurrentGameTick();
+            if (!g_levelLoading)
+            {
+                g_tickBeforeLoad = tick;
+                return;
+            }
+            // While it loads, the game's clock keeps the time of the old
+            // level (if there was one), and is then set to zero
+            if (tick == 0 || (g_tickBeforeLoad != 0 && tick >= g_tickBeforeLoad))
+                EmptyOldPictures();
+            // It runs, so stop
+            else
+            {
+                g_levelLoading = false;
+                fprintf(stderr, "[render] level load %u: emptied the old pictures %u times, runs at tick %u\n", g_levelsSeen,
+                    g_timesEmptied, tick);
+            }
+        }
 
         // Submits the frame's last commands and waits until at most
         // kMaxFramesInFlight frames are still running on the GPU.
@@ -287,6 +344,8 @@ namespace h3::gpu::renderer
                 g_frameDraws++;
                 return;
             }
+        if (g_enabled)
+            NoticeLevelLoad();
         // The actual drawing. The other calls save pictures for looking for errors, when somebody
         // wants them
         DumpAroundPrimitive(initiator & 0x3F, false);
@@ -303,7 +362,10 @@ namespace h3::gpu::renderer
         // Queued memory exports first: a resolve may overwrite a texture
         // they sample (last frame's depth for visibility tests).
         if (g_enabled)
+        {
+            NoticeLevelLoad();
             RecordPendingMemExports();
+        }
         Resolve();
         g_frameDraws++;
     }
@@ -415,6 +477,7 @@ namespace h3::gpu::renderer
         // The picture is complete: finish what belongs to it, and send it to the graphics card
         EndFrameQueries();
         PollOcclusionQueries();
+        ForgetLastLevel();
         FenceMemExports();
         SubmitFrame();
         // From now on this is the one that the window shows

@@ -10,9 +10,13 @@
 #include "guest_call.h"
 #include "objects/object_reads.h"
 #include "replace.h"
+#include "types/motor_names.h"
 
 #include <cstdint>
 #include <optional>
+
+namespace actions = h3::native::actions;
+namespace motor_tasks = h3::native::motor_tasks;
 
 PPC_EXTERN_FUNC(sub_82085528);  // datum_delete
 PPC_EXTERN_FUNC(sub_82085690);
@@ -93,7 +97,7 @@ namespace
     void Store64(uint32_t address, uint64_t value) { h3::GuestRef<uint64_t>(address) = value; }
     void StoreFloat(uint32_t address, double value) { h3::GuestRef<float>(address) = float(value); }
 
-    constexpr uint32_t kDevices = 0x82809E78;   // 36-byte entries from +180, 20-byte ones from +740
+    constexpr uint32_t kPlayers = 0x82809E78;   // the players of a network game: 36-byte entries from +192, 20-byte ones from +740
     constexpr uint32_t kSession = 0x82F11308;  // the network games: whether there are any, +88 the first
     constexpr uint32_t kSessionState = 0x679F8;  // in the session that +88 points to
     constexpr uint32_t kRenderDevice = 0x828C4694;  // the graphics chip's data
@@ -110,22 +114,22 @@ namespace
         return salt != 0 && salt == int32_t(handle) >> 16 ? element : 0;
     }
 
-    // The flags of a device, if it is there
-    uint32_t DeviceFlags(uint32_t index)
+    // The flags of a player in a network game, if there is one at this place
+    uint32_t NetworkPlayerFlags(uint32_t index)
     {
-        uint32_t entry = kDevices + index * 36;
+        uint32_t entry = kPlayers + index * 36;
         return (Load8(entry + 192) & 1) != 0 ? Load16(entry + 198) : 0;
     }
 }
 
-// Gives a sound or input device's handle, when it has one.
-//   In:  r3 which device
-//   Out: r3 = the handle, or NONE
-// (name unconfirmed: what kind of devices these are isn't known)
-H3_REPLACE_INT(823C0B90, device_get_handle, {
-    // Each device has 36 bytes. +953 says whether there are any, and bit 1 of +192 whether this one has a handle
-    uint32_t entry = kDevices + ctx.r3.u32 * 36;
-    if (Load8(kDevices + 953) == 0 || (Load8(entry + 192) & 2) == 0)
+// Gives which controller a player of a network game uses, if they play at this console.
+//   In:  r3 which of the 16 players {36 bytes each: +180 the controller, +192 bits: 1 in use, 2 at this console, 8 is talking}
+//   Out: r3 = the controller, or NONE for a player at another console
+// (name unconfirmed)
+H3_REPLACE_INT(823C0B90, network_player_get_controller, {
+    // +953 says whether there is a network game at all
+    uint32_t entry = kPlayers + ctx.r3.u32 * 36;
+    if (Load8(kPlayers + 953) == 0 || (Load8(entry + 192) & 2) == 0)
         return kNone;
     return Load32(entry + 180);
 })
@@ -205,31 +209,31 @@ H3_REPLACE_INT(824E1868, widget_play_sound2, {
     return 1;
 })
 
-// Asks a character to start action 28.
+// Wants a character to put its weapon away. Whether it does is up to the task for that (motor_task_weapon_stow_begin).
 //   In:  r3 the character
 //   Out: r3 = 1 when it will, else 0
-// (name unconfirmed: what action 28 is isn't known)
-H3_REPLACE_INT(82382020, biped_request_action_28, {
-    // Fill in a request on the stack: the action's number is 28; what the 50 is for isn't known
+// (the game's own name for it, except for the last word; see types/motor_names.h)
+H3_REPLACE_INT(82382020, action_stow_begin, {
+    // Fill in a wish on the stack: which action it is, and the task for it
     GuestFrame buffer(ctx, base, 80);
     uint32_t request = buffer.Address(0);
     Store8(request + 1, 0);
-    Store32(request + 8, 50);
-    Store32(request + 4, 28);
+    Store32(request + 8, actions::kStow);
+    Store32(request + 4, motor_tasks::kWeaponStow);
     Store8(request, 1);
     return Call(ctx, base, sub_8233E620, ctx.r3.u32, request) != 0 ? 1 : 0;
 })
 
-// Gives flag 1 of a device. See device_get_handle.
+// Gives flag 1 of a player in a network game (+198). See network_player_get_controller.
 // (name unconfirmed)
-H3_REPLACE_INT(823C0968, device_flag_1, {
-    return Load8(kDevices + 953) != 0 ? DeviceFlags(ctx.r3.u32) >> 1 & 1 : 0;
+H3_REPLACE_INT(823C0968, network_player_flag_1, {
+    return Load8(kPlayers + 953) != 0 ? NetworkPlayerFlags(ctx.r3.u32) >> 1 & 1 : 0;
 })
 
-// Gives flag 2 of a device. See device_get_handle.
+// Gives flag 2 of a player in a network game (+198). See network_player_get_controller.
 // (name unconfirmed)
-H3_REPLACE_INT(823C09B8, device_flag_2, {
-    return Load8(kDevices + 953) != 0 ? DeviceFlags(ctx.r3.u32) >> 2 & 1 : 0;
+H3_REPLACE_INT(823C09B8, network_player_flag_2, {
+    return Load8(kPlayers + 953) != 0 ? NetworkPlayerFlags(ctx.r3.u32) >> 2 & 1 : 0;
 })
 
 // Gives how many players may join the current network session.
@@ -490,18 +494,19 @@ H3_REPLACE_INT(822B6700, light_volume_part_free, {
     return Call(ctx, base, sub_82085528, TlsSlot(ctx, 532), location);
 })
 
-// Starts action 27 on a unit.
-//   In:  r3 unit handle; r4 action {+1, +8, +12, +16 and +20 are passed along}
+// Lets a unit play an animation of its weapon, such as the recoil of a shot.
+//   In:  r3 unit handle; r4 the wish {+1, +8 action, +12, +16 and +20 are passed along}
 //   Out: r3 = 2 when it started, or 0
-// (name unconfirmed: what action 27 is isn't known)
-H3_REPLACE_INT(823963D0, unit_play_action_27, {
+// (the game's own name for it, except for the last word; see types/motor_names.h)
+H3_REPLACE_INT(823963D0, motor_task_weapon_animation_begin, {
     uint32_t action = ctx.r4.u32;
     GuestFrame buffer(ctx, base, 32);
     // Arguments that don't fit in registers go on the stack
     Store8(buffer.Address(7), Load8(action + 1));  // the ninth argument
     ctx.f1.f64 = Real(action + 20);
     // 226 means "any" for this part of the name
-    return Call(ctx, base, sub_823577D8, ctx.r3.u32, 27u, Load32(action + 8), Load32(action + 12), 226u, Load32(action + 16), 0u) != 0 ? 2 : 0;
+    return Call(ctx, base, sub_823577D8, ctx.r3.u32, 27u, Load32(action + 8), Load32(action + 12), 226u, Load32(action + 16), 0u) != 0
+        ? 2 : 0;
 })
 
 // Copies this console's network address.
@@ -567,38 +572,40 @@ H3_REPLACE_INT(8246DC18, session_variant_is_type_1, {
     return Byte(Call(ctx, base, sub_8246DD68, variant)) != 0 && Load32(Load32(variant) + 20) == 1 ? 1 : 0;
 })
 
-// Gives the campaign's number for a map, if that is the map of the current game.
+// Gives how important a map is that is being copied from the disc to the hard disk now.
 //   In:  r3 the map's path
-//   Out: r3 = the number, or NONE
+//   Out: r3 = how important (0 to 6, see map_choose_to_copy), or NONE if another map or none is being copied
 // (name unconfirmed)
-H3_REPLACE_INT(821F4460, scenario_path_get_campaign, {
-    constexpr uint32_t kCurrent = 0x829DC200;  // what is being loaded: the level, and how far
+H3_REPLACE_INT(821F4460, map_get_importance_of_copy, {
+    // What the game copies: +12357 the path of the map now, +12872 how important it is
+    constexpr uint32_t kCopying = 0x829DC200;
     // Take the map's name out of both paths, in small letters
     GuestFrame buffer(ctx, base, 544);
     uint32_t name = buffer.Address(256), current = buffer.Address(0);
     Store8(name, 0);
     Call(ctx, base, sub_821F5CA8, ctx.r3.u32, name);
     Store8(current, 0);
-    Call(ctx, base, sub_821F5CA8, kCurrent + 12357, current);
+    Call(ctx, base, sub_821F5CA8, kCopying + 12357, current);
     // Compare the two names without caring about capitals; 0 means that they are the same
-    return Call(ctx, base, sub_8219A540, name, current) == 0 ? Load32(kCurrent + 12872) : kNone;
+    return Call(ctx, base, sub_8219A540, name, current) == 0 ? Load32(kCopying + 12872) : kNone;
 })
 
-// Gives the map's number, if it is the one of the current game. See scenario_path_get_campaign.
+// Gives how important a map is that waits to be copied from the disc to the hard disk. See map_get_importance_of_copy.
 //   In:  r3 the map's path
-//   Out: r3 = the number, or NONE
+//   Out: r3 = how important, or NONE if it doesn't wait
 // (name unconfirmed)
-H3_REPLACE_INT(821F44C8, scenario_path_get_map, {
-    constexpr uint32_t kCurrent = 0x829DC200;  // what is being loaded: the level, and how far
+H3_REPLACE_INT(821F44C8, map_get_importance_of_waiting, {
+    // What the game copies: +12876 the path of the map that comes next, +13132 how important it is
+    constexpr uint32_t kCopying = 0x829DC200;
     // Take the map's name out of both paths, in small letters
     GuestFrame buffer(ctx, base, 544);
     uint32_t name = buffer.Address(256), current = buffer.Address(0);
     Store8(name, 0);
     Call(ctx, base, sub_821F5CA8, ctx.r3.u32, name);
     Store8(current, 0);
-    Call(ctx, base, sub_821F5CA8, kCurrent + 12876, current);
+    Call(ctx, base, sub_821F5CA8, kCopying + 12876, current);
     // Compare the two names without caring about capitals; 0 means that they are the same
-    return Call(ctx, base, sub_8219A540, name, current) == 0 ? Load32(kCurrent + 13132) : kNone;
+    return Call(ctx, base, sub_8219A540, name, current) == 0 ? Load32(kCopying + 13132) : kNone;
 })
 
 // Moves an effect on in time: the first of three functions that can handle it does.
@@ -651,25 +658,25 @@ H3_REPLACE_INT(822AA9D8, simulation_request_is_done, {
     ctx.r3.u64 = request;
     if (wait)
     {
-        sub_821950C8(ctx, base);
+        Call(ctx, base, sub_821950C8);
         return 1;
     }
-    sub_82085690(ctx, base);
+    Call(ctx, base, sub_82085690);
     return ctx.r3.u32 == 0 ? 1 : 0;
 })
 
-// Gives the number at +16 of the device a player uses. See device_get_handle.
-//   In:  r3 which player
-//   Out: r3 = the number, or 0
+// Gives the number at +196 of the player who uses a controller of this console. See network_player_get_controller.
+//   In:  r3 which controller
+//   Out: r3 = the number, or 0 when nobody plays with it
 // (name unconfirmed)
-H3_REPLACE_INT(823C0F48, device_user_get_value, {
-    // Each player has 20 bytes, which start with the device in use
-    uint32_t entry = kDevices + 740 + ctx.r3.u32 * 20;
-    if (Load8(kDevices + 953) == 0 || (Load8(entry + 16) & 1) == 0)
+H3_REPLACE_INT(823C0F48, controller_get_network_value, {
+    // Each controller has 20 bytes, which start with the player who uses it
+    uint32_t entry = kPlayers + 740 + ctx.r3.u32 * 20;
+    if (Load8(kPlayers + 953) == 0 || (Load8(entry + 16) & 1) == 0)
         return 0;
-    // Then find the device's own entry (36 bytes)
-    uint32_t device = Load32(entry);
-    return device != kNone ? Load32(kDevices + 196 + device * 36) : 0;
+    // Then find that player's own entry (36 bytes)
+    uint32_t player = Load32(entry);
+    return player != kNone ? Load32(kPlayers + 196 + player * 36) : 0;
 })
 
 // Works out how many players may join a session, from two of its settings.

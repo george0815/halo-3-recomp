@@ -20,6 +20,10 @@
 //     the command processor passes them: each interval's count is the last
 //     one measured for the same end address (0 before the first). Lights
 //     fade in a frame late, which is invisible next to their own fading.
+//   - "A frame or two" depends on how busy the graphics card is, so two runs of
+//     a film showed slightly different glows, and through them a different
+//     automatic brightness. H3_SYNC_WRITEBACK=1 (film pictures) waits for the
+//     counts at the end of each frame: they are always one frame late then.
 //
 // Intervals whose draws aren't all depth-only (D3D's own uses, if any) keep
 // the old fake count so they never read as hidden. H3_FAKE_ZPD=1 reports
@@ -325,14 +329,27 @@ void main()
         g_idsCleared = false;
     }
 
+    // Forgets every count measured so far. The game uses the same report
+    // addresses again in the next level, where a new light would first show
+    // with the count of some light in the menu.
+    void ForgetOcclusionQueries()
+    {
+        g_measured.clear();
+    }
+
     // Writes the counts that came back into the guest's reports.
     void PollOcclusionQueries()
     {
+        static const bool sync = EnvFlag("H3_SYNC_WRITEBACK");
         size_t done = 0;
         for (; done < g_readbacks.size(); done++)
         {
             Readback& readback = g_readbacks[done];
-            if (readback.fence && !SDL_QueryGPUFence(g_device, readback.fence))
+            // Not ready yet? Then look again after the next picture, or wait here if every run has to
+            // get the same answers at the same time
+            if (readback.fence && sync)
+                SDL_WaitForGPUFences(g_device, true, &readback.fence, 1);
+            else if (readback.fence && !SDL_QueryGPUFence(g_device, readback.fence))
                 break;
             const uint32_t* counts = static_cast<const uint32_t*>(SDL_MapGPUTransferBuffer(g_device, readback.download, false));
             // Host texels are render-scale squared per guest sample.

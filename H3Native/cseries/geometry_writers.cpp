@@ -346,11 +346,11 @@ H3_REPLACE_STORES(8211A078, value_approach_target, {
     return 0u;
 })
 
-// Works out how far an object of a list is from a point, and counts its time down.
+// One entry of a motion tracker's list: works out how far the object is from the player, and counts its time down.
 //   In:  r3 list (12 bytes each: object, distance squared, ticks left); r4 which one; r5 point
 //   Out: r3 is what the original leaves there
 // (name unconfirmed)
-H3_REPLACE_STORES(82133A60, tracked_object_distance_update, {
+H3_REPLACE_STORES(82133A60, motion_tracker_update_object, {
     if (ppc::FlushModeOn())
         return std::nullopt;
     uint32_t sp = ctx.r1.u32, frame = sp - 112, point = ctx.r5.u32;

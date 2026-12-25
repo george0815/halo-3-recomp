@@ -20,8 +20,8 @@
 
 PPC_EXTERN_FUNC(sub_8209B308);  // vector3d_normalize
 PPC_EXTERN_FUNC(sub_8209CA90);  // teams_are_allied
-PPC_EXTERN_FUNC(sub_820AA188);  // squad_cell_actor_iterator_new
-PPC_EXTERN_FUNC(sub_820AA338);  // squad_cell_actor_iterator_next
+PPC_EXTERN_FUNC(sub_820AA188);  // ai_task_actor_iterator_new
+PPC_EXTERN_FUNC(sub_820AA338);  // ai_task_actor_iterator_next
 PPC_EXTERN_FUNC(sub_820ADB80);  // actor_has_free_unit
 PPC_EXTERN_FUNC(sub_820ADCF0);  // character_get_general_properties
 PPC_EXTERN_FUNC(sub_820AFAF0);  // prop_reference_get_visibility_record
@@ -76,11 +76,11 @@ namespace
     uint32_t Data(const PPCContext& ctx, uint32_t object) { return Load32(Header(ctx, object) + 12); }
 }
 
-// Puts an actor in state 3 (+768) with its weapon raised.
-//   In:  r3 actor handle
+// Begins to idle: the actor goes into state 3 (+768) with its weapon raised.
+//   In:  r3 actor
 //   Out: r3 = 1
-// (name unconfirmed)
-H3_REPLACE_INT(82536B40, actor_set_stance_3, {
+// (name from the game's own list of behaviors: "idle")
+H3_REPLACE_INT(82536B40, behavior_idle_begin, {
     uint32_t actor = ctx.r3.u32;
     GuestFrame frame(ctx, base, 16);
     uint32_t data = Load32(objects::TlsSlot(ctx, 92) + 68) + (actor & 0xFFFF) * 2700;
@@ -108,11 +108,11 @@ H3_REPLACE_INT(8252E2A0, actor_set_stance_4, {
     return 1;
 })
 
-// Like actor_set_stance_4, when a behaviour starts. Refused while actor +834 is set.
-//   In:  r3 actor handle; r4 behaviour state
-//   Out: state +36 = 1; actor +831 = 0; r3 = 1, or 0 when refused
-// (name unconfirmed)
-H3_REPLACE_INT(8253CB68, actor_enter_stance_4, {
+// Begins to save itself: the actor goes into state 4 (+768) with its weapon lowered. Not if it has gone berserk (+834).
+//   In:  r3 actor; r4 the behavior's state {+36 done}
+//   Out: r3 = 1, or 0 when it doesn't
+// (name from the game's own list of behaviors: "self_preservation")
+H3_REPLACE_INT(8253CB68, behavior_self_preservation_begin, {
     uint32_t actor = ctx.r3.u32, state = ctx.r4.u32;
     GuestFrame frame(ctx, base, 32);
     uint32_t data = Load32(objects::TlsSlot(ctx, 92) + 68) + (actor & 0xFFFF) * 2700;
@@ -131,11 +131,11 @@ H3_REPLACE_INT(8253CB68, actor_enter_stance_4, {
     return 1;
 })
 
-// Puts an actor in state 5 (+768) and lets it choose its next behaviour (sub_820B67E0).
-//   In:  r3 actor handle; r4 and r5 passed along
+// Chooses what an actor does on its retreat; it is in state 5 (+768) then.
+//   In:  r3 actor; r4 and r5 passed along
 // The registers r8 to r11 are set as the original leaves them, in case sub_820B67E0 reads them.
-// (name unconfirmed)
-H3_REPLACE_INT(8253AB00, actor_start_stance_5, {
+// (name from the game's own list of behaviors: "retreat")
+H3_REPLACE_INT(8253AB00, behavior_retreat_decide, {
     // Actors are 2700 bytes each
     uint32_t actors = Load32(objects::TlsSlot(ctx, 92) + 68), data = (ctx.r3.u32 & 0xFFFF) * 2700 + actors;
     Store16(data + 768, 5);
@@ -144,7 +144,7 @@ H3_REPLACE_INT(8253AB00, actor_start_stance_5, {
     ctx.r9.u64 = 1;
     ctx.r10.u64 = actors;
     ctx.r11.u64 = data;
-    sub_820B67E0(ctx, base);
+    Call(ctx, base, sub_820B67E0);
     return ctx.r3.u32;
 })
 
@@ -240,8 +240,8 @@ H3_REPLACE_INT(82512E60, actor_set_firing_target_slot, {
 // type of actor (the table at 0x8289CE70) is chosen by sub_8252A618.
 //   In:  r3 actor handle; r4 which group (0 to 7); r5 passed along
 //   Out: r3 = the behaviour, or NONE; the group's +2 = its place in the list
-// (name unconfirmed)
-H3_REPLACE_INT(8252A740, actor_behavior_advance, {
+// (name from the game's own list of behaviors: "scarab_search")
+H3_REPLACE_INT(8252A740, behavior_scarab_search_decide, {
     uint32_t actor = ctx.r3.u32, slot = ctx.r4.u32, r5 = ctx.r5.u32;
     GuestFrame frame(ctx, base, 96);
     // `at(98)` is the place that is at +98 in the original's stack
@@ -451,17 +451,17 @@ H3_REPLACE_INT(825006F0, actor_set_active, {
     return 1;
 })
 
-// Decides whether an actor should change form because its target is close and in reach.
-//   In:  r3 actor handle; r4 to r6 passed along
-//   Out: r3 = NONE (do it, or nothing to decide) or -2 (not now). Without a target, r3 is what the check left in r7
-// (name unconfirmed)
-H3_REPLACE_INT(82572418, actor_consider_morph_near_target, {
+// Whether an actor goes on sneaking up to its enemy. When it is near enough and the enemy doesn't know it, that is over: it hits.
+//   In:  r3 actor; r4 to r6 passed along
+//   Out: r3 = -2 (go on) or -1 (over: another behavior is chosen). Without a target, r3 is what the check left in r7
+// (name from the game's own list of behaviors: "stealth_stalk")
+H3_REPLACE_INT(82572418, behavior_stealth_stalk_check, {
     uint32_t actor = ctx.r3.u32;
     GuestFrame frame(ctx, base, 32);
     // Set r7 by hand: the original sets it before this call, and returns what is left in it
     ctx.r7.u64 = kNone;
-    sub_825722D0(ctx, base);
-    // No target worth it
+    Call(ctx, base, sub_825722D0);
+    // It can't sneak any more
     if (int16_t(ctx.r3.u32) == 0)
         return ctx.r7.u32;
     uint32_t data = TlsElement(ctx, 92, actor, 2700);
@@ -478,20 +478,20 @@ H3_REPLACE_INT(82572418, actor_consider_morph_near_target, {
     }
     // A long list of limits, all of which have to be met
     int32_t kindOf = int8_t(Load8(entry + 28));
-    bool flee = kindOf >= 1 && kindOf <= 2 && Load8(data + 822) != 0 && !(Real(entry + 52) >= Real(role + 188)) &&
-                Short(target + 2) >= 6 && int8_t(Load8(target + 52)) >= 3 && !(Real(target + 64) >= Real(0x82022510));  // 0.8
-    // And one last question to sub_820C49E0
-    if (flee && int16_t(Call(ctx, base, sub_820C49E0, actor, 0u, 0u)) > 0)
+    bool nearEnough = kindOf >= 1 && kindOf <= 2 && Load8(data + 822) != 0 && Real(entry + 52) < Real(role + 188) &&
+                Short(target + 2) >= 6 && int8_t(Load8(target + 52)) >= 3 && Real(target + 64) < Real(0x82022510);  // 0.8
+    // And would it hit the enemy now (behavior_melee_charge_wants)? Then let it
+    if (nearEnough && int16_t(Call(ctx, base, sub_820C49E0, actor, 0u, 0u)) > 0)
         return kNone;
     return 0xFFFFFFFE;
 })
 
-// Changes a Flood actor's form when its target comes nearer than its character's limit (+200).
-// Tries form 1, then form 2, whichever is allowed and isn't its form already.
-//   In:  r3 actor handle
-//   Out: r3 = NONE always; the change itself is started by sub_8250B490
-// (name unconfirmed)
-H3_REPLACE_INT(82573278, actor_consider_morph_by_distance, {
+// Has a flood creature that shoots change its form when its enemy comes nearer than its character's limit (+200).
+// Tries form 1 (tank), then 2 (sneaks), whichever is allowed and isn't its form already.
+//   In:  r3 actor
+//   Out: r3 = NONE always; the change itself is begun by sub_8250B490
+// (name from the game's own list of behaviors: "ranged_proximity_morph")
+H3_REPLACE_INT(82573278, impulse_ranged_proximity_morph, {
     uint32_t actor = ctx.r3.u32;
     GuestFrame frame(ctx, base, 48);
     uint32_t data = TlsElement(ctx, 92, actor, 2700), character = Load32(data + 92);
@@ -538,7 +538,7 @@ H3_REPLACE_INT(82573278, actor_consider_morph_by_distance, {
     ctx.r5.u64 = 1;
     ctx.r6.u64 = 0;
     ctx.r7.u64 = 0;
-    sub_8250B430(ctx, base);
+    Call(ctx, base, sub_8250B430);
     return kNone;
 })
 
@@ -546,8 +546,8 @@ H3_REPLACE_INT(82573278, actor_consider_morph_by_distance, {
 // Asks each actor of the clump near enough (+224 of the character's morph properties) for its form.
 //   In:  r3 actor handle
 //   Out: r3 = NONE always; the change itself is started by sub_8250B490
-// (name unconfirmed)
-H3_REPLACE_INT(8250C148, actor_consider_morph_with_clump, {
+// (name from the game's own list of behaviors: "group_morph_impulse")
+H3_REPLACE_INT(8250C148, impulse_group_morph, {
     uint32_t actor = ctx.r3.u32;
     GuestFrame frame(ctx, base, 96);
     uint32_t actors = Load32(objects::TlsSlot(ctx, 92) + 68), data = actors + (actor & 0xFFFF) * 2700;
@@ -669,11 +669,11 @@ H3_REPLACE_INT(8251B9D8, clusters_in_earshot_get, {
             {
                 // How far does the sound have to go? (r4 and r5 are still right from the call before)
                 ctx.r3.u64 = state;  // r4 and r5 as sub_820FB4D0 left them
-                sub_820FB5B0(ctx, base);
+                Call(ctx, base, sub_820FB5B0);
                 bool near;
                 {
                     ppc::FlushModeOff flushModeOff(ctx);
-                    near = !(ctx.f1.f64 >= limit);
+                    near = ctx.f1.f64 < limit;
                 }
                 if (near)
                 {
@@ -718,7 +718,7 @@ H3_REPLACE_INT(8251B830, ai_surface_reached_get, {
     // Make its length 1. The old length comes back in f1
     Call(ctx, base, sub_8209B308, offset);
     // We are there already
-    if (ctx.f1.f64 <= zero)
+    if (!(ctx.f1.f64 > zero))
     {
         Store32(out, id);
         return 1;
@@ -731,7 +731,7 @@ H3_REPLACE_INT(8251B830, ai_surface_reached_get, {
     ctx.r7.u64 = seventh;
     ctx.r8.u64 = 0;
     ctx.r9.u64 = hit;
-    sub_820C9B58(ctx, base);
+    Call(ctx, base, sub_820C9B58);
     // Something is in the way
     if ((ctx.r3.u32 & 0xFF) != 0)
         return 0;

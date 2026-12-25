@@ -9,6 +9,7 @@
 #include "guest_call.h"
 #include "objects/object_reads.h"
 #include "replace.h"
+#include "types/motor_names.h"
 
 #include <cmath>
 #include <cstdint>
@@ -16,8 +17,12 @@
 #include <cstring>
 #include <optional>
 
+namespace motor_states = h3::native::motor_states;
+
+namespace motor_tasks = h3::native::motor_tasks;
+
 PPC_EXTERN_FUNC(sub_82080618);  // game_can_use_flashlights
-PPC_EXTERN_FUNC(sub_820807A0);  // game_globals_option_304_active
+PPC_EXTERN_FUNC(sub_820807A0);  // game_is_playback
 PPC_EXTERN_FUNC(sub_82081358);
 PPC_EXTERN_FUNC(sub_82081428);
 PPC_EXTERN_FUNC(sub_82082070);  // csstrncpy
@@ -28,7 +33,7 @@ PPC_EXTERN_FUNC(sub_8208A3C0);  // ustrncpy
 PPC_EXTERN_FUNC(sub_8209B278);  // vector3d_rotate_about_axis
 PPC_EXTERN_FUNC(sub_820AB8A0);  // hs_thread_return
 PPC_EXTERN_FUNC(sub_820AC230);  // marker_volume_contains_point
-PPC_EXTERN_FUNC(sub_820C0CC8);  // animation_manager_get_channel_weight
+PPC_EXTERN_FUNC(sub_820C0CC8);  // mixing_board_get_weight
 PPC_EXTERN_FUNC(sub_820C2288);
 PPC_EXTERN_FUNC(sub_820C8898);  // actor_get_morph_form
 PPC_EXTERN_FUNC(sub_820DC770);  // animation_state_keyframes_enabled
@@ -44,7 +49,7 @@ PPC_EXTERN_FUNC(sub_82189960);
 PPC_EXTERN_FUNC(sub_82189A10);
 PPC_EXTERN_FUNC(sub_8218EA38);
 PPC_EXTERN_FUNC(sub_821981E8);  // ustrnlen_256
-PPC_EXTERN_FUNC(sub_821B7030);  // sound_definition_is_looping
+PPC_EXTERN_FUNC(sub_821B7030);  // user_is_present
 PPC_EXTERN_FUNC(sub_821BFE40);  // wide_string_copy_256
 PPC_EXTERN_FUNC(sub_821F0188);
 PPC_EXTERN_FUNC(sub_8221F888);
@@ -173,7 +178,7 @@ namespace
         return Call(ctx, base, play, object, effects, kNone, mode, 0u, state, location, place);
     }
 
-    constexpr uint32_t kPeers = 0x82809E78;  // the devices (memory cards, hard disk), 36 bytes each
+    constexpr uint32_t kPeers = 0x82809E78;  // the players of a network game, 36 bytes each from +192
     constexpr uint32_t kProfiles = 0x831401E8;  // the players at this console, 2512 bytes each
 }
 
@@ -296,11 +301,11 @@ H3_REPLACE_INT(82502F20, actor_set_active_camouflage, {
     return 1;
 })
 
-// Decides whether an actor should leave the place it shoots from, because it can't hit its target from there.
-//   In:  r3 actor {+1488 the place}; r4 passed on
-//   Out: r3 = 0 (nothing), 1 (stay) or 3 (leave)
-// (name unconfirmed)
-H3_REPLACE_INT(8252BB08, actor_combat_check_target, {
+// Whether an actor in a vehicle wants to avoid an enemy or a danger, because of which it can't stay where it is.
+//   In:  r3 actor {+1488 the place it shoots from}; r4 passed on
+//   Out: r3 = 0 (no), 1 (a little) or 3 (yes)
+// (name from the game's own list of behaviors: "vehicle_avoid")
+H3_REPLACE_INT(8252BB08, behavior_vehicle_avoid_wants, {
     uint32_t handle = ctx.r3.u32, target = ctx.r4.u32, actor = Actor(ctx, handle);
     GuestFrame frame(ctx, base, 64);
     // Three answers, one byte each
@@ -392,11 +397,11 @@ H3_REPLACE_INT(822BCA08, script_volume_test_players, {
     return Call(ctx, base, sub_820AB8A0, thread, found << 24);
 })
 
-// Gives a creature or object the push that was put aside for it.
-//   In:  r3 object
+// Lets a creature leap: gives it the push that was put aside for that.
+//   In:  r3 the creature
 //   Out: r3 = 1, or 0 when nothing waits
 // (name unconfirmed)
-H3_REPLACE_INT(82392C60, object_apply_pending_position, {
+H3_REPLACE_INT(82392C60, creature_begin_leap, {
     uint32_t object = ctx.r3.u32, data = Data(ctx, object);
     // Flags say whether it may; +368 is somebody who holds it
     if ((Load16(data + 384) & 0x10) == 0 || (Load16(data + 364) & 0x20) != 0 || Load32(data + 368) != 0)
@@ -533,29 +538,30 @@ H3_REPLACE_INT(8249F1B8, chud_draw_state_initialize, {
     return result;
 })
 
-// Has an actor of a kind that can change its shape (a Flood pure form) begin to do so.
-//   In:  r3 actor {+1168 into which shape}
+// Has a flood creature that just arrived somewhere change its form.
+//   In:  r3 actor {+1168 into which form, +1170 how important that is}
 //   Out: r3 = NONE
-// (name unconfirmed)
-H3_REPLACE_INT(8250C2B8, actor_stimulus_set_active, {
-    uint32_t handle = ctx.r3.u32, actor = Actor(ctx, handle), kind = uint32_t(Short(actor + 1168)), unit = Load32(actor + 20);
+// (name from the game's own list of behaviors: "arrival_morph_impulse")
+H3_REPLACE_INT(8250C2B8, impulse_arrival_morph, {
+    uint32_t handle = ctx.r3.u32, actor = Actor(ctx, handle), form = uint32_t(Short(actor + 1168)), unit = Load32(actor + 20);
     // It doesn't want to, or is busy changing
-    if (kind == kNone || Load16(actor + 1170) != 1 || True(Call(ctx, base, sub_823559C8, unit)) || Load8(actor + 822) == 0)
+    if (form == kNone || Load16(actor + 1170) != 1 || True(Call(ctx, base, sub_823559C8, unit)) || Load8(actor + 822) == 0)
         return kNone;
-    // It has that shape already
-    if (Call(ctx, base, sub_820C8898, handle, kind) == kind)
+    // It has that form already
+    if (Call(ctx, base, sub_820C8898, handle, form) == form)
         return kNone;
     uint32_t data = Data(ctx, unit);
-    if (Load32(data + uint32_t(Short(data + 358))) == 7)
+    if (Load32(data + uint32_t(Short(data + 358))) == motor_states::kClimb)
     {
-        if (kind == 1)
+        // It is on a wall or a ceiling: there it can only change into some forms
+        if (form == 1)
             return kNone;
-        // Its definition says into what it can change (16 bytes for each shape)
+        // Its definition says into what it can change (16 bytes for each form)
         uint32_t character = Load32(actor + 92), definition = Call(ctx, base, sub_82518ED8, character);
-        if (definition == 0 || Load32(definition + kind * 16 + 12) == character)
+        if (definition == 0 || Load32(definition + form * 16 + 12) == character)
             return kNone;
     }
-    Call(ctx, base, sub_8250B490, handle, kind, 0u, 1u);
+    Call(ctx, base, sub_8250B490, handle, form, 0u, 1u);
     return kNone;
 })
 
@@ -639,11 +645,11 @@ H3_REPLACE_INT(82350250, projectile_spread_rotate, {
     return Call(ctx, base, sub_8209B278, direction, axis);
 })
 
-// Has a biped walk off a ledge: it begins to fall in a controlled way.
-//   In:  r3 biped; r4 where to put the order {+0 whether, +4 kind, +40 speed}
-//   Out: r3 = 0 when it does, else NONE
+// Is a character in the air back on the ground? Then it lands. If not, it may be that it falls too deep.
+//   In:  r3 biped; r4 where to put the wish that follows {+0 there is one, +4 task, +40 how hard it lands}
+//   Out: r3 = 0 (on the ground), or NONE: it stays in the air
 // (name unconfirmed)
-H3_REPLACE_INT(823864B8, biped_start_ledge_movement, {
+H3_REPLACE_INT(823864B8, motor_airborne_choose_next, {
     uint32_t biped = ctx.r3.u32, out = ctx.r4.u32, data = Data(ctx, biped);
     GuestFrame frame(ctx, base, 96);
     uint32_t direction = frame.Address(0), ground = frame.Address(16);
@@ -655,8 +661,8 @@ H3_REPLACE_INT(823864B8, biped_start_ledge_movement, {
         StoreFloat(out + 40, speed);
         Store32(out + 8, kNone);
         Store8(out + 12, 0);
-        // Order 14
-        Store32(out + 4, 14);
+        // The task: land
+        Store32(out + 4, motor_tasks::kBipedGroundLand);
         Store8(out, 1);
         return 0;
     }

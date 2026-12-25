@@ -1,6 +1,6 @@
 // Sound and spoken lines (docs/ROADMAP.md 6.4).
 //
-// How loud a line of dialogue is, sounds attached to objects, and setting up the listener (the ears).
+// How loud a line of dialogue is, sounds attached to objects, and one that is in the wrong place: setting up a player's view.
 //
 // Natives: each H3_REPLACE_* below replaces the recompiled function at its address, checked against it by replaying
 // recorded calls (H3Native/README.md explains how to read them). Names are ours, not the original symbols ("name
@@ -55,7 +55,7 @@ H3_REPLACE_DOUBLE(821F04D8, sound_get_dialogue_volume, {
     // The sound's own volume comes back in f1
     ctx.r4.u64 = sound;
     ctx.r5.u64 = 0;
-    sub_821A1CF0(ctx, base);
+    Call(ctx, base, sub_821A1CF0);
     double volume = ctx.f1.f64;
     constexpr uint32_t kBase = 0x82022DC0;  // 0.5
     // The second volume: half (0.5) unless something below says otherwise
@@ -115,11 +115,11 @@ H3_REPLACE_DOUBLE(823B5738, dialogue_get_line_volume, {
         // How far has the volume come, from where it started (+1888) to full? 0 is not at all, 1 all the way
         double one = Real(kZero - 800), start = Real(kState + 1888), lo = Real(kZero);
         double result = one;
-        if (!(volume >= one) && !(start >= one))
+        if (volume < one && start < one)
         {
             result = Single(Single(volume - start) / Single(one - start));
             // Keep it between 0 and 1
-            if (!(result <= lo) && result >= one)
+            if (result > lo && result >= one)
                 result = one;
             else if (!(result > lo))
                 result = lo;
@@ -147,49 +147,51 @@ H3_REPLACE_DOUBLE(823B5738, dialogue_get_line_volume, {
     return result;
 })
 
-// Sets up a large object with default axes, empty lists and no history.
-//   In:  r3 the object
+// Sets up a player's view: everything that is needed to draw their part of the screen. It begins with its functions, of which the
+// first
+// (82164540) draws the whole picture: the map, the objects, the water, the effects.
+//   In:  r3 the view
 //   Out: r3 unchanged
-// (name unconfirmed: what it is for isn't known; the first name, "sound listener", was a guess)
-H3_REPLACE_INT(82449280, sound_listener_initialize, {
-    uint32_t listener = ctx.r3.u32, state = listener + 696;
+// (name unconfirmed)
+H3_REPLACE_INT(82449280, player_view_initialize, {
+    uint32_t view = ctx.r3.u32, camera = view + 696;
     GuestFrame frame(ctx, base, 64);
     uint32_t zero = Load32(0x8202251C);  // 0.0
-    Store16(listener + 661, 0xFFFF);
-    Store8(listener + 660, 0);
+    Store16(view + 661, 0xFFFF);
+    Store8(view + 660, 0);
     // The first word is the address of the object's functions (its C++ vtable)
-    Store32(listener, 0x820019E4);
-    Store32(state + 36, zero);
-    Store32(state + 40, zero);
-    Store32(state + 48, 0);
-    Store32(state + 44, zero);
+    Store32(view, 0x820019E4);
+    Store32(camera + 36, zero);
+    Store32(camera + 40, zero);
+    Store32(camera + 48, 0);
+    Store32(camera + 44, zero);
     // Two empty lists of 400 bytes
-    Call(ctx, base, sub_8258E5C0, state + 52, 0u, 400u);
-    Call(ctx, base, sub_8258E5C0, state + 452, 0u, 400u);
+    Call(ctx, base, sub_8258E5C0, camera + 52, 0u, 400u);
+    Call(ctx, base, sub_8258E5C0, camera + 452, 0u, 400u);
     // Three times the same vector from the game's data
     constexpr uint32_t kAxes = 0x8203AA90;  // (0, 0, 0)
     for (uint32_t row = 0; row < 36; row += 12)
         for (uint32_t i = 0; i < 12; i += 4)
-            Store32(state + row + i, Load32(kAxes + i));
+            Store32(camera + row + i, Load32(kAxes + i));
     // The objects inside this one have vtables as well; each also starts empty (A number like 0x82049F90 is the
     // address of a vtable: the list of functions that belong to the object)
-    Store32(listener + 1704, 0x82049F90);
-    Store32(listener + 2368, 0x82000E70);
-    Store8(listener + 3028, 0);
-    Store8(listener + 3700, 0);
-    Store16(listener + 3701, 0xFFFF);
-    Store32(listener + 3040, 0x82049F68);
-    Store8(listener + 9220, 0);
-    Store16(listener + 9221, 0xFFFF);
-    Store32(listener + 8560, 0x82000E30);
-    Store32(listener + 9288, 0x82049F90);
-    Store8(listener + 10608, 0);
-    Store16(listener + 10609, 0xFFFF);
-    Store32(listener + 9948, 0x82049F78);
+    Store32(view + 1704, 0x82049F90);
+    Store32(view + 2368, 0x82000E70);
+    Store8(view + 3028, 0);
+    Store8(view + 3700, 0);
+    Store16(view + 3701, 0xFFFF);
+    Store32(view + 3040, 0x82049F68);
+    Store8(view + 9220, 0);
+    Store16(view + 9221, 0xFFFF);
+    Store32(view + 8560, 0x82000E30);
+    Store32(view + 9288, 0x82049F90);
+    Store8(view + 10608, 0);
+    Store16(view + 10609, 0xFFFF);
+    Store32(view + 9948, 0x82049F78);
     // And two more empty pieces of memory
-    Call(ctx, base, sub_820800C8, listener + 1588, 0u, 52u);
-    Call(ctx, base, sub_820800C8, listener + 1640, 0u, 64u);
-    return listener;
+    Call(ctx, base, sub_820800C8, view + 1588, 0u, 52u);
+    Call(ctx, base, sub_820800C8, view + 1640, 0u, 64u);
+    return view;
 })
 
 // Starts and stops the sounds attached to an object to match a set of bits.
@@ -233,7 +235,7 @@ H3_REPLACE_INT(82472A10, object_update_attached_sounds, {
                     ctx.f1.f64 = Real(entry + 20);
                     // This function also uses r4, which still has what the call before left in it
                     ctx.r3.u64 = Load32(entry + 12);  // r4 as the last callee left it
-                    sub_821FD070(ctx, base);
+                    Call(ctx, base, sub_821FD070);
                     result = ctx.r3.u32;
                     Store32(slot, result);
                 }

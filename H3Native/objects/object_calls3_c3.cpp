@@ -10,12 +10,13 @@
 #include "guest_call.h"
 #include "objects/object_reads.h"
 #include "replace.h"
+#include "types/graphics_names.h"
 
 #include <cmath>
 #include <cstdint>
 #include <optional>
 
-PPC_EXTERN_FUNC(sub_820807A0);  // game_globals_option_304_active
+PPC_EXTERN_FUNC(sub_820807A0);  // game_is_playback
 PPC_EXTERN_FUNC(sub_820980E8);  // masked_entry_next
 PPC_EXTERN_FUNC(sub_8209D1A0);
 PPC_EXTERN_FUNC(sub_820A24C8);
@@ -58,6 +59,9 @@ PPC_EXTERN_FUNC(sub_8258E5C0);  // memset
 
 namespace
 {
+    namespace entry_points = h3::native::entry_points;  // ways of drawing
+    namespace shaders = h3::native::shaders;  // the game's own shaders
+    namespace vertex_types = h3::native::vertex_types;  // what is known about each corner
     namespace objects = h3::native::objects;
     namespace ppc = h3::native::cseries::ppc;
     namespace tls = h3::native::game::tls;
@@ -160,11 +164,11 @@ H3_REPLACE_INT(823BCF48, simulation_send_player_actions, {
     return Call(ctx, base, sub_823D7E70, Load32(view), players, actions, time);
 })
 
-// Draws a 3D model in a menu, such as the player's armour.
-//   In:  r3 the menu's scene; r4 model {+4 its definition, +16 its data}
-//   Out: r3 is what the last function left, or the scene
+// Draws a text of the player's display (HUD), such as the number of bullets that are left.
+//   In:  r3 which player on this console; r4 the widget {+4 whose, +16 its settings}
+//   Out: r3 is what the last function left, or the player
 // (name unconfirmed)
-H3_REPLACE_INT(8249DD28, gui_model_render_node, {
+H3_REPLACE_INT(8249DD28, chud_text_widget_draw, {
     uint32_t owner = ctx.r3.u32, model = ctx.r4.u32, animation = Load32(model + 16), first = Load32(animation + 24);
     // There is nothing to draw, or it is hidden
     if (Load32(animation + 20) == 0 || first == 0 || (Load8(Load32(model + 4) + 5) & 1) != 0)
@@ -396,7 +400,10 @@ H3_REPLACE_INT(822B4B50, particle_system_update_emitters, {
     {
         uint32_t emitter = TlsElement(ctx, 496, handle, 96);
         ctx.f1.f64 = seconds;
-        result = Call(ctx, base, sub_822B5090, emitter, system, anew || (Load16(system + 28) >> 1 & 1) != 0 ? 1u : 0u, state);
+        // With flag 2, the newest point of a trail still moves along with its source. Without the flag, or when it begins
+        // anew, that point is fixed where it is now, and the next tick adds another one
+        const bool isFixed = anew || (Load16(system + 28) >> 1 & 1) == 0;
+        result = Call(ctx, base, sub_822B5090, emitter, system, isFixed ? 1u : 0u, state);
         handle = Load32(emitter + 4);
     }
     // Flag 4: it has been updated
@@ -404,12 +411,14 @@ H3_REPLACE_INT(822B4B50, particle_system_update_emitters, {
     return result;
 })
 
-// Prepares the GPU for drawing something in a colour of its own.
-//   In:  r3 which one {+2364 whether it has a colour, +2368 the colour}
+// Prepares the GPU for drawing the leaves of a plant, with a color of their own if they have one.
+//   In:  r3 which "leaf system" {+2364 whether it has a color, +2368 the color}
 //   Out: r3 is what sub_8216D438 left
-// (name unconfirmed)
-H3_REPLACE_INT(8236BD10, render_bind_object_color, {
-    uint32_t handle = ctx.r3.u32, result = Call(ctx, base, sub_8216D438, 55u, 0u, 0u, 0u);
+// (name after what it does)
+H3_REPLACE_INT(8236BD10, leaf_system_prepare_drawing, {
+    uint32_t handle = ctx.r3.u32;
+    uint32_t result =
+        Call(ctx, base, sub_8216D438, shaders::kAlphaTestExplicit, vertex_types::kWorld, 0u, entry_points::kDefault);
     Call(ctx, base, sub_82168258, 0u);
     uint32_t element = TlsElement(ctx, 380, handle, 2380), device = Load32(0x828C4694);  // the graphics chip's data
     // No colour of its own is black
@@ -520,7 +529,7 @@ H3_REPLACE_INT(82334800, light_update_bounding_sphere, {
     if ((Load32(points) & 0xFFFF) == 0)
     {
         StoreFloat(element + 48, Real(element + 32));
-        CopyWords(element + 36, element + 20, 2);
+        CopyWords(element + 36, element + 20, 3);
         return result;
     }
     // A spotlight: the ball around the 8 corners of what it shines on

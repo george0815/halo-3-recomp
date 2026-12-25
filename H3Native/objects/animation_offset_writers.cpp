@@ -23,7 +23,7 @@
 
 PPC_EXTERN_FUNC(sub_8209A080);  // object_get_origin
 PPC_EXTERN_FUNC(sub_8209B308);  // vector3d_normalize
-PPC_EXTERN_FUNC(sub_820A0538);  // object_channel_plays
+PPC_EXTERN_FUNC(sub_820A0538);  // unit_state_animation_is
 PPC_EXTERN_FUNC(sub_820E01E0);  // animation_frame_in_other: a frame of one animation in another's time
 PPC_EXTERN_FUNC(sub_820E2080);  // animation_state_movement_open: an animation's movement data
 PPC_EXTERN_FUNC(sub_820E22A8);  // keyframe_value_get: its offset and turn at a frame

@@ -61,6 +61,14 @@ def fill(addr, name, kind, source, conf, note=''):
         return
     add(addr, name, kind, source, conf, note)
 
+# 4b. The functions of the AI's behaviors, a unit's motor and the kinds of objects (tools/re/name_tables.py --symbols, --motor-symbols,
+# --object-symbols): the game has
+# lists with their names.
+for source in ('behaviors', 'motor', 'object_parts', 'game_systems', 'network_messages'):
+    if os.path.exists(_os.path.join(DATA, source + '.csv')):
+        for r in csv.DictReader(open(_os.path.join(DATA, source + '.csv'))):
+            fill(r['address'], r['name'], 'func', source, 'high', r['note'])
+
 # 5. The native port's replacements (H3_REPLACE_*(ADDR, name, ...) in H3Native and H3Recomp/hooks):
 # each name describes the behaviour its replay checks verified. Files that say their names are guesses
 # give 'descriptive' names (not the original symbol); the others 'medium'.

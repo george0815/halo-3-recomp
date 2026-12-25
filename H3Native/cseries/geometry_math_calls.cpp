@@ -167,7 +167,7 @@ H3_REPLACE_INT(82143E98, vector_slerp, {
 })
 
 // Finds a point near an axis: the closest one on a segment, or the segment's start.
-// When the point is still further from the axis than the radius allows, it is moved closer.
+// Then it moves that point towards the axis, but at most by the radius: a point within the radius ends on the axis.
 //   In:  r3 the segment's start; r4 its direction and length; r6 a point on the axis; r7 the axis' direction, one
 //        unit long; f1 radius
 //   Out: r8 the point
@@ -185,7 +185,7 @@ H3_REPLACE_INT(8227A2E8, segment_closest_point_clamped, {
     double n2 = Single(d0 * a2 - Single(a0 * d2));
     double length = Single(n2 * n2 + Single(n0 * n0 + Single(n1 * n1)));
     // Then every point is equally near: take the start
-    if (length <= zero)
+    if (!(length > zero))
         Copy(out, start, 12);
     else
     {
@@ -198,7 +198,7 @@ H3_REPLACE_INT(8227A2E8, segment_closest_point_clamped, {
         double t = Single(g * n2 + Single(f * n1 + Single(e * n0)));
         t = Single(t / length);
         // Not before the start or after the end
-        if (t <= zero)
+        if (!(t > zero))
             t = zero;
         else if (!(t < Real(kOne)))
             t = Real(kOne);
@@ -216,11 +216,15 @@ H3_REPLACE_INT(8227A2E8, segment_closest_point_clamped, {
     double cy = Single(d1 * along + ry), cz = Single(d2 * along + rz), cx = Single(d0 * along + rx);
     double distance = Single(cx * cx + Single(cz * cz + Single(cy * cy)));
     // Within the radius: done. (The squares are compared, which saves a square root)
-    if (distance <= limit)
-        return start;
-    // Too far: move it closer by the radius
-    double scale = Single(radius / Single(std::sqrt(distance)));
-    double sx = Single(scale * cx), sy = Single(cy * scale), sz = Single(cz * scale);
+    // Now move the point onto the axis: all the way when it is within the radius, or else by the radius
+    double sx = cx, sy = cy, sz = cz;
+    if (distance > limit)
+    {
+        double scale = Single(radius / Single(std::sqrt(distance)));
+        sx = Single(scale * cx);
+        sy = Single(cy * scale);
+        sz = Single(cz * scale);
+    }
     StoreFloat(out, Single(x - sx));
     StoreFloat(out + 4, Single(y - sy));
     StoreFloat(out + 8, Single(z - sz));
@@ -237,6 +241,7 @@ H3_REPLACE_INT(82156290, bounds2d_add_points, {
     for (int32_t i = 0; i < count; ++i)
     {
         // Compare with each side, and move the side if the point is outside
+        // (each number is copied as it is, bit by bit)
         uint32_t point = points + uint32_t(i) * 8;
         if (Real(bounds) > Real(point))
             Store32(bounds, Load32(point));
@@ -324,10 +329,10 @@ H3_REPLACE_INT(8219D3E0, vector_from_angle, {
     double angle = ctx.f1.f64;
     GuestFrame frame(ctx, base, 32);
     // The sine, then the cosine. Both take f1 and answer there
-    sub_82081358(ctx, base);
+    Call(ctx, base, sub_82081358);
     float sine = float(ctx.f1.f64);
     ctx.f1.f64 = angle;
-    sub_82081428(ctx, base);
+    Call(ctx, base, sub_82081428);
     h3::GuestRef<float>(out + 4) = sine;
     Store32(out + 8, Load32(0x8202251C));  // 0.0
     h3::GuestRef<float>(out) = float(ctx.f1.f64);
@@ -346,6 +351,7 @@ H3_REPLACE_INT(82148BC8, rect16_scale, {
     int32_t y1 = ppc::Fctiwz(Single(Single(double(int16_t(Load16(rect + 6)))) * x));
     int32_t x0 = ppc::Fctiwz(Single(Single(double(int16_t(Load16(rect)))) * y));
     int32_t x1 = ppc::Fctiwz(Single(Single(double(int16_t(Load16(rect + 4)))) * y));
+    // Left and right were multiplied with x, top and bottom with y
     Store16(rect + 2, uint32_t(y0));
     Store16(rect + 6, uint32_t(y1));
     Store16(rect, uint32_t(x0));
@@ -371,7 +377,7 @@ H3_REPLACE_DOUBLE(82394C00, curve_evaluate_segment, {
         scale = least;
     double split = Real(curve + 4), start = Single(split * scale);
     // In the first part: a straight line from +0 to +4
-    if (!(x >= start))
+    if (x < start)
     {
         if (start <= least)
             return Real(kZero);
@@ -407,7 +413,7 @@ H3_REPLACE_DOUBLE(82394C00, curve_evaluate_segment, {
     // Bend it: raise it to the power that the curve has (+12)
     ctx.f1.f64 = t;
     ctx.f2.f64 = Real(points + 12);
-    sub_82098C90(ctx, base);
+    Call(ctx, base, sub_82098C90);
     ppc::FlushModeOff flushModeStaysOff(ctx);
     return Single(Single(ctx.f1.f64) * peak);
 })

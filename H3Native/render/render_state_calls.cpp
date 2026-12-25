@@ -521,14 +521,15 @@ H3_REPLACE_INT(82148798, camera_init_from, {
     return camera;
 })
 
-// Works out the values a shader asks for that haven't been worked out yet this time.
-//   In:  r3 cache {+0 and +8 the sources, +52 what is done, +56 what is available}; r4 what is asked for
+// Works out the numbers that an effect's curves can depend on (its age, the time and so on), as far as that wasn't done yet for
+// this drawing.
+//   In:  r3 the numbers {+0 and +8 the sources, +52 what is done, +56 what is available}; r4 what is asked for
 //   Out: +16 on: the values; +52 now includes them
-// (name unconfirmed: "camera" is a guess)
-H3_REPLACE_INT(8214BCF0, camera_update_cached_values, {
-    uint32_t camera = ctx.r3.u32, done = Load32(camera + 52);
+// (name unconfirmed)
+H3_REPLACE_INT(8214BCF0, effect_inputs_update, {
+    uint32_t inputs = ctx.r3.u32, done = Load32(inputs + 52);
     // What is asked for, is available, and isn't done yet
-    uint32_t bits = Load32(camera + 56) & ~done & ctx.r4.u32;
+    uint32_t bits = Load32(inputs + 56) & ~done & ctx.r4.u32;
     if ((bits & 2) != 0)
     {
         uint32_t time = objects::TlsSlot(ctx, 188);
@@ -542,18 +543,18 @@ H3_REPLACE_INT(8214BCF0, camera_update_cached_values, {
         // Two values straight from the source
         if ((bits & 0x30) != 0)
         {
-            uint32_t source = Load32(camera + 8);
-            Store32(camera + 28, Load32(source + 44));
-            Store32(camera + 32, Load32(source + 48));
+            uint32_t source = Load32(inputs + 8);
+            Store32(inputs + 28, Load32(source + 44));
+            Store32(inputs + 32, Load32(source + 48));
         }
         // Four more from the other source (452 is bits 2, 6, 7 and 8)
         if ((bits & 452) != 0)
         {
-            uint32_t source = Load32(camera);
-            Store32(camera + 20, Load32(source + 28));
-            StoreFloat(camera + 36, Single(double(int32_t(Load32(source + 40)))));
-            Store32(camera + 40, Load32(source + 32));
-            Store32(camera + 44, Load32(source + 36));
+            uint32_t source = Load32(inputs);
+            Store32(inputs + 20, Load32(source + 28));
+            StoreFloat(inputs + 36, Single(double(int32_t(Load32(source + 40)))));
+            Store32(inputs + 40, Load32(source + 32));
+            Store32(inputs + 44, Load32(source + 36));
         }
         // And the time within the current second, which repeats
         if ((bits & 2) != 0)
@@ -561,16 +562,16 @@ H3_REPLACE_INT(8214BCF0, camera_update_cached_values, {
             uint32_t time = objects::TlsSlot(ctx, 188);
             int32_t ticks = int16_t(Load16(time + 4)), now = int32_t(Load32(time + 12));
             double scale = Real(time + 8);
-            Store32(camera + 52, done | bits);
+            Store32(inputs + 52, done | bits);
             // What is left of the ticks after whole seconds are taken away
             int32_t within = now - (now / ticks) * ticks;
             ppc::FlushModeOff flushModeOff(ctx);
-            StoreFloat(camera + 16, Single(Single(double(within)) * scale));
-            return camera;
+            StoreFloat(inputs + 16, Single(Single(double(within)) * scale));
+            return inputs;
         }
     }
-    Store32(camera + 52, done | bits);
-    return camera;
+    Store32(inputs + 52, done | bits);
+    return inputs;
 })
 
 // Goes back to the previous of two render settings that were saved together.
@@ -638,7 +639,7 @@ H3_REPLACE_INT(821644B8, render_object_part_add, {
 // Forgets every ripple on the water, and three values the renderer remembers with them.
 //   In:  nothing ("interaction ripples": 128 entries of 40 bytes)
 // (name unconfirmed)
-H3_REPLACE_INT(8244ACE8, water_ripples_reset, {
+H3_REPLACE_INT(8244ACE8, water_ripples_initialize_for_new_map, {
     uint32_t entries = objects::TlsSlot(ctx, 480);
     if (entries != 0)
     {
@@ -727,7 +728,7 @@ H3_REPLACE_INT(8244D778, scripted_exposure_set, {
     // 2 to the power of the stops. (The game's power function takes f1 and f2)
     ctx.f1.f64 = ppc::LoadDouble(0x82001258);  // 2.0
     ctx.f2.f64 = stops;
-    sub_82098C90(ctx, base);
+    Call(ctx, base, sub_82098C90);
     h3::GuestRef<float>(objects::TlsSlot(ctx, 224) + 4) = float(ctx.f1.f64);
     return ctx.r3.u32;
 })
@@ -883,6 +884,7 @@ H3_REPLACE_INT(8219B2A0, render_frame_record_start, {
     // Read everything first and then store it, as the original does
     uint32_t a = Load32(0x828A1ECC), b = Load32(0x828A1ED4), c = Load32(0x828A1ED0), d = Load32(0x828A1ED8), e = Load32(0x828A1EDC);
     uint32_t f = Load32(0x8274B79C);
+    // (the first 1 says that the rest is filled in)
     Store32(record, 1);
     Store32(record + 12, a);
     Store32(record + 4, f);
@@ -992,7 +994,7 @@ H3_REPLACE_INT(8244D4B0, texture_camera_set_view, {
         Store32(probe + 76 + i, Load32(ctx.r6.u32 + i));
     // Then the field of view, which is still in f1
     ctx.r3.u64 = 0;
-    sub_8244D370(ctx, base);
+    Call(ctx, base, sub_8244D370);
     return ctx.r3.u32;
 })
 
@@ -1152,7 +1154,7 @@ H3_REPLACE_INT(82457368, render_object_add_textures, {
     // Set the registers by hand: when the call fails, the answer is what it leaves in r7
     ctx.r7.u64 = 0;
     ctx.r3.u64 = 0x830F5D70;  // tables for drawing: entries, and how many
-    sub_824572C8(ctx, base);
+    Call(ctx, base, sub_824572C8);
     uint32_t entry = ctx.r3.u32;
     if (entry == 0)
         return ctx.r7.u32;

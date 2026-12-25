@@ -8,9 +8,12 @@
 #include "guest_call.h"
 #include "objects/object_reads.h"
 #include "replace.h"
+#include "types/string_names.h"
 
 #include <cstdint>
 #include <optional>
+
+namespace names = h3::native::names;  // the game's own names for parts, animations and values
 
 PPC_EXTERN_FUNC(sub_82082070);  // csstrncpy
 PPC_EXTERN_FUNC(sub_82084740);  // data_iterator_next
@@ -25,7 +28,7 @@ PPC_EXTERN_FUNC(sub_8208FCD0);  // string_begins_with
 PPC_EXTERN_FUNC(sub_8208FD80);  // string_copy_part
 PPC_EXTERN_FUNC(sub_820E61D0);
 PPC_EXTERN_FUNC(sub_82112470);  // object_is_affected_by_phantom_volumes
-PPC_EXTERN_FUNC(sub_82147618);  // D3D_Kick
+PPC_EXTERN_FUNC(sub_82147618);  // device_begin_command_part
 PPC_EXTERN_FUNC(sub_82189498);
 PPC_EXTERN_FUNC(sub_821AAF98);  // string_length_256
 PPC_EXTERN_FUNC(sub_821BB730);  // object_physics_body_create
@@ -304,7 +307,7 @@ H3_REPLACE_INT(8208B1E0, controller_update_look_setting, {
     // Find the player's menu, then the widget 669 in it, and take its value. Without them it is 0
     uint32_t result = Call(ctx, base, sub_8208B288, user);
     if (result != 0)
-        result = Call(ctx, base, sub_8248BFA0, result, 0u, 669u);
+        result = Call(ctx, base, sub_8248BFA0, result, 0u, names::kTitle);
     if (result != 0)
         value = Load32(result + 112);
     Store32(0x828C4934 + (user == 255 ? 4 : user) * 4, value);

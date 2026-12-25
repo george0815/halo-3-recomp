@@ -333,9 +333,10 @@ H3_REPLACE_INT(8216F008, device_set_blend_color, {
     return device;
 })
 
-// Bits 23 to 29 of +11844, where the device keeps blend settings. It changes no register.
-// (name unconfirmed: what the bits are isn't known)
-H3_REPLACE_INT(82146A98, device_set_saved_bits_11844, {
+// Keeps how sharp textures shall be that are seen from the side (bits 23 to 29 of +11844). It changes no register: see
+// textures_set_sharpness, which does.
+// (name unconfirmed)
+H3_REPLACE_INT(82146A98, device_save_texture_sharpness, {
     uint32_t device = ctx.r3.u32;
     Store32(device + 11844, Insert(Load32(device + 11844), ctx.r4.u32, 23, 2, 8));
     return device;

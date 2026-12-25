@@ -12,12 +12,15 @@
 #include "guest_call.h"
 #include "objects/object_reads.h"
 #include "replace.h"
+#include "types/string_names.h"
 
 #include <bit>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
 #include <optional>
+
+namespace names = h3::native::names;  // the game's own names for parts, animations and values
 
 PPC_EXTERN_FUNC(sub_82119DE8);  // bit_set_lowest: the first set bit of a mask
 PPC_EXTERN_FUNC(sub_82330758);  // update_phase_choose: the least loaded phase for a period
@@ -28,9 +31,9 @@ PPC_EXTERN_FUNC(sub_820F8500);  // sound_class_get
 PPC_EXTERN_FUNC(sub_820AC748);  // object_try_and_get_and_verify_type
 PPC_EXTERN_FUNC(sub_821F66E0);  // sound_permutation_envelope_get
 PPC_EXTERN_FUNC(sub_8223DFF8);  // sound_permutation_get_duration: a sound's length
-PPC_EXTERN_FUNC(sub_820DA2E8);  // weapon_overcharge_part
+PPC_EXTERN_FUNC(sub_820DA2E8);  // unit_get_boost
 PPC_EXTERN_FUNC(sub_82143A28);  // fmod
-PPC_EXTERN_FUNC(sub_82372970);  // object_get_facing_vector_by_type
+PPC_EXTERN_FUNC(sub_82372970);  // scout_get_steering
 
 namespace
 {
@@ -65,7 +68,7 @@ namespace
     constexpr uint32_t kPitchScale = 0x8202AF7C;  // 30.0
     constexpr uint32_t kRealThousandth = 0x8203AA78;  // 0.001
     constexpr uint32_t kSoundPlayback = 0x827E3640;  // the file with what is known about all sounds; +4 which way its numbers are stored
-    constexpr uint32_t kRecords300 = 0x8279D458;  // the three kinds of animation states, 300 bytes for each: +52 where in the data
+    constexpr uint32_t kRecords300 = 0x8279D458;  // the three mixing boards, 300 bytes each; see types/mixing_boards.h
 
     uint32_t ObjectData(const StoreOverlay& memory, const PPCContext& ctx, uint32_t object)
     {
@@ -394,7 +397,7 @@ H3_REPLACE_STORES(821FFD40, sound_speaker_animate, {
 //   In:  r3 state; r4 object; r5 name; r6 where to put it
 //   Out: r3 = 1, or 0 when it doesn't know the name
 // (name unconfirmed)
-H3_REPLACE_STORES(823727B8, object_get_function_value, {
+H3_REPLACE_STORES(823727B8, plane_get_function_value, {
     if (ppc::FlushModeOn())
         return std::nullopt;
     StoreOverlay memory(stores);
@@ -413,16 +416,16 @@ H3_REPLACE_STORES(823727B8, object_get_function_value, {
     // The names are numbers here ("string ids"). Each has its own place
     switch (ctx.r5.s32)
     {
-    case 571:
+    case names::kEnginePower:
         return copy(state + 4);
-    case 556:
+    case names::kHover:
         return copy(state + 16);
-    case 1187:
+    case names::kGearPosition:
         return copy(state + 20);
-    case 764:
+    case names::kAntiGravityStrength:
         return memory.Load32(definition + 64) != kNone ? copy(data + 1108) : 1u;
-    // How much is its weapon charged?
-    case 554:
+    // How strongly does it boost?
+    case names::kWingtipContrail:
     {
         Call(ctx, base, sub_820DA2E8, object);
         // Times the scale that the definition gives
@@ -433,13 +436,14 @@ H3_REPLACE_STORES(823727B8, object_get_function_value, {
         return 1;
     }
     // This one is worked out below
-    case 765:
+    case names::kAntiGravityEnginePosition:
         break;
     // Any other name isn't known here
     default:
         return 0;
     }
     // 765: how far has a part turned that goes round all the time?
+    // (+824: the settings of an alien scout in its tag)
     uint32_t wheel = memory.Load32(definition + 824);
     double speed = real(wheel + 60);
     // It doesn't turn

@@ -15,7 +15,7 @@
 #include <cstring>
 #include <optional>
 
-PPC_EXTERN_FUNC(sub_820807A0);  // game_globals_option_304_active
+PPC_EXTERN_FUNC(sub_820807A0);  // game_is_playback
 PPC_EXTERN_FUNC(sub_82082070);  // csstrncpy
 PPC_EXTERN_FUNC(sub_82085528);  // datum_delete
 PPC_EXTERN_FUNC(sub_8208A4C8);
@@ -40,7 +40,7 @@ PPC_EXTERN_FUNC(sub_82129AA8);  // sound_set_class_byte
 PPC_EXTERN_FUNC(sub_82137990);
 PPC_EXTERN_FUNC(sub_82137AA8);
 PPC_EXTERN_FUNC(sub_82137B38);
-PPC_EXTERN_FUNC(sub_82147618);  // D3D_Kick
+PPC_EXTERN_FUNC(sub_82147618);  // device_begin_command_part
 PPC_EXTERN_FUNC(sub_821963B0);
 PPC_EXTERN_FUNC(sub_821AB440);  // utf8_string_to_wide
 PPC_EXTERN_FUNC(sub_821BBB58);  // object_rebuild_physics
@@ -219,6 +219,7 @@ H3_REPLACE_INT(821378B8, looping_sound_release, {
 // (name unconfirmed)
 H3_REPLACE_INT(820D5140, actor_find_command_script, {
     uint32_t actor = ctx.r3.u32, script = ctx.r4.u32, create = ctx.r5.u32;
+    // Its records hang on one another: +12 which script, +16 the next one
     for (uint32_t handle = Load32(Actor(ctx, actor) + 2688); handle != kNone;)
     {
         uint32_t element = TlsElement(ctx, tls::kCommandScripts, handle, 392);
@@ -229,6 +230,7 @@ H3_REPLACE_INT(820D5140, actor_find_command_script, {
     // There is none
     if (!True(create))
         return kNone;
+    // Make one, and mark it as not begun
     uint32_t handle = Call(ctx, base, sub_824FBC70, actor, kNone, script);
     if (handle != kNone)
         Store8(TlsElement(ctx, tls::kCommandScripts, handle, 392) + 20, 0);
@@ -296,11 +298,11 @@ H3_REPLACE_INT(8208EA58, local_user_profiles_update, {
     return result;
 })
 
-// Decides whether an actor should give up the place it shoots from.
-//   In:  r3 actor {+1488 the place}; r4 passed on
+// Whether an actor wants to avoid an enemy or a danger, because of which it can't stay where it is.
+//   In:  r3 actor {+1488 the place it shoots from}; r4 passed on
 //   Out: r3 = 3 (yes) or 0
-// (name unconfirmed)
-H3_REPLACE_INT(820C3578, actor_should_leave_firing_position, {
+// (name from the game's own list of behaviors: "avoid")
+H3_REPLACE_INT(820C3578, behavior_avoid_wants, {
     uint32_t actor = ctx.r3.u32, argument = ctx.r4.u32;
     GuestFrame frame(ctx, base, 48);
     // Three answers, one byte each

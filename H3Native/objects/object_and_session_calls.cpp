@@ -8,6 +8,7 @@
 #include "guest_call.h"
 #include "objects/object_reads.h"
 #include "replace.h"
+#include "types/behavior_names.h"
 
 #include <cmath>
 #include <cstdint>
@@ -61,6 +62,7 @@ PPC_EXTERN_FUNC(sub_8258F280);  // strncmp
 
 namespace
 {
+    namespace behaviors = h3::native::behaviors;  // the numbers of what AI characters do
     namespace objects = h3::native::objects;
     namespace ppc = h3::native::cseries::ppc;
     namespace tls = h3::native::game::tls;
@@ -157,11 +159,11 @@ namespace
     }
 }
 
-// Moves a biped's short timer on.
-//   In:  r3 object
+// Each tick while a character gets into a vehicle: during the first fifth of a second, its weight pushes the vehicle.
+//   In:  r3 unit
 //   Out: r3 = 1
-// (name unconfirmed: what the timer is for isn't known)
-H3_REPLACE_INT(82378C68, biped_timer_update, {
+// (the game's own name for it, except for the last word; see types/motor_names.h)
+H3_REPLACE_INT(82378C68, action_vehicle_enter_update, {
     ppc::FlushModeOff flushModeOff(ctx);
     uint32_t object = ctx.r3.u32, header = Header(ctx, object), data = Load32(header + 12);
     // Type 0 is a biped; others don't have the timer
@@ -177,7 +179,7 @@ H3_REPLACE_INT(82378C68, biped_timer_update, {
     return 1;
 })
 
-// Chooses how an actor treats its target: 0 no choice, 1 or 2.
+// Chooses how an actor treats its target: 0 without a target, else 1 or 2.
 //   In:  r3 actor {+48 target}
 //   Out: r3 is what sub_820CBA08 (which chooses) left; +1448 = the choice
 // (name unconfirmed: what is chosen isn't known)
@@ -193,9 +195,8 @@ H3_REPLACE_INT(82505078, actor_choice_update, {
     GuestFrame frame(ctx, base, 80);
     uint32_t choice = frame.Address(0);
     uint32_t result = Call(ctx, base, sub_820CBA08, choice, uint32_t(int32_t(int16_t(target))), c, b, 1u, a);
-    // Only an answer of kind 2 counts; the byte at +20 says which of the two it is
-    if (Load16(choice) == 2)
-        Store16(actor + 1448, Load8(choice + 20) != 0 ? 2 : 1);
+    // 2 only for an answer of kind 2 that has the byte at +20 set. Everything else is 1
+    Store16(actor + 1448, Load16(choice) == 2 && Load8(choice + 20) != 0 ? 2 : 1);
     return result;
 })
 
@@ -226,13 +227,13 @@ H3_REPLACE_INT(822B24C8, collision_tree_test, {
     return int32_t(Load32(out)) > 0 || int32_t(Load32(out + 2052)) > 0 || int32_t(Load32(out + 4104)) > 0 ? 1u : 0u;
 })
 
-// Puts a unit's aiming back to its start, in three of its states only.
+// The usual animation of a character on the ground is over. If it was that of landing: it has landed now.
 //   In:  r3 unit
 //   Out: r3 = 1 when that was done, else 0
-// (name unconfirmed)
-H3_REPLACE_INT(82382198, unit_aiming_reset, {
+// (the game's own name for it, except for the last word; see types/motor_names.h)
+H3_REPLACE_INT(82382198, motor_task_biped_ground_default_ended, {
     uint32_t unit = ctx.r3.u32, state = Load32(Call(ctx, base, sub_82102240, unit) + 4);
-    // In others there is nothing to do. (These are numbers of names: ways of moving)
+    // 32 "land_soft", 33 "land_hard", 712 "leap_land". With others there is nothing to do
     if (state != 32 && state != 33 && state != 712)
         return 0;
     uint32_t data = Data(ctx, unit), part = data + uint32_t(Short(data + 358));
@@ -269,7 +270,7 @@ H3_REPLACE_INT(823B2060, network_session_get_parameter_20404, {
 // (name unconfirmed)
 H3_REPLACE_INT(823C0E60, network_peer_is_usable, {
     uint32_t peer = ctx.r3.u32;
-    constexpr uint32_t kPeers = 0x82809E78;  // the devices (memory cards, hard disk), 36 bytes each
+    constexpr uint32_t kPeers = 0x82809E78;  // the players of a network game, 36 bytes each from +192
     // Is the network code up at all?
     bool up = Load8(kPeers + 953) != 0;
     for (uint32_t i = 0; i < 16; ++i)
@@ -488,7 +489,7 @@ H3_REPLACE_INT(82355E10, unit_request_animation, {
 //   Out: r3 = the id's address, or 0 without a session
 // (name unconfirmed)
 H3_REPLACE_INT(823C24E0, network_peer_get_session_id, {
-    constexpr uint32_t kPeers = 0x82809E78;  // the devices (memory cards, hard disk), 36 bytes each
+    constexpr uint32_t kPeers = 0x82809E78;  // the players of a network game, 36 bytes each from +192
     // The network code isn't up
     if (Load8(kPeers + 953) == 0)
         return 0;
@@ -565,22 +566,23 @@ H3_REPLACE_INT(82464A28, rasterizer_chain_delete2, {
     return DeleteFrom(ctx, base, 568, sub_82464A28, sub_82085528);
 })
 
-// Whether an actor reacts to something it has noticed; not while it is busy with behavior 27.
-//   In:  r3 actor {+20 unit, +60 whether it may react, +1168 what it has noticed}
-//   Out: r3 = 3 (it does) or 0
-// (name unconfirmed)
-H3_REPLACE_INT(82573A60, actor_stimulus_react_unless_busy, {
-    uint32_t handle = ctx.r3.u32, actor = Actor(ctx, handle), kind = uint32_t(Short(actor + 1168));
-    // It has noticed nothing, or its body is still reacting to something else
-    if (kind == kNone || True(Call(ctx, base, sub_823559C8, Load32(actor + 20))))
+// Whether a flood creature that is a tank wants to become something else. Not while it is about to hit somebody.
+// The three forms are 0 (shoots), 1 (tank) and 2 (sneaks). Changing into 2 begins right here.
+//   In:  r3 actor {+20 unit, +60 it is time to decide, +1166 passed on, +1168 into which form, or -1}
+//   Out: r3 = 3 or 0
+// (name from the game's own list of behaviors: "tank_morph")
+H3_REPLACE_INT(82573A60, behavior_tank_morph_wants, {
+    uint32_t handle = ctx.r3.u32, actor = Actor(ctx, handle), form = uint32_t(Short(actor + 1168));
+    // It doesn't want to change, or its body is busy with something else
+    if (form == kNone || True(Call(ctx, base, sub_823559C8, Load32(actor + 20))))
         return 0;
-    // It is busy with behavior 27
-    if (int16_t(Call(ctx, base, sub_820AE5E0, handle, 27u)) != -1)
+    // It is about to hit somebody
+    if (int16_t(Call(ctx, base, sub_820AE5E0, handle, behaviors::kMeleeCharge)) != -1)
         return 0;
-    if (kind < 2)
+    if (form < 2)
         return Load8(actor + 60) != 0 ? 3u : 0u;
-    // Kind 2 isn't a behavior: only pass it on
-    if (kind == 2)
+    // Into one that sneaks: this needs no behavior of its own
+    if (form == 2)
         Call(ctx, base, sub_8250B490, handle, 2u, uint32_t(Load8(actor + 1166)), 1u);
     return 0;
 })

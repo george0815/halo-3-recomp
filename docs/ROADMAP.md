@@ -272,8 +272,9 @@ subsystems with the best references first.
       leaves out what depends on asynchronous load timing (effects, HUD,
       a few object fields). Sierra 117: fresh replays match on every tick
 - [x] Deterministic replays: saved films replay the same game from the
-      same inputs. A per-tick checksum of the game state (the 4 MB game
-      state block and the object/AI data arrays) from the recompiled
+      same inputs. A per-tick checksum of the game state (the 4 MB block
+      with the players, objects, lights and effects; the AI's own tables
+      are outside it, see `H3_STATE_HASH_TABLES`) from the recompiled
       build, recorded once per film, is the reference; a replacement that
       changes any tick's checksum fails, at that tick
 - [x] Unmasked determinism (2026-12-09 to 2026-12-18): two replays of a film
@@ -293,12 +294,12 @@ subsystems with the best references first.
       speed in CI-style batch runs (`tools/films/run_film.sh`; masks and
       reference checksums per film). So far one film per campaign mission
       and one multiplayer film (Oddball, recorded with the 60 Hz fixes;
-      `tools/films/README.md`). In progress (2026-12-22): sounds that
-      start at a different tick depending on how fast the level loads.
-      Film tests now wait for sounds being read from disk and hold the
-      sound groups' fades until the level starts; Oddball with the
-      replacements on replays identically, on against off up to tick
-      2626. Then: the other films, and new references where needed
+      `tools/films/README.md`). Film tests wait for sounds being read
+      from disk and hold the sound groups' fades until the level starts,
+      so the loading speed no longer matters. **All nine campaign films
+      play the same with the replacements on and off** (2026-12-25:
+      683,259 ticks compared, no mask, 0 differ). To do: record the
+      reference checksums again from these runs, and more films per mission
 - [x] Function-level traces (2026-11-26): a recording build
       (`-DH3_RECORD_CALLS=ON`) saves guest memory at a few ticks per film
       and every function's distinct calls in those ticks

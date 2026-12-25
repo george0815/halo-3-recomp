@@ -43,7 +43,7 @@ PPC_EXTERN_FUNC(sub_82290EE0);  // matrix_apply_scenario_camera_point
 PPC_EXTERN_FUNC(sub_82291A38);
 PPC_EXTERN_FUNC(sub_822B1EF8);  // cylinder_test_point
 PPC_EXTERN_FUNC(sub_82361D58);  // unit_get_animation_end
-PPC_EXTERN_FUNC(sub_823B08F8);  // network_session_is_in_squad
+PPC_EXTERN_FUNC(sub_823B08F8);  // life_cycle_is_matchmaking
 PPC_EXTERN_FUNC(sub_823B0980);  // network_squad_get_start_error
 PPC_EXTERN_FUNC(sub_823B0B28);  // session_get_player_limit
 PPC_EXTERN_FUNC(sub_823B5178);  // network_session_get_film
@@ -336,25 +336,26 @@ H3_REPLACE_INT(82478FD0, saving_indicator_is_shown, {
     return int32_t(now - since) < 500 ? 1u : 0u;
 })
 
-// Finds a loaded sound bank (a file with many sounds) by its file's name.
-//   In:  r3 path of the file
-//   Out: r3 = the bank (264 bytes each), or 0
+// Finds a map in the short list of those that couldn't be copied from the disc to the hard disk. After three failures the game
+// gives up.
+//   In:  r3 path of the map's file
+//   Out: r3 = its entry {+0 the name, +256 when it failed last, +260 how often}, or 0
 // (name unconfirmed)
-H3_REPLACE_INT(821F46E8, sound_bank_find, {
+H3_REPLACE_INT(821F46E8, map_copy_failure_find, {
     uint32_t path = ctx.r3.u32;
     GuestFrame frame(ctx, base, 272);
     // Get the name out of the path, on the stack
     uint32_t name = frame.Address(0);
     Store8(name, 0);
     Call(ctx, base, sub_821F5CA8, path, name);
-    for (uint32_t bank = 0x829DB9C0; bank != 0x829DB9C0 + 8 * 264; bank += 264)
+    for (uint32_t entry = 0x829DB9C0; entry != 0x829DB9C0 + 8 * 264; entry += 264)
     {
         uint32_t i = 0;
         // Compare letter by letter, up to the first difference or the end (0)
-        while (Load8(name + i) != 0 && Load8(name + i) == Load8(bank + i))
+        while (Load8(name + i) != 0 && Load8(name + i) == Load8(entry + i))
             ++i;
-        if (Load8(name + i) == Load8(bank + i))
-            return bank;
+        if (Load8(name + i) == Load8(entry + i))
+            return entry;
     }
     return 0;
 })

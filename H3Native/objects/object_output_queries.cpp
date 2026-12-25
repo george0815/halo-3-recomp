@@ -12,14 +12,17 @@
 #include "guest_call.h"
 #include "objects/object_reads.h"
 #include "replace.h"
+#include "types/string_names.h"
 
 #include <cmath>
 #include <cstdint>
 #include <cstring>
 #include <optional>
 
+namespace names = h3::native::names;  // the game's own names for parts, animations and values
+
 PPC_EXTERN_FUNC(sub_8210DF38);  // object_group_index_get
-PPC_EXTERN_FUNC(sub_820DA2E8);  // weapon_overcharge_part: object real getter
+PPC_EXTERN_FUNC(sub_820DA2E8);  // unit_get_boost: object real getter
 PPC_EXTERN_FUNC(sub_8209A080);  // object_get_origin
 PPC_EXTERN_FUNC(sub_820EBA28);  // object_get_timer_fraction_remaining
 
@@ -187,12 +190,11 @@ H3_REPLACE_STORES(8209FF18, object_early_mover_transform_point, {
     return 1u;
 })
 
-// Gives a number of a machine or a control with a certain name (a door, a lift, a switch).
-//   In:  r3 object; r4 name (a string id); r6 where to put the number (0 to 1); r7 where to put whether it is above
-//        0
+// Gives a number of a device with a certain name (a door, a lift, a switch).
+//   In:  r3 object; r4 name (a string id); r6 where to put the number (0 to 1); r7 where to put whether it is above 0
 //   Out: r3 = 1, or 0 when it isn't one of these
-// (name unconfirmed)
-H3_REPLACE_STORES(82117260, object_get_export_function_value, {
+// (named after its place in the game's table of what objects consist of; see types/object_parts.md)
+H3_REPLACE_STORES(82117260, device_get_function_value, {
     uint32_t object = ctx.r3.u32, outValue = ctx.r6.u32, outPositive = ctx.r7.u32;
     int32_t function = int32_t(ctx.r4.u32);
     uint32_t data = objects::ObjectData(ctx, object);
@@ -203,15 +205,15 @@ H3_REPLACE_STORES(82117260, object_get_export_function_value, {
     switch (function)
     {
     // How far it is open or has moved
-    case 132:
+    case names::kPosition:
         value = Real(data + 372);
         break;
     // How much power it has
-    case 133:
+    case names::kPower:
         value = Real(data + 360);
         break;
     // How fast its power changes
-    case 504:
+    case names::kChangeInPower:
     {
         double amount = Real(data + 364);
         double scale = Real(tag + 252);
@@ -222,7 +224,7 @@ H3_REPLACE_STORES(82117260, object_get_export_function_value, {
         break;
     }
     // How fast it moves, by its definition or by a speed that was set
-    case 505:
+    case names::kChangeInPosition:
     {
         // This number is 0: there is nothing to give
         double amount = Real(data + 376);
@@ -255,7 +257,7 @@ H3_REPLACE_STORES(82117260, object_get_export_function_value, {
         break;
     }
     // Whether it is locked, or has no power
-    case 506:
+    case names::kLocked:
     {
         if (Real(data + 360) == zero)
             value = one;
@@ -279,7 +281,7 @@ H3_REPLACE_STORES(82117260, object_get_export_function_value, {
         break;
     }
     // How far a pause has gone, before it closes again
-    case 507:
+    case names::kDelay:
     {
         double seconds = Real(tag + 376);
         if (!(seconds > zero))
@@ -293,7 +295,7 @@ H3_REPLACE_STORES(82117260, object_get_export_function_value, {
         break;
     }
     // Whether it is not open yet
-    case 581:
+    case names::kLoop:
         value = Real(data + 372) > Real(kRealNineTenths) ? 0.0 : 1.0;
         break;
     default:
@@ -314,26 +316,27 @@ H3_REPLACE_STORES(82117260, object_get_export_function_value, {
     return 1u;
 })
 
-// Gives ten numbers about how an object is lit so that one sees it better: enemies in the dark, for example.
+// Gives the ten numbers that say how much damage an object does when it runs into something (its "collision damage"). A vehicle
+// that boosts can have other ones.
 //   In:  r3 object; r4 where to put them
 //   Out: r3 = 1, or 0 when there are none
 // (name unconfirmed)
-H3_REPLACE_STORES(82262000, object_get_lighting_reals, {
+H3_REPLACE_STORES(82262000, object_get_collision_damage_numbers, {
     uint32_t object = ctx.r3.u32, out = ctx.r4.u32;
     uint32_t header = objects::ObjectHeader(ctx, object);
     uint32_t data = objects::Load32(header + 12);
     uint32_t tag = objects::RawTagAddress(objects::Load32(data));
     const double zero = Real(kRealZero);
     uint32_t datum = objects::Load32(tag + 96);
-    // A unit can have a second set, for when it does something special
+    // A unit can have a second set, for while it boosts (+716: "boost collision damage")
     if (objects::ShiftBit(objects::Load8(header + 3)) & kUnitTypeMask)
     {
-        uint32_t alternate = objects::Load32(tag + 716);
-        if (alternate != objects::kNone)
+        uint32_t whileBoosting = objects::Load32(tag + 716);
+        if (whileBoosting != objects::kNone)
         {
             h3::native::Call(ctx, base, sub_820DA2E8, object);
             if (!(ctx.f1.f64 == zero))
-                datum = alternate;
+                datum = whileBoosting;
         }
     }
     // What isn't given is taken from the game's globals
@@ -733,7 +736,7 @@ H3_REPLACE_STORES(820E8710, object_animation_modes_resolve, {
     {
         int32_t value = int32_t(objects::Load32(found + 4));
         // 486 is "a weapon in each hand": that stays
-        if (value != -1 && value != 200 && mode1 != 486)
+        if (value != -1 && value != names::kAny && mode1 != names::kDual)
             mode1 = value;
     }
     stores.Store32(out + 4, uint32_t(mode1));
@@ -1103,11 +1106,10 @@ H3_REPLACE_STORES(82258740, object_get_damage_reaction, {
 })
 
 // Gives a number of a piece of equipment that has to do with time, with a certain name.
-//   In:  r3 object; r4 name (a string id); r6 where to put the number (0 to 1); r7 where to put whether it is above
-//        0
+//   In:  r3 object; r4 name (a string id); r6 where to put the number (0 to 1); r7 where to put whether it is above 0
 //   Out: r3 = 1, or 0 when it isn't one of these
-// (name unconfirmed)
-H3_REPLACE_STORES(820EC0F8, object_get_timer_function_value, {
+// (named after its place in the game's table of what objects consist of; see types/object_parts.md)
+H3_REPLACE_STORES(820EC0F8, equipment_get_function_value, {
     constexpr uint32_t kScale = 0x8203385C;  // 0.2
     uint32_t object = ctx.r3.u32, outValue = ctx.r6.u32, outFlag = ctx.r7.u32;
     int32_t function = int32_t(ctx.r4.u32);
@@ -1121,10 +1123,10 @@ H3_REPLACE_STORES(820EC0F8, object_get_timer_function_value, {
     };
     double value;
     // It appears: from 0 to 1
-    if (function == 529)
+    if (function == names::kAge)
         value = Single(seconds(372) * Real(kScale));
     // It disappears: from 0 to 1 at the end of its time
-    else if (function == 530)
+    else if (function == names::kDeath)
     {
         // Its definition says how long it takes
         uint32_t tag = DefinitionTag(ctx, object);
@@ -1154,14 +1156,14 @@ H3_REPLACE_STORES(820EC0F8, object_get_timer_function_value, {
     return 1u;
 })
 
-// Gives the one number a weapon has besides the usual ones: 1 or 0.
+// Gives the one number that a creature has besides the usual ones: 1 or 0.
 //   In:  r3 object; r4 name (a string id); r6 where to put the number; r7 where to put whether it is above 0
 //   Out: r3 = 1, or 0 when it is another name
-// (name unconfirmed)
-H3_REPLACE_STORES(820E4F78, object_get_flag_function_value, {
+// (named after its place in the game's table of what objects consist of; see types/object_parts.md)
+H3_REPLACE_STORES(820E4F78, creature_get_function_value, {
     uint32_t object = ctx.r3.u32, outValue = ctx.r6.u32, outFlag = ctx.r7.u32;
     // Only this one name is known here
-    if (int32_t(ctx.r4.u32) != 1185)
+    if (int32_t(ctx.r4.u32) != names::kShooting)
         return 0u;
     double zero = Real(kRealZero), one = Real(kRealOne);
     uint32_t data = objects::ObjectData(ctx, object);
@@ -1485,11 +1487,12 @@ namespace
 
 namespace
 {
-    // How an object is turned, seen from the one that it is on. Two functions do this
-    uint32_t RelativeFacingVector(const PPCContext& ctx, GuestStores& stores, Run run, uint32_t object, uint32_t out)
+    // Turns the way the driver steers (+496, as seen from where the driver looks) into how that is seen from the vehicle. Two
+    // functions below do this
+    uint32_t SteeringFromBody(const PPCContext& ctx, GuestStores& stores, Run run, uint32_t object, uint32_t out)
     {
         uint32_t data = objects::ObjectData(ctx, object);
-        // Two flat directions, both one long: where it should look, and where it looks
+        // Two flat directions, both one long: where the driver looks, and where the vehicle points
         double ax = Real(data + 400), ay = Real(data + 404);
         Normalize2(ax, ay);
         double fx = Real(data + 96), fy = Real(data + 100);
@@ -1499,7 +1502,7 @@ namespace
         double fyAx = Single(fy * ax);
         double c = Single(fy * ay + cxAx);
         double s = Single(ay * fx - fyAx);
-        // Turn the vector by that angle
+        // Turn the way of the stick by that angle
         double p0 = Real(data + 496), p1 = Real(data + 500);
         WatchOut(stores, run, out, 12);
         stores.Store32(out + 8, objects::FloatRegisterBits(objects::Load32(data + 504)));
@@ -1509,33 +1512,34 @@ namespace
     }
 }
 
-// Gives how a biped wants to move, as seen from where its body looks: it may look elsewhere than it aims.
-//   In:  r3 biped {+96 where its body looks, +400 where it wants to look, +496 how it wants to move}; r4 where to
-//        put it
+// Gives how the driver of a vehicle that hovers steers, as seen from where the vehicle points: the driver may look elsewhere, and
+// "forward" is where the driver looks.
+//   In:  r3 vehicle {+96 where it points, +400 where the driver looks, +496 how the driver steers}; r4 where to put it (three
+//        numbers)
 //   Out: r3 as it came
-// (name unconfirmed)
-H3_REPLACE_STORES(82367060, object_get_relative_facing_vector, {
-    return RelativeFacingVector(ctx, stores, run, ctx.r3.u32, ctx.r4.u32);
+// (name after what it does; the steps of alien scouts and guardians ask it)
+H3_REPLACE_STORES(82367060, vehicle_get_steering_from_body, {
+    return SteeringFromBody(ctx, stores, run, ctx.r3.u32, ctx.r4.u32);
 })
 
-// The same, but for a certain kind of biped only forward and back count.
-//   In:  r3 biped; r4 where to put it
+// Gives how the driver of an alien scout (such as a Ghost) steers. One kind of them can only go forward and back.
+//   In:  r3 vehicle {+496 how the driver steers: forward, to the side, up}; r4 where to put it (three numbers)
 //   Out: r3 as it came
-// (name unconfirmed)
-H3_REPLACE_STORES(82372970, object_get_facing_vector_by_type, {
+// (name after what it does; the kind of vehicle is known from vehicle_step, 0x820F1B88, and from its tag)
+H3_REPLACE_STORES(82372970, scout_get_steering, {
     uint32_t object = ctx.r3.u32, out = ctx.r4.u32;
     uint32_t data = objects::ObjectData(ctx, object);
     uint32_t definition = objects::RawTagAddress(objects::Load32(data + 0));
-    // All other kinds
+    // Its tag says which kind of scout it is (4 is the last one). All others can go to the side
     if (objects::Load8(objects::Load32(definition + 824) + 40) != 4)
-        return RelativeFacingVector(ctx, stores, run, object, out);
+        return SteeringFromBody(ctx, stores, run, object, out);
     WatchOut(stores, run, out, 12);
     h3::native::cseries::StoreOverlay memory(stores);
     uint32_t zero = objects::FloatRegisterBits(objects::Load32(kRealZero));
     memory.Store32(out + 0, memory.Load32(data + 496));
     memory.Store32(out + 4, memory.Load32(data + 500));
     uint32_t z = memory.Load32(data + 504);
-    // Nothing to the side
+    // This kind can't go to the side
     memory.Store32(out + 4, zero);
     memory.Store32(out + 8, z);
     return object;

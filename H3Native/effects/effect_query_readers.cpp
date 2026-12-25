@@ -11,11 +11,14 @@
 #include "guest_call.h"
 #include "objects/object_reads.h"
 #include "replace.h"
+#include "types/string_names.h"
 
 #include <cmath>
 #include <cstdint>
 #include <cstring>
 #include <optional>
+
+namespace names = h3::native::names;  // the game's own names for parts, animations and values
 
 PPC_EXTERN_FUNC(sub_82098C90);  // pow
 PPC_EXTERN_FUNC(sub_8209B148);  // acos: arc cosine
@@ -24,7 +27,7 @@ PPC_EXTERN_FUNC(sub_820F5268);  // game_engine_is_running
 PPC_EXTERN_FUNC(sub_821031D8);  // unit_child_iterator_next: a unit iterator's next
 PPC_EXTERN_FUNC(sub_82153458);
 PPC_EXTERN_FUNC(sub_821E15F0);  // session_seconds_get
-PPC_EXTERN_FUNC(sub_8234ACB0);  // weapon_is_unavailable
+PPC_EXTERN_FUNC(sub_8234ACB0);  // weapon_has_ammo
 
 namespace
 {
@@ -92,12 +95,12 @@ namespace
         uint32_t place = Load32(Load32(Load32(buffers + 112) + 68) + index * 24 + 8), shift = Load32(buffers + 60) & 63;
         return shift < 32 ? place << shift : 0;
     }
-    bool DrivenMachine(const PPCContext& ctx, uint32_t object)  // 82274E20
+    bool ItemIsHeld(const PPCContext& ctx, uint32_t object)  // 82274E20
     {
         if (object == kNone)
-            // 0xC has bits 2 and 3 on: is its type one of those two?
             return false;
         uint32_t data = Data(ctx, object);
+        // 0xC has bits 2 and 3 on: is its type one of those two, a weapon or equipment? And is it in a hand (1) or put away (2)?
         return (objects::ShiftBit(uint32_t(Byte(data + 154))) & 0xC) != 0 && Load8(data + 353) != 0;
     }
 }
@@ -443,22 +446,22 @@ H3_REPLACE_INT(82261FA0, biped_is_crouched, {
     return mode == 4 || mode == 5 ? 1u : 0u;
 })
 
-// Tells whether an object of type 2 or 3 (weapon or equipment) has the byte at +353 set.
-//   In:  r3 object handle, or NONE
+// Whether somebody has this weapon or piece of equipment, in a hand or put away.
+//   In:  r3 item, or NONE {+353 0 on its own, 1 in a hand, 2 put away}
+//   Out: r3 = 1 or 0
+// (name after what it does)
+H3_REPLACE_INT(82274E20, item_is_held, { return ItemIsHeld(ctx, ctx.r3.u32) ? 1u : 0u; })
+
+// Whether a weapon is empty and nobody has it: then it is garbage, and can be taken away.
+//   In:  r3 object handle
 //   Out: r3 = 1 or 0
 // (name unconfirmed)
-H3_REPLACE_INT(82274E20, item_has_flag_byte_353, { return DrivenMachine(ctx, ctx.r3.u32) ? 1u : 0u; })
-
-// Tells whether a weapon can be picked up.
-//   In:  r3 object handle
-//   Out: r3 = 1 when it is a weapon, isn't unavailable, and its byte at +353 isn't set
-// (name unconfirmed)
-H3_REPLACE_INT(82275580, weapon_lies_free, {
+H3_REPLACE_INT(82275580, weapon_is_empty_and_free, {
     uint32_t object = ctx.r3.u32;
-    // Type 2 is a weapon
+    // Type 2 is a weapon. (sub_8234ACB0: has it anything left to shoot with?)
     if (Load8(Header(ctx, object) + 3) != 2 || (Call(ctx, base, sub_8234ACB0, object) & 0xFF) != 0)
         return 0;
-    return DrivenMachine(ctx, object) ? 0u : 1u;
+    return ItemIsHeld(ctx, object) ? 0u : 1u;
 })
 
 // Tells whether this is a multiplayer game with teams.
@@ -493,7 +496,7 @@ H3_REPLACE_INT(8228EFF0, object_has_animation, {
     // Arguments that don't fit in registers go on the stack: where to put the answer
     h3::GuestRef<uint32_t>(buffer.Address(4)) = handle;  // the stack argument
     // 226 means "any" for the two kinds in between
-    Call(ctx, base, sub_820E84A8, ctx.r3.u32, ctx.r4.u32, 226u, 226u, ctx.r7.u32, 0u, buffer.Address(48), buffer.Address(32));
+    Call(ctx, base, sub_820E84A8, ctx.r3.u32, ctx.r4.u32, names::kCurrent, names::kCurrent, ctx.r7.u32, 0u, buffer.Address(48), buffer.Address(32));
     // A negative index means it wasn't found
     return Short(handle + 2) >= 0 ? 1u : 0u;
 })
@@ -521,11 +524,12 @@ H3_REPLACE_FLOAT(82292E38, scripted_field_of_view_get, {
     return float(Single(Single(to - from) * Part(Single(time / length)) + from));
 })
 
-// Asks sub_82153458 something about the graphics device.
+// Gives from where a scripted camera looks.
 //   In:  r3 passed along
-//   Out: r3 = 2 when it answers NONE, else 0
-// (name unconfirmed: what it asks isn't known)
-H3_REPLACE_INT(822930A8, device_state_unless_lost, { return Call(ctx, base, sub_82153458, ctx.r3.u32) == kNone ? 2u : 0u; })
+//   Out: r3 = 2 (from a place of its own), or 0 when it is bound to a living character or a vehicle that still exists: through its
+//        eyes
+// (name unconfirmed)
+H3_REPLACE_INT(822930A8, scripted_camera_get_perspective, { return Call(ctx, base, sub_82153458, ctx.r3.u32) == kNone ? 2u : 0u; })
 
 // Tells whether the director (what decides the camera) has nothing to do (+336).
 //   In:  r3 director

@@ -244,11 +244,13 @@ H3_REPLACE_INT(820F8688, sound_get_playback, {
 // (name unconfirmed)
 H3_REPLACE_INT(8223E0F0, sound_permutation_reference_valid, {
     uint32_t sound = ctx.r3.u32;
+    // No sound has no recordings
     if (sound == kNone)
         return 0u;
     int32_t pitchRange = int8_t(uint8_t(GuestRef<uint8_t>(ctx.r4.u32)));
     if (pitchRange < 0)
         return 0u;
+    // Our own copy of the sound's tag. Without it the original decides
     const auto* tag = h3::native::tags::TagBySlotOf<host::sound_tag>(sound & 0xFFFF);
     if (!tag)
         return std::nullopt;
@@ -258,6 +260,7 @@ H3_REPLACE_INT(8223E0F0, sound_permutation_reference_valid, {
     int32_t permutation = int8_t(uint8_t(GuestRef<uint8_t>(ctx.r4.u32 + 1)));
     if (permutation < 0)
         return 0u;
+    // How many recordings does this pitch range have? That is in one large tag for all sounds of the map
     const host::sound_cache_file_gestalt_tag* gestalt = SoundGestalt();
     if (!gestalt)
         return std::nullopt;

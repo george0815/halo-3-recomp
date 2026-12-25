@@ -141,7 +141,7 @@ H3_REPLACE_STORES(820CBDB0, ai_group_iterator_next, {
 //        +1432 now}
 //   Out: r3 is what the original leaves there
 // (name unconfirmed: +1428 may be about something else that follows the state)
-H3_REPLACE_STORES(820AFBC8, actor_alertness_update, {
+H3_REPLACE_STORES(820AFBC8, actor_alertness_drift, {
     ppc::FlushModeOff flushModeOff(ctx);
     StoreOverlay memory(stores);
     auto real = [&](uint32_t address) { return double(memory.LoadFloat(address)); };
@@ -253,15 +253,16 @@ H3_REPLACE_STORES(820CED68, path_edge_cross, {
     bool blocked = true;
     if ((found & 0xFFFF) != 0xFFFF)
     {
-        // The flags of the sector
-        int32_t flags = int16_t(memory.Load16(memory.Load32(bsp + 4) + uint32_t(int32_t(int16_t(uint16_t(found))) * 8)));
+        // The sector: {(short) its flags, +2 (short) the first of what can close it, ..}
+        const uint32_t entry = memory.Load32(bsp + 4) + uint32_t(int32_t(int16_t(uint16_t(found))) * 8);
+        int32_t flags = int16_t(memory.Load16(entry));
         if ((flags & 0x8001) != 0)
         {
             blocked = false;
             // A sector with this flag can be closed, by a door for example: ask whether it is now
             if ((flags & 2) != 0)
             {
-                result = Call(ctx, base, sub_8250B318, found >> 16, bsp);
+                result = Call(ctx, base, sub_8250B318, found >> 16, bsp, entry);
                 blocked = (result & 0xFF) != 0;
             }
             // And it has to be for this kind of actor

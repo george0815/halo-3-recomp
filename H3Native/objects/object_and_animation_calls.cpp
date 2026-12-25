@@ -9,12 +9,15 @@
 #include "guest_call.h"
 #include "objects/object_reads.h"
 #include "replace.h"
+#include "types/string_names.h"
 
 #include <cmath>
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
 #include <optional>
+
+namespace names = h3::native::names;  // the game's own names for parts, animations and values
 
 PPC_EXTERN_FUNC(sub_82080608);  // system_milliseconds
 PPC_EXTERN_FUNC(sub_82084740);  // data_iterator_next
@@ -38,7 +41,7 @@ PPC_EXTERN_FUNC(sub_821394C0);
 PPC_EXTERN_FUNC(sub_821460C0);  // light_volume_system_new
 PPC_EXTERN_FUNC(sub_82149720);
 PPC_EXTERN_FUNC(sub_8214BC18);
-PPC_EXTERN_FUNC(sub_8214BCF0);  // camera_update_cached_values
+PPC_EXTERN_FUNC(sub_8214BCF0);  // effect_inputs_update
 PPC_EXTERN_FUNC(sub_8215A898);
 PPC_EXTERN_FUNC(sub_821820C8);
 PPC_EXTERN_FUNC(sub_822360E0);  // effect_marker_get_matrix
@@ -151,7 +154,7 @@ namespace
         uint32_t model = objects::RawTagAddress(Load32(objects::RawTagAddress(Load32(data)) + 64)), nodes = objects::RawTagAddress(Load32(model + 12));
         GuestFrame frame(ctx, base, 64);
         uint32_t result = state;
-        // Find it by its name (226 is "any" mode and weapon), and keep it for the next time
+        // Find it by its name (for how it stands and what it holds now), and keep it for the next time
         if (find)
         {
             result = Call(ctx, base, choose, frame.Address(0), animations, 226u, 226u, 124u);
@@ -520,17 +523,17 @@ H3_REPLACE_INT(82211560, user_get_experience, {
     return 1;
 })
 
-// Gives a unit's number with a certain name. Such numbers drive lights, moving parts, and so on.
-//   In:  r3 unit; r4 name (a string id); r5 and r8 passed on; r6 where to put it; r7 where to put whether it is on
+// Gives a giant's number with a certain name. Such numbers drive lights, moving parts, and so on.
+//   In:  r3 giant; r4 name (a string id); r5 and r8 passed on; r6 where to put it; r7 where to put whether it is on
 //   Out: r3 = 1 when there is such a number, else 0
-// (name unconfirmed)
-H3_REPLACE_INT(8235E390, unit_get_function_value, {
+// (named after its place in the game's table of what objects consist of; see types/object_parts.md)
+H3_REPLACE_INT(8235E390, giant_get_function_value, {
     ppc::FlushModeOff flushModeOff(ctx);
     uint32_t unit = ctx.r3.u32, name = ctx.r4.u32, a = ctx.r5.u32, out = ctx.r6.u32, on = ctx.r7.u32, b = ctx.r8.u32;
     double none = Real(0x8202251C);  // 0.0
     ctx.f1.f64 = none;
     // A giant's knees giving way. Limit it to 0 to 1
-    if (name == 845)
+    if (name == names::kBuckle)
     {
         Call(ctx, base, sub_8235E4A8, unit);
         double value = ctx.f1.f64, one = Real(0x820221FC);
@@ -573,11 +576,11 @@ H3_REPLACE_INT(82491908, unit_is_elite_player, {
     return Load32(objects::RawTagAddress(own) + 12) == Load32(objects::RawTagAddress(theirs) + 12) ? 1u : 0u;
 })
 
-// Has an actor say something again and again, with a pause that is different each time.
-//   In:  r3 actor; r4 state {+36 ticks left, +38 what to say}
+// Has an actor that holds a posture say something again and again, with a pause that is different each time.
+//   In:  r3 actor; r4 the behavior's state {+36 ticks left, +38 what to say}
 //   Out: r3 = 1
-// (name unconfirmed)
-H3_REPLACE_INT(82547EA8, actor_repeat_line, {
+// (name from the game's own list of behaviors: "posture")
+H3_REPLACE_INT(82547EA8, behavior_posture_decide, {
     ppc::FlushModeOff flushModeOff(ctx);
     uint32_t state = ctx.r4.u32, line = Load16(state + 38);
     int32_t ticks = Short(state + 36);

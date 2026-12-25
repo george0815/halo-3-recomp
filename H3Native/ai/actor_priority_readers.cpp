@@ -18,6 +18,7 @@
 #include "guest_call.h"
 #include "objects/object_reads.h"
 #include "replace.h"
+#include "types/behavior_names.h"
 
 #include <cmath>
 #include <cstdint>
@@ -31,6 +32,7 @@ PPC_EXTERN_FUNC(sub_8221A048);  // game_difficulty_get_real_value
 
 namespace
 {
+    namespace behaviors = h3::native::behaviors;  // the numbers of what AI characters do
     namespace objects = h3::native::objects;
     namespace ppc = h3::native::cseries::ppc;
     namespace tls = h3::native::game::tls;
@@ -135,38 +137,37 @@ H3_REPLACE_INT(820C4968, actor_stimulus_recent, {
     return 0;
 })
 
-// Tells whether sub_820C82C0 finds something for an actor, asked about 192.
-//   In:  r3 actor handle
-//   Out: r3 = 3 (a high wish for this behaviour), or 0
-// (name unconfirmed: "grenade" is a guess)
-H3_REPLACE_INT(820C8248, actor_grenade_priority_get, {
-    // Fill in the question on the stack: which actor, from the start (-1), and 192
+// Whether an actor wants to walk in formation: it does if it has joined others who do that.
+//   In:  r3 actor
+//   Out: r3 = 3 when it has, else 0
+// (name from the game's own list of behaviors: "formation")
+H3_REPLACE_INT(820C8248, behavior_formation_wants, {
+    // Go through the orders that it shares with others: the actor, from the start (-1), and the behavior
     GuestFrame buffer(ctx, base, 32);
     h3::GuestRef<uint32_t>(buffer.Address(0)) = ctx.r3.u32;
     h3::GuestRef<uint16_t>(buffer.Address(4)) = 0xFFFF;
-    h3::GuestRef<uint16_t>(buffer.Address(6)) = 192;
+    h3::GuestRef<uint16_t>(buffer.Address(6)) = behaviors::kFormation;
     h3::GuestRef<uint8_t>(buffer.Address(8)) = 0;
     return Call(ctx, base, sub_820C82C0, buffer.Address(0)) != 0 ? 3u : 0u;
 })
 
-// Tells whether an actor's byte at +1316 is set.
-//   In:  r3 actor handle
-//   Out: r3 = 3 (a high wish for this behaviour), or 0
-// (name unconfirmed)
-H3_REPLACE_INT(820C84A0, actor_ordered_priority_get, { return Load8(Actor(ctx) + 1316) != 0 ? 3u : 0u; })
+// Whether an actor is stunned, and can't do anything else.
+//   In:  r3 actor {+1316 it is stunned}
+//   Out: r3 = 3 or 0
+// (name from the game's own list of behaviors: "stunned")
+H3_REPLACE_INT(820C84A0, behavior_stunned_wants, { return Load8(Actor(ctx) + 1316) != 0 ? 3u : 0u; })
 
-// Gives the behaviour that a flag of the actor (+2312) forces it into.
-//   In:  r3 actor handle
-//   Out: r3 = 82, or NONE
-// (name unconfirmed)
-// Bit 0 of the flags
-H3_REPLACE_INT(820CA598, actor_forced_behavior_get, { return (Load16(Actor(ctx) + 2312) & 1) != 0 ? 82u : kNone; })
+// Whether an actor runs away because its weapon is too hot to shoot.
+//   In:  r3 actor {+2312 flags, 1 = overheated}
+//   Out: r3 = 82 (retreat), or NONE
+// (name from the game's own list of behaviors: "overheated_weapon_retreat")
+H3_REPLACE_INT(820CA598, impulse_overheated_weapon_retreat, { return (Load16(Actor(ctx) + 2312) & 1) != 0 ? behaviors::kRetreat : kNone; })
 
-// Tells whether an actor should shoot: it has a weapon (+826), a target, and +832 isn't set.
-//   In:  r3 actor handle
-//   Out: r3 = 3 (a high wish for this behaviour), or 0
-// (name unconfirmed)
-H3_REPLACE_INT(820CA768, actor_fire_priority_get, {
+// Whether an actor wants to put up a turret that it carries: it needs one (+826) and a target, and may (+832).
+//   In:  r3 actor
+//   Out: r3 = 3 or 0
+// (name from the game's own list of behaviors: "deploy_turret")
+H3_REPLACE_INT(820CA768, behavior_deploy_turret_wants, {
     uint32_t actor = Actor(ctx);
     return Load8(actor + 826) != 0 && Load8(actor + 832) == 0 && Load32(actor + 1196) != kNone ? 3u : 0u;
 })
@@ -204,34 +205,34 @@ H3_REPLACE_FLOAT(820CA4E0, team_difficulty_value_get, {
     return float(ctx.f1.f64);
 })
 
-// What a behaviour answers each tick: go on, stop, or change to behaviour 79 once it is asked for and allowed.
-//   In:  r3 actor handle; r4 the behaviour's state {+37 asked for}
-//   Out: r3 = 79, -1 to go on, or -2 to stop
-// (name unconfirmed: that 79 is throwing a grenade is a guess)
-H3_REPLACE_INT(820CABB8, behavior_wait_for_grenade, {
-    // Without a target, or while +834 is set, just go on
+// Whether an actor goes on with saving itself, or comes out of cover together with the others.
+//   In:  r3 actor; r4 the behavior's state {+37 the order to come out was given}
+//   Out: r3 = 79 (group_emerge), -2 (go on) or -1 (over)
+// (name from the game's own list of behaviors: "self_preservation")
+H3_REPLACE_INT(820CABB8, behavior_self_preservation_check, {
+    // Nobody to be afraid of, or it has gone berserk (+834): it is over
     uint32_t actor = Actor(ctx), target = Target(ctx, actor);
     if (target == 0 || Load8(actor + 834) != 0)
         return kNone;
-    // Not asked for: only see whether to stop
+    // No such order: go on as long as the target is of kind 1
     if (Load8(ctx.r4.u32 + 37) == 0)
         return Load8(target + 2) == 1 ? uint32_t(-2) : kNone;
-    // Is behaviour 79 allowed? It needs a real definition with the flags wanted now, and its bit in the set of
+    // Is group_emerge, behavior 79, allowed? It needs a real definition with the flags wanted now, and its bit in the set of
     // behaviours that are switched on
-    uint32_t definition = Load32(0x8272D70C), wanted = Load32(0x82897E68);  // kind 79
+    uint32_t definition = Load32(0x8272D70C), wanted = Load32(0x82897E68);  // entry 79
     bool allowed = Load32(definition + 8) != Load32(0x8272DFB4) && (Load32(definition + 4) & wanted) == wanted
-        && (Load32(0x8315FBB4 + 8) & 0x8000) != 0;  // +8: which skulls are on, a bit for each
-    return allowed ? 79u : kNone;
+        && (Load32(0x8315FBB4 + 8) & 0x8000) != 0;  // which behaviors are switched on: 64 to 95
+    return allowed ? uint32_t(behaviors::kGroupEmerge) : kNone;
 })
 
-// Tells whether an actor sees its target, and the target doesn't have flag 0x10.
-//   In:  r3 actor handle
-//   Out: r3 = 3 (a high wish for this behaviour), or 0
-// (name unconfirmed)
-H3_REPLACE_INT(820CB4A8, actor_seen_target_priority_get, {
+// Whether an actor wants to search for an enemy that it has lost. The enemy mustn't have flag 0x10.
+//   In:  r3 actor {+822 it may act freely, +1196 target}
+//   Out: r3 = 3 or 0
+// (name from the game's own list of behaviors: "search")
+H3_REPLACE_INT(820CB4A8, behavior_search_wants, {
     // +822 has to be set for any of this
     uint32_t actor = Actor(ctx), target = Load8(actor + 822) != 0 ? Target(ctx, actor) : 0;
-    // How well it knows the target (+28): 3 and higher means it sees it
+    // How it knows the target (+28): 1 and 2 are that it sees it, 3 and higher that it doesn't any more
     uint32_t record = target != 0 ? Perception(ctx, target) : 0;
     return record != 0 && Byte(target + 28) >= 3 && (Load16(record + 116) & 0x10) == 0 ? 3u : 0u;
 })
@@ -247,8 +248,8 @@ H3_REPLACE_INT(820D2F90, prop_reference_seen_flag_40, {
 })
 
 // Tells how an actor can move and fight.
-//   In:  r3 actor handle
-//   Out: r3 = 1 in a vehicle, 2 armed and in behaviour 196, else 0
+//   In:  r3 actor
+//   Out: r3 = 1 in a vehicle, 2 armed and with a turret that it puts up, else 0
 // (name unconfirmed)
 H3_REPLACE_INT(820CB988, actor_mobility_get, {
     uint32_t actor = Actor(ctx);
@@ -259,7 +260,7 @@ H3_REPLACE_INT(820CB988, actor_mobility_get, {
     if (Load8(actor + 826) == 0)
         // Is behaviour 196 anywhere in what it is doing? -1 means no
         return 0;
-    return int16_t(uint16_t(Call(ctx, base, sub_820AE5E0, ctx.r3.u32, 196u))) != -1 ? 2u : 0u;
+    return int16_t(uint16_t(Call(ctx, base, sub_820AE5E0, ctx.r3.u32, behaviors::kDeployTurret))) != -1 ? 2u : 0u;
 })
 
 // Tells whether something with two flags passes a filter.

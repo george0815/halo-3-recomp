@@ -4,6 +4,8 @@
 // Function-level call recording and replay (call_record.h).
 
 #include "debug/call_record.h"
+#include "debug/state_hash.h"
+#include "objects/object_access.h"
 
 #include "config/env.h"
 #include "memory.h"
@@ -12,12 +14,18 @@
 
 #include <atomic>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <string>
 
 // The recording prologue's switch and entry (H3RecompLib/debug/record_calls.h);
 // defined in every build so the option only changes H3RecompLib.
-std::atomic<bool> g_h3RecordCallsOpen{ false };
+// H3_LOG_SEED needs it open from the very start.
+std::atomic<bool> g_h3RecordCallsOpen{ std::getenv("H3_LOG_SEED") != nullptr };
+
+// Whether the game's functions report what they read (H3RecompLib/debug/log_loads.h). Only the build for
+// --fuzz-calls asks.
+bool g_h3LogLoads = false;
 
 #if defined(__linux__)
 
@@ -29,6 +37,7 @@ std::atomic<bool> g_h3RecordCallsOpen{ false };
 #include <fcntl.h>
 #include <mutex>
 #include <signal.h>
+#include <sys/mman.h>
 #include <sys/resource.h>
 #include <sys/time.h>
 #include <sys/wait.h>
@@ -54,6 +63,15 @@ namespace h3::debug
         static_assert(sizeof(CallRecord) == 232);
 
         constexpr uint32_t kMaxCallsPerFunction = 64;
+        // H3_RECORD_MAX_CALLS=<n>: another limit, to be sure that one certain call is among them
+        uint32_t MaxCallsPerFunction()
+        {
+            static const uint32_t most = [] {
+                const char* text = EnvString("H3_RECORD_MAX_CALLS");
+                return text && *text ? uint32_t(std::stoul(text)) : kMaxCallsPerFunction;
+            }();
+            return most;
+        }
         constexpr char kMemoryMagic[] = "H3CALLS1";
 
         // The registers' order in CallRecord.
@@ -255,6 +273,45 @@ namespace h3::debug
     }
 }
 
+namespace
+{
+    // H3_LOG_SEED=<function address> (debugging, recording build only): each time the game's main thread calls that
+    // function, print how the shared random numbers' seed changed before it, and which function noticed. With this
+    // one sees why two runs roll different numbers in places that no state hash covers (a level's start).
+    void LogSeed(uint32_t function, const PPCContext& ctx)
+    {
+        static const uint32_t asked = uint32_t(std::strtoul(std::getenv("H3_LOG_SEED"), nullptr, 16));
+        constexpr uint32_t kMainThreadBlock = 0x701B3000;  // r13 of the thread that runs the game's ticks
+        constexpr uint32_t kSeedSlot = 700;                // thread-local slot: pointer to the seed
+        if (ctx.r13.u32 != kMainThreadBlock)
+            return;
+        const uint32_t slots = h3::native::objects::Load32(ctx.r13.u32);
+        const uint32_t seedAt = slots != 0 ? h3::native::objects::Load32(slots + kSeedSlot) : 0;
+        if (seedAt == 0)
+            return;
+        // The newest changes only: the older ones are overwritten, round and round
+        struct Change { uint32_t seed, function, lr; };
+        static Change changes[600];
+        static uint64_t count = 0;
+        static uint32_t last = 0;
+        const uint32_t seed = h3::native::objects::Load32(seedAt);
+        if (seed != last)
+            changes[count++ % std::size(changes)] = { seed, function, uint32_t(ctx.lr) };
+        last = seed;
+        if (function != asked)
+            return;
+        fprintf(stderr, "[seed] %08X called (lr %08X r3 %08X r5 %08X) level time %u, %llu changes so far, seed %08X\n",
+                function, uint32_t(ctx.lr), ctx.r3.u32, ctx.r5.u32, h3::debug::CurrentLevelTime(),
+                (unsigned long long)count, seed);
+        const uint64_t kept = std::min<uint64_t>(count, std::size(changes));
+        for (uint64_t i = count - kept; i < count; i++)
+        {
+            const Change& change = changes[i % std::size(changes)];
+            fprintf(stderr, "[seed]   %08X seen by %08X lr %08X\n", change.seed, change.function, change.lr);
+        }
+    }
+}
+
 // The prologue's entry: the function's address (parsed from its name once),
 // and its registers if this exact call isn't recorded yet.
 extern "C" void h3RecordCall(uint32_t* address, const char* name, const void* context)
@@ -268,6 +325,9 @@ extern "C" void h3RecordCall(uint32_t* address, const char* name, const void* co
         uint32_t parsed = sub ? uint32_t(strtoul(sub + 4, nullptr, 16)) : 0;
         *address = parsed ? parsed : 1;
     }
+    static const bool logSeed = std::getenv("H3_LOG_SEED") != nullptr;
+    if (logSeed)
+        LogSeed(*address, *static_cast<const PPCContext*>(context));
     Recorder* r = GetRecorder();
     if (!r)
         return;
@@ -283,7 +343,7 @@ extern "C" void h3RecordCall(uint32_t* address, const char* name, const void* co
     if (!g_h3RecordCallsOpen.load(std::memory_order_relaxed))
         return;
     uint32_t& count = r->perFunction[record.address];
-    if (count >= kMaxCallsPerFunction || !r->seen.insert(key).second)
+    if (count >= MaxCallsPerFunction() || !r->seen.insert(key).second)
         return;
     count++;
     record.tick = r->windowTick;
@@ -616,6 +676,471 @@ namespace h3::debug
         printf("[replay] %zu snapshots, %.1f s; %d replacement(s) failed\n", snapshots.size(), seconds, failed);
         return failed ? 1 : 0;
     }
+
+    namespace
+    {
+        // ---- Changed inputs ----------------------------------------------
+
+        // One value that the original has read, and the line of generated code that did
+        struct Load
+        {
+            uint32_t address, size, line;
+        };
+
+        // Shared between the test and its child processes: what the original has read, and how the check went
+        struct FuzzShared
+        {
+            uint32_t count;
+            uint32_t calls, differed;
+            Load loads[4096];
+        };
+        FuzzShared* g_fuzz = nullptr;
+        uint32_t g_fuzzAddress = 0;  // the function that is tested: only its own reads count
+
+        // One change of the input: a value in memory (size 1, 2 or 4), or a register (size 0: whole number, address is its
+        // number; size 100: real number)
+        struct Change
+        {
+            uint32_t address, size;
+            uint64_t before, after;
+            uint32_t line;
+        };
+
+        // An input: a recorded call with changes, and what the original reads then
+        struct FuzzCase
+        {
+            const CallRecord* call;
+            std::vector<Change> changes;
+            std::vector<Load> loads;
+        };
+
+        // Small random numbers, always the same ones for the same seed
+        struct FuzzRandom
+        {
+            uint64_t state;
+            uint32_t operator()(uint32_t below)
+            {
+                state ^= state << 13;
+                state ^= state >> 7;
+                state ^= state << 17;
+                return below ? uint32_t((state >> 20) % below) : 0;
+            }
+        };
+
+        uint32_t ReadGuest(uint32_t address, uint32_t size)
+        {
+            if (size == 1)
+                return GuestRef<uint8_t>(address);
+            if (size == 2)
+                return GuestRef<uint16_t>(address);
+            return GuestRef<uint32_t>(address);
+        }
+
+        // Another value, of the kind that makes a function go another way: none, one, all bits, one more or less, one bit
+        // turned round. For what looks like a real number also other real numbers
+        uint32_t OtherValue(uint32_t before, uint32_t size, FuzzRandom& random)
+        {
+            uint32_t exponent = (before >> 23) & 0xFF;
+            // It looks like the address of something: another one would only point at nonsense. None at all is a
+            // real case
+            if (size == 4 && before % 4 == 0 && ((before >= 0x70000000 && before < 0x73000000) ||
+                (before >= 0x82000000 && before < 0x84000000) || (before >= 0xA0000000 && before < 0xC0000000)))
+                return random(3) ? before : 0;
+            if (size == 4 && ((exponent > 100 && exponent < 150) || (before == 0 && random(4) == 0)))
+            {
+                float value;
+                memcpy(&value, &before, 4);
+                const float others[] = { 0.0f, 1.0f, -1.0f, -value, value * 2, value * 0.5f, value + 1, value - 1, 0.5f, 100.0f };
+                float other = others[random(10)];
+                memcpy(&before, &other, 4);
+                return before;
+            }
+            switch (random(9))
+            {
+            case 0: return 0;
+            case 1: return 1;
+            case 2: return 0xFFFFFFFF;
+            case 3: return before + 1;
+            case 4: return before - 1;
+            case 5: return 2 + random(7);
+            default: return before ^ (1u << random(random(2) ? 4 : size * 8));
+            }
+        }
+
+        // How one try went
+        enum class Try { Same, Differs, FellBack, Crashed, Hung };
+
+        // Runs a call with changed inputs in a child process. Its result and what the original has read are in
+        // g_fuzz afterwards
+        Try RunFuzzCase(PPCFunc* function, const char* name, const FuzzCase& test, bool originalOnly, bool quiet)
+        {
+            g_fuzz->count = g_fuzz->calls = g_fuzz->differed = 0;
+            fflush(stdout);
+            fflush(stderr);
+            pid_t child = fork();
+            if (child == 0)
+            {
+                if (!IsolatePhysicalMemory())
+                    _exit(3);
+                if (quiet)
+                    dup2(open("/dev/null", O_WRONLY), 2);
+                // It ends itself when it takes too long, or too much memory
+                itimerval limit{ { 0, 0 }, { 1, 0 } };
+                setitimer(ITIMER_REAL, &limit, nullptr);
+                EndWhenMemoryGrows(512ull << 20);
+                rlimit noDump{ 1, 1 };
+                setrlimit(RLIMIT_CORE, &noDump);
+                // Change the inputs
+                CallRecord call = *test.call;
+                for (const Change& c : test.changes)
+                {
+                    if (c.size == 0)
+                        call.r[c.address] = c.after;
+                    else if (c.size == 100)
+                        call.f[c.address] = c.after;
+                    else if (c.size == 1)
+                        GuestRef<uint8_t>(c.address) = uint8_t(c.after);
+                    else if (c.size == 2)
+                        GuestRef<uint16_t>(c.address) = uint16_t(c.after);
+                    else
+                        GuestRef<uint32_t>(c.address) = uint32_t(c.after);
+                }
+                // Our copies of the level's definitions were made before these changes: make them again when they are used
+                native::tags::OnTagsUnloaded();
+                native::ForceOriginal() = originalOnly;
+                native::EnableMissedStores();
+                g_h3LogLoads = true;
+                alignas(0x40) PPCContext ctx{};
+                Restore(call, ctx);
+                ctx.fpscr.csr = ctx.fpscr.getcsr();
+                function(ctx, g_base);
+                for (const native::NativeCheck* check : native::NativeCheck::List())
+                    if (strcmp(check->Name(), name) == 0)
+                    {
+                        g_fuzz->calls += uint32_t(check->Calls());
+                        g_fuzz->differed += uint32_t(check->Differed());
+                    }
+                fflush(stderr);
+                _exit(0);
+            }
+            int status = 0;
+            waitpid(child, &status, 0);
+            if (WIFSIGNALED(status) && WTERMSIG(status) == SIGALRM)
+                return Try::Hung;
+            if (!WIFEXITED(status) || WEXITSTATUS(status) != 0)
+                return Try::Crashed;
+            return g_fuzz->differed ? Try::Differs : g_fuzz->calls ? Try::Same : Try::FellBack;
+        }
+    }
+
+    // Finds functions of the original game that use memory on the stack before anything is written there. What is there
+    // is left over from other functions, so it is different with ours, and a film can go another way though both
+    // versions are right. Each recorded call runs twice, both times the original, with other bytes below the stack
+    // pointer. The results have to be the same
+    int CheckStackReads(const std::filesystem::path& directory, const std::string& only)
+    {
+        native::ForceOriginal() = true;
+        std::vector<std::filesystem::path> snapshots;
+        for (const auto& entry : std::filesystem::directory_iterator(directory))
+            if (entry.path().extension() == ".mem")
+                snapshots.push_back(entry.path());
+        std::sort(snapshots.begin(), snapshots.end());
+        const char* text = getenv("H3_FUZZ_SNAPSHOTS");
+        if (size_t most = text ? size_t(atoi(text)) : 1; most && most < snapshots.size())
+            snapshots.erase(snapshots.begin(), snapshots.end() - ptrdiff_t(most));
+        int found = 0;
+        for (const auto& snapshot : snapshots)
+        {
+            std::vector<CallRecord> calls = LoadCalls(std::filesystem::path(snapshot).replace_extension(".calls"));
+            std::unordered_map<uint32_t, std::vector<const CallRecord*>> byFunction;
+            for (const CallRecord& call : calls)
+                byFunction[call.address].push_back(&call);
+            if (!LoadSnapshot(snapshot))
+                return 1;
+            for (const auto& [address, all] : byFunction)
+            {
+                char name[16];
+                snprintf(name, sizeof(name), "%08X", address);
+                if (!only.empty() && ("," + only + ",").find("," + std::string(name) + ",") == std::string::npos)
+                    continue;
+                PPCFunc* function = HostFunction(address);
+                if (!function)
+                    continue;
+                const size_t count = std::min<size_t>(all.size(), 6);
+                for (size_t i = 0; i < count; i++)
+                {
+                    const CallRecord* call = all[i * all.size() / count];
+                    fflush(stdout);
+                    fflush(stderr);
+                    pid_t child = fork();
+                    if (child == 0)
+                    {
+                        if (!IsolatePhysicalMemory())
+                            _exit(3);
+                        itimerval limit{ { 0, 0 }, { 1, 0 } };
+                        setitimer(ITIMER_REAL, &limit, nullptr);
+                        EndWhenMemoryGrows(512ull << 20);
+                        rlimit noDump{ 1, 1 };
+                        setrlimit(RLIMIT_CORE, &noDump);
+                        native::EnableMissedStores();
+                        const uint32_t stack = uint32_t(call->r[1]);
+                        // 16 KB below the stack pointer, all with this byte
+                        auto run = [&](uint8_t fill) {
+                            memset(g_base + stack - 0x4000, fill, 0x4000);
+                            alignas(0x40) PPCContext ctx{};
+                            Restore(*call, ctx);
+                            ctx.fpscr.csr = ctx.fpscr.getcsr();
+                            function(ctx, g_base);
+                        };
+                        native::BeginBody();
+                        run(0x00);
+                        native::EndBody(stack);
+                        native::BeginOriginal();
+                        run(0x5B);
+                        bool same = native::EndOriginal(name, stack, nullptr, nullptr);
+                        fflush(stderr);
+                        _exit(same ? 0 : 5);
+                    }
+                    int status = 0;
+                    waitpid(child, &status, 0);
+                    // 5: different. A crash or a hang says nothing here
+                    if (!WIFEXITED(status) || WEXITSTATUS(status) != 5)
+                        continue;
+                    printf("%s %s\n", name, snapshot.stem().string().c_str());
+                    fflush(stdout);
+                    found++;
+                    break;
+                }
+            }
+        }
+        return found ? 1 : 0;
+    }
+
+    int FuzzCalls(const std::filesystem::path& directory, const std::string& only)
+    {
+        setenv("H3_CHECK_NATIVE", "1", 1);
+        if (EnvFlag("H3_FUZZ_STACK"))
+            return CheckStackReads(directory, only);
+        const char* text = getenv("H3_FUZZ_TRIES");
+        const uint32_t tries = text ? uint32_t(atoi(text)) : 60;
+        text = getenv("H3_FUZZ_SEED");
+        const uint64_t seed = text ? strtoull(text, nullptr, 10) : 1;
+        g_fuzz = static_cast<FuzzShared*>(mmap(nullptr, sizeof(FuzzShared), PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0));
+
+        std::vector<std::filesystem::path> snapshots;
+        for (const auto& entry : std::filesystem::directory_iterator(directory))
+            if (entry.path().extension() == ".mem")
+                snapshots.push_back(entry.path());
+        std::sort(snapshots.begin(), snapshots.end());
+        // H3_FUZZ_SNAPSHOTS: only so many of them, spread over the film
+        text = getenv("H3_FUZZ_SNAPSHOTS");
+        if (size_t most = text ? size_t(atoi(text)) : 0; most && most < snapshots.size())
+        {
+            std::vector<std::filesystem::path> some;
+            for (size_t i = 0; i < most; i++)
+                some.push_back(snapshots[(i * 2 + 1) * snapshots.size() / (most * 2)]);
+            snapshots = some;
+        }
+        int found = 0;
+        for (const auto& snapshot : snapshots)
+        {
+            std::vector<CallRecord> calls = LoadCalls(std::filesystem::path(snapshot).replace_extension(".calls"));
+            std::unordered_map<uint32_t, std::vector<const CallRecord*>> byFunction;
+            for (const CallRecord& call : calls)
+                byFunction[call.address].push_back(&call);
+            if (!LoadSnapshot(snapshot))
+                return 1;
+            native::tags::OnTagsLoaded();
+            for (const native::Replacement& r : native::Replacements())
+            {
+                char hex[16];
+                snprintf(hex, sizeof(hex), "%08X", r.address);
+                std::string list = "," + only + ",";
+                if (!only.empty() && list.find("," + std::string(r.name) + ",") == std::string::npos &&
+                    list.find("," + std::string(hex) + ",") == std::string::npos)
+                    continue;
+                auto recorded = byFunction.find(r.address);
+                PPCFunc* function = HostFunction(r.address);
+                if (!function)
+                    continue;
+                // H3_FUZZ_BORROW=1: a function that wasn't called in this tick gets the arguments of other functions'
+                // calls. Most fit badly, but many functions take the same things, such as an actor and its state
+                static const bool borrow = EnvFlag("H3_FUZZ_BORROW");
+                if (borrow ? recorded != byFunction.end() || calls.empty() : recorded == byFunction.end())
+                    continue;
+                g_fuzzAddress = r.address;
+                FuzzRandom random{ (seed * 0x9E3779B97F4A7C15ull) ^ r.address };
+                std::vector<FuzzCase> cases;
+                std::unordered_set<uint32_t> lines;  // the parts of the original that have run
+                uint32_t same = 0, differs = 0, fellBack = 0, crashed = 0, bothFail = 0, first = 0;
+                std::string firstChange;
+                // An input that brings the original to a new place is kept, to be changed further
+                auto keep = [&](FuzzCase& test) {
+                    bool isNew = cases.empty();
+                    test.loads.assign(g_fuzz->loads, g_fuzz->loads + std::min<uint32_t>(g_fuzz->count, 4096));
+                    for (const Load& load : test.loads)
+                        isNew |= lines.insert(load.line).second;
+                    std::erase_if(test.loads, [](const Load& load) { return load.size == 0; });  // the stores
+                    if (isNew)
+                        cases.push_back(test);
+                };
+                // First some of the recorded calls as they are
+                if (borrow)
+                {
+                    // Only calls that work and reach something new are of use; the others were given nonsense
+                    for (uint32_t i = 0; i < 400 && cases.size() < 12; i++)
+                    {
+                        FuzzCase test{ &calls[random(uint32_t(calls.size()))], {}, {} };
+                        if (RunFuzzCase(function, r.name, test, false, true) == Try::Same)
+                            keep(test);
+                    }
+                }
+                static const std::vector<const CallRecord*> none;
+                const auto& all = borrow ? none : recorded->second;
+                for (size_t i = 0; i < std::min<size_t>(all.size(), 6); i++)
+                {
+                    FuzzCase test{ all[i * all.size() / std::min<size_t>(all.size(), 6)], {}, {} };
+                    Try result = RunFuzzCase(function, r.name, test, false, true);
+                    if (result == Try::Same || result == Try::FellBack)
+                        keep(test);
+                }
+                first = uint32_t(lines.size());
+                for (uint32_t t = 0; t < tries && !cases.empty() && differs + crashed < 3; t++)
+                {
+                    // Take one that worked, and change one or two things more
+                    FuzzCase test = cases[random(uint32_t(cases.size()))];
+                    // What an argument on the stack points to isn't in the recordings: they hold the memory from the
+                    // beginning of the tick, so leftovers are there. Put ordinary real numbers there (a vector, a matrix...)
+                    for (uint32_t number = 3; number <= 10 && random(2); number++)
+                    {
+                        const uint32_t at = uint32_t(test.call->r[number]), stack = uint32_t(test.call->r[1]);
+                        if (at % 4 != 0 || at < stack || at >= stack + 0x4000)
+                            continue;
+                        const uint32_t words = random(2) ? 4 : 16;
+                        for (uint32_t i = 0; i < words; i++)
+                        {
+                            const float value = float(int32_t(random(2001)) - 1000) / (random(4) ? 1000.0f : 10.0f);
+                            uint32_t bits;
+                            memcpy(&bits, &value, 4);
+                            test.changes.push_back({ at + i * 4, 4, ReadGuest(at + i * 4, 4), bits, 0 });
+                        }
+                    }
+                    for (uint32_t more = 1 + (random(4) == 0); more; more--)
+                    {
+                        if (test.loads.empty() || random(6) == 0)
+                        {
+                            bool real = random(4) == 0;
+                            uint32_t number = real ? 1 + random(4) : 3 + random(6);
+                            uint64_t before = real ? test.call->f[number] : test.call->r[number];
+                            uint64_t after;
+                            if (real)
+                            {
+                                double value;
+                                memcpy(&value, &before, 8);
+                                float single = float(value);
+                                uint32_t bits;
+                                memcpy(&bits, &single, 4);
+                                bits = OtherValue(bits, 4, random);
+                                memcpy(&single, &bits, 4);
+                                value = single;
+                                memcpy(&after, &value, 8);
+                            }
+                            else
+                                after = OtherValue(uint32_t(before), 4, random);
+                            test.changes.push_back({ number, real ? 100u : 0u, before, after, 0 });
+                            continue;
+                        }
+                        Load load = test.loads[random(uint32_t(test.loads.size()))];
+                        uint32_t stack = uint32_t(test.call->r[1]);
+                        // Not the function's own part of the stack: it writes that itself
+                        // Nor the program's constants: ours may have them built in
+                        bool constant = load.address >= 0x82000000 && load.address < 0x82080000;
+                        if (constant || load.address < 0x10000 || load.address >= 0xC0000000 || (load.address < stack && load.address >= stack - 0x40000))
+                            continue;
+                        if (load.size == 8)
+                        {
+                            load.size = 4;
+                            load.address += 4 * random(2);
+                        }
+                        uint32_t before = ReadGuest(load.address, load.size);
+                        for (const Change& c : test.changes)
+                            if (c.address == load.address && c.size == load.size)
+                                before = uint32_t(c.after);
+                        test.changes.push_back({ load.address, load.size, before, OtherValue(before, load.size, random), load.line });
+                    }
+                    // Nothing has really changed
+                    std::erase_if(test.changes, [](const Change& c) { return c.before == c.after; });
+                    if (test.changes.empty())
+                        continue;
+                    Try result = RunFuzzCase(function, r.name, test, false, true);
+                    if (result == Try::Same || result == Try::FellBack)
+                    {
+                        (result == Try::Same ? same : fellBack)++;
+                        keep(test);
+                        continue;
+                    }
+                    if (result != Try::Differs)
+                    {
+                        // Does the original fail with that input, too? Then it says nothing
+                        Try original = RunFuzzCase(function, r.name, test, true, true);
+                        if (original == Try::Crashed || original == Try::Hung)
+                        {
+                            bothFail++;
+                            continue;
+                        }
+                    }
+                    // Leave out the changes that aren't needed for it
+                    for (size_t i = test.changes.size(); i-- > 0;)
+                    {
+                        FuzzCase fewer = test;
+                        fewer.changes.erase(fewer.changes.begin() + ptrdiff_t(i));
+                        if (RunFuzzCase(function, r.name, fewer, false, true) == result)
+                            test = fewer;
+                    }
+                    (result == Try::Differs ? differs : crashed)++;
+                    fprintf(stderr, "[fuzz] %s %08X %s %s call %zu:", r.name, r.address, result == Try::Differs ? "DIFFERS" :
+                        result == Try::Hung ? "HANGS" : "CRASHES", snapshot.stem().string().c_str(), size_t(test.call - calls.data()));
+                    for (const Change& c : test.changes)
+                    {
+                        if (c.size == 0 || c.size == 100)
+                            fprintf(stderr, " %c%u %llX->%llX", c.size ? 'f' : 'r', c.address, (unsigned long long)c.before, (unsigned long long)c.after);
+                        else
+                            fprintf(stderr, " [%08X]%u %X->%X (line %u)", c.address, c.size, uint32_t(c.before), uint32_t(c.after), c.line);
+                    }
+                    fprintf(stderr, "\n");
+                    // Once more, now with the check's own message
+                    if (result == Try::Differs)
+                        RunFuzzCase(function, r.name, test, false, false);
+                }
+                printf("%-48s %08X %4u same %2u differ %2u crash %4u fell back %4u both fail, parts %u -> %zu\n", r.name, r.address,
+                    same, differs, crashed, fellBack, bothFail, first, lines.size());
+                fflush(stdout);
+                found += differs + crashed;
+            }
+        }
+        return found ? 1 : 0;
+    }
+}
+
+// The game's code has read a value (H3RecompLib/debug/log_loads.h)
+extern "C" void h3LogLoad(const char* function, uint32_t address, uint32_t size, uint32_t line)
+{
+    using namespace h3::debug;
+    // Only what the tested function reads itself. Its name has the address in it
+    static const char* lastName = nullptr;
+    static bool lastWanted = false;
+    if (function != lastName)
+    {
+        const char* sub = strstr(function, "sub_");
+        lastName = function;
+        lastWanted = sub && uint32_t(strtoul(sub + 4, nullptr, 16)) == g_fuzzAddress;
+    }
+    // Four reads of each line are enough: it may be a loop
+    static uint8_t seen[65536];
+    if (!lastWanted || !g_fuzz || g_fuzz->count >= 4096 || seen[line & 0xFFFF] >= 4)
+        return;
+    seen[line & 0xFFFF]++;
+    g_fuzz->loads[g_fuzz->count++] = { address, size, line };
 }
 
 #else
@@ -629,8 +1154,15 @@ namespace h3::debug
         fprintf(stderr, "[replay] call replay needs Linux\n");
         return 1;
     }
+
+    int FuzzCalls(const std::filesystem::path&, const std::string&)
+    {
+        fprintf(stderr, "[fuzz] this test needs Linux\n");
+        return 1;
+    }
 }
 
 extern "C" void h3RecordCall(uint32_t*, const char*, const void*) {}
+extern "C" void h3LogLoad(const char*, uint32_t, uint32_t, uint32_t) {}
 
 #endif

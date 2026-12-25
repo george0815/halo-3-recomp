@@ -7,6 +7,7 @@
 #include "guest_call.h"
 #include "objects/object_reads.h"
 #include "replace.h"
+#include "types/string_names.h"
 
 #include <cmath>
 #include <cstdint>
@@ -14,9 +15,11 @@
 #include <cstring>
 #include <optional>
 
+namespace names = h3::native::names;  // the game's own names for parts, animations and values
+
 PPC_EXTERN_FUNC(sub_82087C20);  // record_flags_predicate
 PPC_EXTERN_FUNC(sub_8209F748);  // object_get_node_counts: an object's permutation list
-PPC_EXTERN_FUNC(sub_820A0538);  // object_channel_plays
+PPC_EXTERN_FUNC(sub_820A0538);  // unit_state_animation_is
 PPC_EXTERN_FUNC(sub_820AE678);  // vector2d_normalize
 PPC_EXTERN_FUNC(sub_820DF848);  // animation_state_holds
 PPC_EXTERN_FUNC(sub_820FE330);  // havok_body_get_object
@@ -105,17 +108,17 @@ H3_REPLACE_FLOAT(82230060, distance_fade_get, {
     return fade < 1.0 ? float(fade) : 1.0f;
 })
 
-// Whether something is in a list of the multiplayer engine (+58536), in one kind of game only.
-//   In:  r3 what to look for
+// Whether an object is one of those that were placed in Forge, while Forge is played. Those aren't taken away as garbage.
+//   In:  r3 object
 //   Out: r3 = 1 or 0
-// (name unconfirmed: what the list has in it isn't known)
-H3_REPLACE_INT(8226D710, machine_is_listed, {
+// (name unconfirmed)
+H3_REPLACE_INT(8226D710, object_is_placed_in_forge, {
     uint32_t session = objects::TlsSlot(ctx, 100), game = objects::TlsSlot(ctx, 128) + 16;
     int32_t state = int32_t(Load32(session + 81228));
     // Is there a multiplayer engine running?
     if (state < 1 || state > 10 || Load32(0x827C5F00 + uint32_t(state) * 4) == 0)
         return 0;
-    // Multiplayer (2), and the kind of game is 5
+    // Multiplayer (2), and the kind of game is 5: Forge
     if (Load32(game) != 2 || int16_t(uint16_t(Load32(game + 552))) != 5)
         return 0;
     for (int32_t i = 0; i < int32_t(Load32(session + 59560)); i++)
@@ -124,11 +127,11 @@ H3_REPLACE_INT(8226D710, machine_is_listed, {
     return 0;
 })
 
-// Gives what should be done with a sound channel next: 0 nothing, 1 wait, 2 go on or 3 start.
-//   In:  r3 channel {+8 held back, +16 source with flags at +2}
+// Gives what should be done with an effect next: 0 nothing, 1 wait, 2 go on or 3 start.
+//   In:  r3 {+8 held back, +16 the effect's entry, with flags at +2}
 //   Out: r3 = 0 to 3
 // (name unconfirmed)
-H3_REPLACE_INT(822AECB8, sound_channel_next_step_get, {
+H3_REPLACE_INT(822AECB8, effect_get_next_step, {
     uint32_t pass = ctx.r3.u32, flags = Load8(Load32(pass + 16) + 2);
     // It isn't in use
     if ((flags & 0x20) == 0)
@@ -233,18 +236,18 @@ H3_REPLACE_INT(822ACAB0, visibility_element_passes, {
     return Load8(element + 3) == 2 ? 1u : 0u;
 })
 
-// Whether an actor's body is playing one of four special animations (names 54 to 57).
+// Whether an AI character is jumping aside now: its body plays one of the four animations for evading (left, right, front, back).
 //   In:  r3 actor
 //   Out: r3 = 1 or 0
-// (name unconfirmed: that they are for flying is a guess)
-H3_REPLACE_INT(8254F958, actor_is_in_flight_animation, {
+// (name unconfirmed)
+H3_REPLACE_INT(8254F958, actor_is_evading, {
     uint32_t unit = Load32(TlsElement(ctx, tls::kActors, ctx.r3.u32, 2700) + 20);
     // It needs a body that is in mode 42
     if (unit == kNone || (Call(ctx, base, sub_820A0538, unit, 42u) & 0xFF) == 0)
         return 0;
     uint32_t data = Data(ctx, unit), state = data + uint32_t(Short(data + 336));
     uint32_t action = Load32(state + 144);
-    return (Load16(state + 128) & 0x40) != 0 && action >= 54 && action <= 57 ? 1u : 0u;
+    return (Load16(state + 128) & 0x40) != 0 && action >= names::kEvadeLeft && action <= names::kEvadeBack ? 1u : 0u;
 })
 
 // The arc tangent: from the slope of a line to its angle. This is the C library's way to work it out.
@@ -457,22 +460,24 @@ H3_REPLACE_INT(82240C08, cinematic_object_get, {
     return name >= 0 && name < 2048 ? Load32(objects::TlsSlot(ctx, 560) + uint32_t(name) * 4) : kNone;
 })
 
-// Whether a certain channel of a biped's animations is still playing, and flag 0x200 is on.
+// Whether a biped has just flinched with a part of its body, and that animation has come to its end. Then the one that always
+// plays there ("constant_overlay") can begin again.
 //   In:  r3 biped
 //   Out: r3 = 1 or 0
-// (name unconfirmed: that it is for flying is a guess)
-H3_REPLACE_INT(82361B98, biped_is_in_flying_animation, {
+// (name unconfirmed)
+H3_REPLACE_INT(82361B98, biped_flinch_overlay_is_over, {
     uint32_t data = Data(ctx, ctx.r3.u32), state = data + uint32_t(Short(data + 336)), mode = Load32(state + 116);
     if (mode > 2)
         return std::nullopt;  // the original reads address 28 then
-    // A table says for each kind of object where its channels are
+    // The place "overlay" (entry 2) of its mixing board
     uint32_t offset = Load32(0x8279D458 + mode * 300 + 28) + (Load32(0x8273DDF8) + 88) * 2;
     uint32_t channel = state + offset;
-    // Nothing plays on it
+    // Nothing plays there
     if (Load8(channel + 17) == 0 || Load32(channel) == kNone || Load16(channel + 10) >= 0x8000)
         return 0;
     if ((Call(ctx, base, sub_820DF848, channel) & 0xFF) == 0)
         return 0;
+    // Flag 0x200: what plays there is because of a hit (see unit_start_ping_animation)
     return Load16(data + uint32_t(Short(data + 1018))) >> 9 & 1;
 })
 
@@ -536,6 +541,7 @@ H3_REPLACE_INT(823558D0, vehicle_find_engaged_slot, {
         // It doesn't use this channel
         if ((Load16(slot + 24) & bit) == 0)
             continue;
+        // Does it really play something?
         uint32_t kind = Load32(slot);
         bool used = kind != kNone && Load32(slot + 8) != kNone && Load8(slot + 26) != 0;
         if (used && kind != 0)
@@ -566,11 +572,11 @@ H3_REPLACE_INT(820DF6E0, device_has_moving_body, {
     return 0;
 })
 
-// Whether six numbers about a sound are all in the range that is allowed.
-//   In:  r3 address of the numbers (16 bits each)
+// Whether the measures of a letter in a font are all in the range that is allowed. If not, the file is broken.
+//   In:  r3 the letter: six numbers, 16 bits each {how far to go on, how many bytes, width, height, where it begins: x, y}
 //   Out: r3 = 1 or 0
 // (name unconfirmed)
-H3_REPLACE_INT(821F2C60, sound_format_is_valid, {
+H3_REPLACE_INT(821F2C60, font_letter_is_valid, {
     uint32_t values = ctx.r3.u32, second = Load16(values + 2);
     int32_t first = Short(values), third = Short(values + 4), fourth = Short(values + 6);
     int32_t fifth = Short(values + 8), sixth = Short(values + 10);

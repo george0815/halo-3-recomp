@@ -16,10 +16,13 @@
 #include "guest_call.h"
 #include "objects/object_reads.h"
 #include "replace.h"
+#include "types/string_names.h"
 
 #include <cmath>
 #include <cstdint>
 #include <optional>
+
+namespace names = h3::native::names;  // the game's own names for parts, animations and values
 
 PPC_EXTERN_FUNC(sub_820E6368);  // short_to_real_scaled: a 16-bit fraction as a real
 PPC_EXTERN_FUNC(sub_820E8710);  // object_animation_modes_resolve
@@ -48,7 +51,7 @@ namespace
     using objects::SingleBits;
 
     constexpr uint32_t kNone = 0xFFFFFFFF;
-    constexpr uint32_t kAny = 200;  // the string id of "any"
+    constexpr uint32_t kAny = names::kAny;
     constexpr uint32_t kLeastRate = 0x8202490C;  // 0.0001
     constexpr uint32_t kRealZero = 0x8202251C;  // 0.0
     constexpr uint32_t kRealOne = 0x820221FC;  // 1.0
@@ -205,14 +208,14 @@ H3_REPLACE_STORES(820E84A8, object_animation_find, {
     auto entry = [&](uint32_t table, uint32_t mode) {
         return table != 0 && Call(ctx, base, sub_820E8850, table + 4, mode, 52u) != 0;
     };
-    // First the action itself, then 12, "idle"
+    // First the action itself, then "idle"
     bool result = lookup(modes[3]), idle = false;
     if (!result && (flags & 2) != 0)
-        result = idle = lookup(12);
+        result = idle = lookup(names::kIdle);
     for (uint32_t i = 0; i < 4; i++)
         found[i] = objects::Load32(foundBuffer + i * 4);
     if (idle)
-        found[3] = 12;
+        found[3] = names::kIdle;
     // Neither: is there anything for these words? Put in "any", from the last word to the first
     if (!result && (flags & 4) != 0)
     {
@@ -251,7 +254,7 @@ H3_REPLACE_STORES(820E84A8, object_animation_find, {
             }
         }
         // A special case: 182 goes back to the way 138
-        if (!result && name == 182)
+        if (!result && name == names::kUserAnimation)
         {
             result = true;
             found[0] = 138;

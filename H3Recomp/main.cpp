@@ -140,6 +140,8 @@ int main(int argc, char* argv[])
     for (int i = 2; i < argc; i++)
         if (std::string(argv[i]) == "--replay-calls" && i + 1 < argc)
             return h3::debug::ReplayCalls(argv[i + 1], i + 2 < argc ? argv[i + 2] : "");
+        else if (std::string(argv[i]) == "--fuzz-calls" && i + 1 < argc)  // the same with changed inputs
+            return h3::debug::FuzzCalls(argv[i + 1], i + 2 < argc ? argv[i + 2] : "");
 
     // The window owns the SDL_GPU device the renderer draws with, so it comes
     // before the GPU. The XMA decoder must be ready before the game first

@@ -147,11 +147,11 @@ H3_REPLACE_STORES(8236FE10, tank_get_track_speeds, {
 
 PPC_EXTERN_FUNC(sub_82081228);  // atan2 (f1 y, f2 x -> f1)
 
-// Gives how the driver of something that flies steers: forward, sideways, and up or down.
-//   In:  r3 vehicle {+400 where the driver looks, +496 how they steer}; r4 where to put it (three numbers, -1 to 1)
+// Gives how the pilot of a VTOL (a Hornet) steers: forward, sideways, and up or down.
+//   In:  r3 vehicle {+400 where the pilot looks, +496 how they steer}; r4 where to put it (three numbers, -1 to 1)
 //   Out: r3 as it came
-// (name unconfirmed)
-H3_REPLACE_STORES(82375980, object_get_tilt_vector, {
+// (name after what it does; the kind of vehicle is known from vehicle_step, 0x820F1B88, and from its tag)
+H3_REPLACE_STORES(82375980, vtol_get_steering, {
     uint32_t object = ctx.r3.u32, out = ctx.r4.u32;
     constexpr uint32_t kRealMinusOne = 0x82032938;  // -1.0
     uint32_t data = objects::ObjectData(ctx, object);

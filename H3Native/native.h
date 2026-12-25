@@ -80,7 +80,8 @@ namespace h3::native
     class NativeCheck
     {
     public:
-        explicit NativeCheck(const char* name) : m_name(name)
+        // stackRoom: how much room on the stack the original function takes (original_stack_room.h)
+        explicit NativeCheck(const char* name, uint32_t stackRoom = 0) : m_name(name), m_stackRoom(stackRoom)
         {
             std::lock_guard lock(ListMutex());
             List().push_back(this);
@@ -98,6 +99,7 @@ namespace h3::native
             return mutex;
         }
         const char* Name() const { return m_name; }
+        uint32_t StackRoom() const { return m_stackRoom; }
         uint32_t Calls() const { return m_calls.load(); }
         uint32_t Differed() const { return m_reports.load(); }
 
@@ -119,6 +121,7 @@ namespace h3::native
     private:
         static constexpr uint32_t kMaxReports = 20;
         const char* m_name;
+        const uint32_t m_stackRoom;
         std::atomic<uint32_t> m_calls{ 0 }, m_reports{ 0 };
     };
 }

@@ -37,10 +37,10 @@ namespace
     constexpr uint32_t kRealFour = 0x8202A1A4;  // 4.0
     constexpr uint32_t kRealQuarter = 0x82033BC0;  // 0.25
     constexpr uint32_t kTagTable = 0x827CFF0C;  // the tag table: 8 bytes for each definition, +4 where it is
-    constexpr uint32_t kKindTable = 0x8279D458;  // the three kinds of animation states, 300 bytes for each: +52 where in the data
+    constexpr uint32_t kKindTable = 0x8279D458;  // the three mixing boards, 300 bytes each; see types/mixing_boards.h
     constexpr uint32_t kKindEntryBytes = 300;
-    constexpr uint32_t kResetValue = 0x8279D7DC;  // what an unused place is set to (+2)
-    constexpr uint32_t kSlotIndexes = 0x8273DDF4;  // which place each kind of state uses
+    constexpr uint32_t kResetValue = 0x8279D7DC;  // the goals of weights; +2 is for "nothing"
+    constexpr uint32_t kSlotIndexes = 0x8273DDF4;  // how big an entry of each kind on a mixing board is
 
     double Real(const StoreOverlay& memory, uint32_t address) { return double(memory.LoadFloat(address)); }
     uint32_t Tls(const StoreOverlay& memory, const PPCContext& ctx, uint32_t slot) { return memory.Load32(memory.Load32(ctx.r13.u32) + slot); }
@@ -80,7 +80,7 @@ namespace
         memory.Store8(address + 1, uint8_t(value));
     }
 
-    // Sets a place back to "unused". The order is the original's, because the places can overlap
+    // Sets a weight to nothing. The order is the original's, because the places can overlap
     void SlotReset(StoreOverlay& memory, uint32_t slot)
     {
         // Remember what it was, begin at 0, and take the usual value
@@ -251,7 +251,7 @@ H3_REPLACE_STORES(820B0858, definition_bit_pairs_fill, {
 
 namespace
 {
-    // Sets all four places back. (The code of object_state_slots_reset)
+    // Sets all four places back. (The code of vehicle_mixing_board_reset)
     uint32_t SlotsReset(StoreOverlay& memory, const PPCContext& ctx, uint32_t handle)
     {
         uint32_t object = Object(memory, ctx, handle);
@@ -273,18 +273,18 @@ namespace
     }
 }
 
-// Resets four places where an object's animations are kept to the usual one.
+// Sets the weights that all mixing boards have to nothing: aiming, looking, the overlay, and the weapon that is lowered.
 //   In:  r3 object
 //   Out: r3 is what the original leaves there
-// (name unconfirmed)
-H3_REPLACE_STORES(82362810, object_state_slots_reset, {
+// (named after its place in the game's own mixing boards; see types/mixing_boards.h)
+H3_REPLACE_STORES(82362810, vehicle_mixing_board_reset, {
     StoreOverlay memory(stores);
     return SlotsReset(memory, ctx, ctx.r3.u32);
 })
 
 namespace
 {
-    // Sets the bytes of a state. (The code of object_state_bytes_set.) The original leaves a register on the
+    // Sets the bytes of a state. (The code of vehicle_mixing_board_set_up.) The original leaves a register on the
     // stack; so do we
     uint32_t StateBytesSet(StoreOverlay& memory, uint32_t sp, uint64_t r31, uint32_t block)
     {
@@ -298,26 +298,30 @@ namespace
             memory.Store8(at + first, a);
             memory.Store8(at + second, b);
         };
-        // One pair of bytes for each place
+        // The overlay counts as much as the weight overlay_on (2).
+        // "1" is as much as the weight, "2" as much as the rest of it
         uint32_t entry = KindEntry(memory, block);
         uint32_t at = (word(4) + 88) * 2 + memory.Load32(entry + 28) + block;
-        // "pair(where, limit, a, other limit, b)" writes them; the entry says where the block's part for this kind
-        // begins
+        // "pair(where, +16, how, +15, which weight)" writes them; the entry says where this kind of things begins
         pair(at, 16, 1, 15, 2);
+        // The pose for aiming with a raised weapon: the rest of the weight weapon_down (3), and with a lowered one: as much as it
         entry = KindEntry(memory, block);
         pair(memory.Load32(entry + 44) + block, 192, 2, 191, 3);
         entry = KindEntry(memory, block);
         at = memory.Load32(entry + 44);
         pair(at + word(12) + block, 192, 1, 191, 3);
+        // The weight weapon_down itself depends on aim_on (0)
         entry = KindEntry(memory, block);
         at = word(0) * 3;
         pair(memory.Load32(entry + 20) + at + block, 186, 1, 187, 0);
+        // The same two for looking, with the weight use_look_down (4)
         entry = KindEntry(memory, block);
         at = (word(12) + 88) * 2;
         pair(at + memory.Load32(entry + 44) + block, 16, 2, 15, 4);
         entry = KindEntry(memory, block);
         at = word(12) * 3;
         pair(memory.Load32(entry + 44) + at + block, 192, 1, 191, 4);
+        // And that one depends on look_on (1)
         entry = KindEntry(memory, block);
         at = (word(0) + 44) * 4;
         pair(at + memory.Load32(entry + 20) + block, 10, 1, 11, 1);
@@ -325,20 +329,21 @@ namespace
     }
 }
 
-// Sets for some places where an object's animations are kept how they are mixed.
-//   In:  r3 the object's animations
+// Sets which entry of a vehicle's mixing board depends on which weight. For example the pose for a raised weapon counts as much
+// as the one for a lowered weapon doesn't.
+//   In:  r3 the animation state
 //   Out: r3 as it came
-// (name unconfirmed: what the numbers mean isn't known)
-H3_REPLACE_STORES(82362B50, object_state_bytes_set, {
+// (named after its place in the game's own mixing boards; see types/mixing_boards.h)
+H3_REPLACE_STORES(82362B50, vehicle_mixing_board_set_up, {
     StoreOverlay memory(stores);
     return StateBytesSet(memory, ctx.r1.u32, ctx.r31.u64, ctx.r3.u32);
 })
 
-// Does the same for three more places.
-//   In:  r3 the object's animations
+// Sets which entry of a biped's mixing board depends on which weight: the same as for vehicles, and three more.
+//   In:  r3 the animation state
 //   Out: r3 as it came
-// (name unconfirmed: what the numbers mean isn't known)
-H3_REPLACE_STORES(82348518, object_state_bytes_set_more, {
+// (named after its place in the game's own mixing boards; see types/mixing_boards.h)
+H3_REPLACE_STORES(82348518, biped_mixing_board_set_up, {
     uint32_t block = ctx.r3.u32, sp = ctx.r1.u32, frame = sp - 96;
     StoreOverlay memory(stores);
     // The original leaves its registers on the stack; so do we
@@ -350,7 +355,7 @@ H3_REPLACE_STORES(82348518, object_state_bytes_set_more, {
         memory.Store8(at + first, a);
         memory.Store8(at + second, b);
     };
-    // One pair of bytes for each of the three places
+    // Offset_2 and grip_2, the left hand on the weapon, count as much as the weight weapon_ik (5)
     uint32_t entry = KindEntry(memory, block);
     uint32_t base = memory.Load32(entry + 36);
     pair((word(8) + 44) * 4 + base + block, 16, 1, 15, 5);
@@ -358,7 +363,7 @@ H3_REPLACE_STORES(82348518, object_state_bytes_set_more, {
     base = memory.Load32(entry + 36);
     pair(word(8) * 6 + base + block, 192, 1, 191, 5);
     entry = KindEntry(memory, block);
-    // The third one uses a number from a table
+    // The pendulum counts as much as the weight pendulum_on (7)
     uint32_t index = memory.Load32(kSlotIndexes + 12);
     base = memory.Load32(entry + 44);
     pair((index + 44) * 4 + base + block, 16, 1, 15, 7);
@@ -486,11 +491,12 @@ H3_REPLACE_STORES(8232F468, object_inherit_root_slot_flags, {
     return slot;
 })
 
-// Resets seven places where an object's animations are kept to the usual one.
-//   In:  r3 object
+// Sets seven weights of a biped's mixing board to nothing: those of vehicle_mixing_board_reset, and three that only bipeds have.
+//   In:  r3 biped
 //   Out: r3 is what the original leaves there
-// (name unconfirmed)
-H3_REPLACE_STORES(823483B0, object_state_slots_reset_all, {
+// (named after its place in the game's own mixing boards; see types/mixing_boards.h)
+H3_REPLACE_STORES(823483B0, biped_mixing_board_reset, {
+    // The original saves these registers on its stack. Others may read them there later, so they have to be the same
     uint32_t sp = ctx.r1.u32;
     StoreOverlay memory(stores);
     memory.Store32(sp - 8, uint32_t(ctx.lr));
@@ -499,11 +505,13 @@ H3_REPLACE_STORES(823483B0, object_state_slots_reset_all, {
     memory.Store32(sp - 16, uint32_t(ctx.r31.u64 >> 32));
     memory.Store32(sp - 12, uint32_t(ctx.r31.u64));
     memory.Store32(sp - 112, sp);
+    // Where the object keeps its animations: +336 says how far behind its start
     uint32_t object = Object(memory, ctx, ctx.r3.u32);
     uint32_t block = uint32_t(int32_t(int16_t(memory.Load16(object + 336)))) + object;
     // Can't be right: let the original function handle it
     if (block == 0)
         return std::nullopt;
+    // Weights 5 to 7 (weapon_ik, mode_ik, pendulum_on) here, the other four in SlotsReset
     for (uint32_t k = 5; k <= 7; k++)
     {
         uint32_t entry = KindEntry(memory, block);

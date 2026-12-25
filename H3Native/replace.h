@@ -23,6 +23,7 @@
 #include "missed_stores.h"
 #include "memory.h"
 #include "native.h"
+#include "original_stack_room.h"
 
 #include <ppc_recomp_shared.h>
 
@@ -113,6 +114,7 @@ namespace h3::native
         }
         // The function may change its copy of the registers, so keep what it was given for the message below
         PPCContext entry = ctx;
+        ReserveStackRoom(entry, checker.StackRoom());
         const uint32_t r3 = ctx.r3.u32, r4 = ctx.r4.u32;
         std::optional<uint32_t> result = RunBody(ctx, name, [&] { return body(entry); });
         // Our version can't do this one: run the original
@@ -148,6 +150,7 @@ namespace h3::native
         }
         // The function may change its copy of the registers, so keep what it was given for the message below
         PPCContext entry = ctx;
+        ReserveStackRoom(entry, checker.StackRoom());
         const uint32_t r3 = ctx.r3.u32;
         std::optional<float> result = RunBody(ctx, name, [&] { return body(entry); });
         if (!result)
@@ -184,6 +187,7 @@ namespace h3::native
         }
         // The function may change its copy of the registers, so keep what it was given for the message below
         PPCContext entry = ctx;
+        ReserveStackRoom(entry, checker.StackRoom());
         const uint32_t r3 = ctx.r3.u32;
         std::optional<double> result = RunBody(ctx, name, [&] { return body(entry); });
         if (!result)
@@ -217,6 +221,7 @@ namespace h3::native
         }
         // The function may change its copy of the registers, so keep what it was given for the message below
         PPCContext entry = ctx;
+        ReserveStackRoom(entry, checker.StackRoom());
         const uint32_t r3 = ctx.r3.u32, r4 = ctx.r4.u32;
         std::optional<uint64_t> result = RunBody(ctx, name, [&] { return body(entry); });
         if (!result)
@@ -531,7 +536,7 @@ namespace h3::native
     static ::h3::native::Registration h3_registration_##address(0x##address, #name);                               \
     PPC_FUNC(sub_##address)                                                                                        \
     {                                                                                                              \
-        static ::h3::native::NativeCheck checker(#name);                                                           \
+        static ::h3::native::NativeCheck checker(#name, ::h3::native::OriginalStackRoom(0x##address));                                                           \
         ::h3::native::kind(ctx, base, __imp__sub_##address, #name, checker, [&](PPCContext & ctx) __VA_ARGS__);    \
     }
 
@@ -547,7 +552,7 @@ namespace h3::native
     static ::h3::native::Registration h3_registration_##address(0x##address, #name);                               \
     PPC_FUNC(sub_##address)                                                                                        \
     {                                                                                                              \
-        static ::h3::native::NativeCheck checker(#name);                                                           \
+        static ::h3::native::NativeCheck checker(#name, ::h3::native::OriginalStackRoom(0x##address));                                                           \
         ::h3::native::ReplaceStores(ctx, base, __imp__sub_##address, #name, checker,                               \
             [&](PPCContext & ctx, ::h3::native::GuestStores & stores, ::h3::native::Run run)                       \
                 -> std::optional<uint32_t> __VA_ARGS__);                                                           \
@@ -559,7 +564,7 @@ namespace h3::native
     static ::h3::native::Registration h3_registration_##address(0x##address, #name);                               \
     PPC_FUNC(sub_##address)                                                                                        \
     {                                                                                                              \
-        static ::h3::native::NativeCheck checker(#name);                                                           \
+        static ::h3::native::NativeCheck checker(#name, ::h3::native::OriginalStackRoom(0x##address));                                                           \
         ::h3::native::ReplaceStoresFloat(ctx, base, __imp__sub_##address, #name, checker,                          \
             [&](PPCContext & ctx, ::h3::native::GuestStores & stores, ::h3::native::Run run)                       \
                 -> std::optional<float> __VA_ARGS__);                                                              \
@@ -571,7 +576,7 @@ namespace h3::native
     static ::h3::native::Registration h3_registration_##address(0x##address, #name);                               \
     PPC_FUNC(sub_##address)                                                                                        \
     {                                                                                                              \
-        static ::h3::native::NativeCheck checker(#name);                                                           \
+        static ::h3::native::NativeCheck checker(#name, ::h3::native::OriginalStackRoom(0x##address));                                                           \
         ::h3::native::ReplaceStoresDouble(ctx, base, __imp__sub_##address, #name, checker,                         \
             [&](PPCContext & ctx, ::h3::native::GuestStores & stores, ::h3::native::Run run)                       \
                 -> std::optional<double> __VA_ARGS__);                                                             \

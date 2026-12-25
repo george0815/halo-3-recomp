@@ -317,6 +317,7 @@ H3_REPLACE_STORES(82335E48, bounds_dequantize_point, {
         return std::nullopt;
     uint32_t q = ctx.r3.u32, bounds = ctx.r4.u32, out = ctx.r5.u32;
     StoreOverlay memory(stores);
+    // The original mixes reading, calculating and writing; the order matters if the places overlap
     double f12 = Real(memory, bounds + 0);
     double f11 = Single(Real(memory, bounds + 4) - f12);
     double f0 = Real(memory, bounds + 8);
@@ -330,6 +331,7 @@ H3_REPLACE_STORES(82335E48, bounds_dequantize_point, {
     f10 = Single(f9 - f13);
     f0 = Real(kRealZero);
     StoreReal(memory, out + 8, f13);
+    // 1 / 65535: makes the whole number to a part of the box
     f13 = Real(kHalfwordScale);
     auto axis = [&](uint32_t qAt, uint32_t lowAt, uint32_t outAt, double extent) {
         uint32_t value = memory.Load16(q + qAt);

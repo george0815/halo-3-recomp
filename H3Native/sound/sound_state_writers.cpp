@@ -23,8 +23,9 @@ namespace
     using h3::native::cseries::StoreOverlay;
     using objects::Single;
 
-    constexpr uint32_t kSlotWriteGate = 0x8293DDF0;  // +2: whether the cache can be changed
-    constexpr uint32_t kTlsSlotTable = 244;  // +12 descriptor (+60 shift, +112 -> +68 24-byte entries), +16 base
+    constexpr uint32_t kSlotWriteGate = 0x8293DDF0;  // the file of fonts: +2 it is stopped, so nothing may be changed
+    // The letters that are kept: +12 descriptor (+60 shift, +112 -> +68 24-byte entries), +16 base
+    constexpr uint32_t kTlsSlotTable = 244;
     constexpr uint32_t kLoopingSounds = 0x827D1F0C;  // the looping sounds, 192 bytes each
     constexpr uint32_t kDataOffset = 68;
 
@@ -41,15 +42,15 @@ namespace
     uint32_t Slw(uint32_t value, uint32_t shift) { return (shift & 0x20) ? 0u : value << (shift & 0x1F); }
 }
 
-// Notes for a block of a cache in memory what it belongs to.
-//   In:  r4 block, or NONE; r5 what
+// Notes for one of the letters that are kept in memory whom it belongs to (see font_letter_find).
+//   In:  r4 which kept letter, or NONE; r5 whom
 //   Out: r3 as it came
 // (name unconfirmed)
-H3_REPLACE_STORES(821F13C0, cache_block_set_owner, {
+H3_REPLACE_STORES(821F13C0, font_kept_letter_set_owner, {
     uint32_t index = ctx.r4.u32;
     if (index == objects::kNone)
         return ctx.r3.u32;
-    // The cache can't be changed just now
+    // The fonts are stopped: nothing may be changed
     if (objects::Load8(kSlotWriteGate + 2) != 0)
         return ctx.r3.u32;
     uint32_t table = objects::TlsSlot(ctx, kTlsSlotTable);
@@ -63,15 +64,15 @@ H3_REPLACE_STORES(821F13C0, cache_block_set_owner, {
     return ctx.r3.u32;
 })
 
-// Marks a block of a cache as "used just now", so that it isn't thrown out.
-//   In:  r4 block, or NONE
+// Marks one of the letters that are kept in memory as "used just now", so that another one is thrown out first.
+//   In:  r4 which kept letter, or NONE
 //   Out: r3 as it came
 // (name unconfirmed)
-H3_REPLACE_STORES(8218AEB8, cache_block_mark_used, {
+H3_REPLACE_STORES(8218AEB8, font_kept_letter_mark_used, {
     uint32_t index = ctx.r4.u32;
     if (index == objects::kNone)
         return ctx.r3.u32;
-    // The cache can't be changed just now
+    // The fonts are stopped: nothing may be changed
     if (objects::Load8(kSlotWriteGate + 2) != 0)
         return ctx.r3.u32;
     StoreOverlay memory(stores);

@@ -9,15 +9,20 @@
 #include "guest_call.h"
 #include "objects/object_reads.h"
 #include "replace.h"
+#include "types/string_names.h"
+#include "types/motor_names.h"
 
 #include <cmath>
 #include <cstdint>
 #include <cstring>
 #include <optional>
 
+namespace names = h3::native::names;  // the game's own names for parts, animations and values
+namespace motor_tasks = h3::native::motor_tasks;
+
 PPC_EXTERN_FUNC(sub_820803E0);
 PPC_EXTERN_FUNC(sub_82080608);  // system_milliseconds
-PPC_EXTERN_FUNC(sub_820807A0);  // game_globals_option_304_active
+PPC_EXTERN_FUNC(sub_820807A0);  // game_is_playback
 PPC_EXTERN_FUNC(sub_8208A2C8);
 PPC_EXTERN_FUNC(sub_8208A4C8);
 PPC_EXTERN_FUNC(sub_8208A588);
@@ -27,7 +32,7 @@ PPC_EXTERN_FUNC(sub_8208D1F0);  // overlapped_work_state_get
 PPC_EXTERN_FUNC(sub_820932E8);
 PPC_EXTERN_FUNC(sub_8209CB80);  // object_get_velocities
 PPC_EXTERN_FUNC(sub_8209E680);  // structure_bsp_get_pathfinding_data
-PPC_EXTERN_FUNC(sub_820A0538);  // object_channel_plays
+PPC_EXTERN_FUNC(sub_820A0538);  // unit_state_animation_is
 PPC_EXTERN_FUNC(sub_820AADA8);  // hs_thread_record_new
 PPC_EXTERN_FUNC(sub_820AAF90);
 PPC_EXTERN_FUNC(sub_820AB278);
@@ -362,11 +367,11 @@ H3_REPLACE_INT(820B0AB0, collision_test_instance, {
     return result;
 })
 
-// Ends the state in which a biped is thrown about like a doll, and takes an object out of the physics simulation.
+// An object isn't looked at in every tick any more: takes it out of the physics. A limp body gets the pose of one that lies still.
 //   In:  r3 object
 //   Out: r3 is what the last function left, or the object
 // (name unconfirmed)
-H3_REPLACE_INT(821BBF08, biped_check_leap_end, {
+H3_REPLACE_INT(821BBF08, object_take_out_of_physics, {
     uint32_t object = ctx.r3.u32, header = Header(ctx, object), data = Load32(header + 12), result = object;
     // Not when it is attached to something
     if (Load32(data + 16) != kNone)
@@ -378,15 +383,15 @@ H3_REPLACE_INT(821BBF08, biped_check_leap_end, {
         if (int16_t(result) == 1 && Load8(data + 1218) == 3)
         {
             GuestFrame frame(ctx, base, 96);
-            // Write down on the stack what it should do next
-            uint32_t action = frame.Address(0);
-            Store32(action + 12, 1);
-            Store8(action, 1);
-            Store32(action + 8, kNone);
-            Store8(action + 1, 0);
-            Store8(action + 16, 0);
-            Store32(action + 4, kNone);
-            result = Call(ctx, base, sub_8233E620, object, action);
+            // Write down on the stack what it should do
+            uint32_t wish = frame.Address(0);
+            Store32(wish + 12, 1);
+            Store8(wish, 1);
+            Store32(wish + 8, kNone);
+            Store8(wish + 1, 0);
+            Store8(wish + 16, 0);
+            Store32(wish + 4, motor_tasks::kBipedDeadForceRelaxationState);
+            result = Call(ctx, base, sub_8233E620, object, wish);
         }
     }
     // Does it have physics of its own? Then take it out of the simulation
@@ -503,17 +508,17 @@ H3_REPLACE_INT(820C9B58, ai_sector_path_test, {
     return Call(ctx, base, sub_820C9C20, a, surfaces[0], surfaces[1], b, c, flags, d, e);
 })
 
-// Starts a biped's animation number 491 on its main channel.
+// Starts the animation that a character always plays on top of the others ("constant_overlay").
 //   In:  r3 biped
 //   Out: r3 is what sub_82122200<animation_manager_start_named> left
 // (name unconfirmed)
-H3_REPLACE_INT(82122138, biped_update_posture_animation, {
+H3_REPLACE_INT(82122138, biped_start_constant_overlay, {
     uint32_t data = Data(ctx, ctx.r3.u32), animation = data + uint32_t(Short(data + 336)), flags = data + uint32_t(Short(data + 1018));
-    // A table says for each kind of object where its channels are
+    // The place "overlay" (entry 2) on its mixing board
     uint32_t kind = Load32(animation + 116), entry = kind <= 2 ? 0x8279D458 + kind * 300 : 0;
     uint32_t name = Load32(0x8273DDF8) * 2 + Load32(entry + 28) + animation + 176;
-    // 226 is "any" mode and weapon
-    uint32_t result = Call(ctx, base, sub_82122200, animation, name, 226u, 226u, 491u, 31u);
+    // For how it stands and what it holds now
+    uint32_t result = Call(ctx, base, sub_82122200, animation, name, names::kCurrent, names::kCurrent, names::kConstantOverlay, 31u);
     // 0xFDFF turns flag 0x200 off
     if (True(result))
         Store16(flags, Load16(flags) & 0xFDFF);

@@ -9,6 +9,7 @@
 #include "guest_call.h"
 #include "objects/object_reads.h"
 #include "replace.h"
+#include "types/string_names.h"
 
 #include <cmath>
 #include <cstdint>
@@ -16,7 +17,9 @@
 #include <cstring>
 #include <optional>
 
-PPC_EXTERN_FUNC(sub_820807A0);  // game_globals_option_304_active
+namespace names = h3::native::names;  // the game's own names for parts, animations and values
+
+PPC_EXTERN_FUNC(sub_820807A0);  // game_is_playback
 PPC_EXTERN_FUNC(sub_820844F0);
 PPC_EXTERN_FUNC(sub_82085528);  // datum_delete
 PPC_EXTERN_FUNC(sub_82088CD0);  // player_mapping_get_appearance
@@ -30,7 +33,7 @@ PPC_EXTERN_FUNC(sub_820B8070);  // object_get_aim_point
 PPC_EXTERN_FUNC(sub_820B8188);  // point_to_marker_point_vector
 PPC_EXTERN_FUNC(sub_820D4F60);
 PPC_EXTERN_FUNC(sub_820D5040);  // squad_actors_iterator_next
-PPC_EXTERN_FUNC(sub_820DA2E8);  // weapon_overcharge_part
+PPC_EXTERN_FUNC(sub_820DA2E8);  // unit_get_boost
 PPC_EXTERN_FUNC(sub_820DB4C8);  // animation_state_record_clear
 PPC_EXTERN_FUNC(sub_820E2B70);  // object_set_velocities_and_wake
 PPC_EXTERN_FUNC(sub_820F07D0);  // matrix4x3_from_forward_and_up
@@ -51,11 +54,11 @@ PPC_EXTERN_FUNC(sub_8229F7C0);
 PPC_EXTERN_FUNC(sub_822FA908);  // animation_channel_reset
 PPC_EXTERN_FUNC(sub_822FB998);  // animation_channel_get_duration
 PPC_EXTERN_FUNC(sub_822FD128);
-PPC_EXTERN_FUNC(sub_82355EC8);  // object_channel_find
+PPC_EXTERN_FUNC(sub_82355EC8);  // motor_find_slot_of_action
 PPC_EXTERN_FUNC(sub_8237D8B0);
 PPC_EXTERN_FUNC(sub_823B2C80);  // record_block_get
 PPC_EXTERN_FUNC(sub_823B2D08);  // record_block_set
-PPC_EXTERN_FUNC(sub_823C0F48);  // device_user_get_value
+PPC_EXTERN_FUNC(sub_823C0F48);  // controller_get_network_value
 PPC_EXTERN_FUNC(sub_823C9F90);  // bit_vector16_first_set
 PPC_EXTERN_FUNC(sub_823C9FE0);  // bit_vector16_next_set
 PPC_EXTERN_FUNC(sub_823D1FB0);
@@ -266,7 +269,7 @@ H3_REPLACE_INT(8228E8C0, animation_choose, {
     Store16(out, kNone);
     Store16(out + 2, kNone);
     // 226 is "any": use what the object does now
-    if (mode == 226 || mode == kNone)
+    if (mode == names::kCurrent || mode == kNone)
         mode = Load32(state + 136);
     if (weapon == 226 || weapon == kNone)
         weapon = Load32(state + 140);
@@ -287,11 +290,11 @@ H3_REPLACE_INT(8228E8C0, animation_choose, {
     return out;
 })
 
-// Whether a unit's animation is over; if not, it starts what comes next.
-//   In:  r3 unit; r4 the next one
+// Each tick while a character gets ready for a long jump: when the animation for that is nearly over, the jump itself can follow.
+//   In:  r3 unit; r4 the jump
 //   Out: r3 = 1 when it is over, else 0
-// (name unconfirmed)
-H3_REPLACE_INT(8237D7F0, unit_animation_has_ended, {
+// (the game's own name for it, except for the last word; see types/motor_names.h)
+H3_REPLACE_INT(8237D7F0, action_leap_anticipation_update, {
     ppc::FlushModeOff flushModeOff(ctx);
     uint32_t unit = ctx.r3.u32, next = ctx.r4.u32;
     uint32_t known = Call(ctx, base, sub_82355EC8, unit);
@@ -617,43 +620,45 @@ H3_REPLACE_INT(82334470, light_is_visible_from_view, {
     Call(ctx, base, sub_821105C0, handle, state);
     ctx.f1.f64 = Real(antenna + 188);
     Call(ctx, base, sub_8217C6B0, antenna + 124, antenna + 136, antenna + 164, antenna + 176, 0u, Load32(definition + 108), state);
-    // Is it bright enough?
     double limit = Real(0x8202490C);  // 0.0001
-    double amount = int16_t(Load32(state)) == 0 ? Real(state + 68) : Real(state + 100);
-    if (!(amount > limit))
+    // Shape 0 shines in all directions: it only has to be bright enough
+    if (int16_t(Load32(state)) == 0)
+        return Real(state + 68) > limit ? 1u : 0u;
+    // Another shape (a spotlight) has to be bright enough, too...
+    if (!(Real(state + 100) > limit))
         return 0;
+    // ...and large enough
     double x = Real(state + 104), y = Real(state + 108);
-    // And is it large enough?
     return Single(x * x + Single(y * y)) > Real(0x82000A6C) ? 1u : 0u;
 })
 
-// Gives two numbers that all consoles of a session share, such as the random seed the game starts with.
-//   In:  r3 and r4 where to put them
+// Gives which level the players of a network session have chosen: the campaign's number and the map's number.
+//   In:  r3 where to put the campaign's number; r4 the map's
 //   Out: r3 = 1, or 0 when they aren't known
 // (name unconfirmed)
-H3_REPLACE_INT(823B4E98, network_session_get_seeds, {
-    uint32_t first = ctx.r3.u32, second = ctx.r4.u32;
+H3_REPLACE_INT(823B4E98, network_session_get_map_ids, {
+    uint32_t campaign = ctx.r3.u32, map = ctx.r4.u32;
     uint32_t session = FindSession(ctx, base, sub_820844F0);
     // Flag 1 says that they are known
     if (session == 0 || (Load32(session + 20528) & 1) == 0)
         return 0;
-    Store32(first, Load32(session + 20532));
-    Store32(second, Load32(session + 20536));
+    Store32(campaign, Load32(session + 20532));
+    Store32(map, Load32(session + 20536));
     return 1;
 })
 
-// Pushes something forward while its weapon is charged: with the speed for that charge.
-//   In:  r3 object; r4 movement {+12 direction}
+// Pushes a vehicle forward while it boosts.
+//   In:  r3 vehicle; r4 movement {+12 direction}
 //   Out: r3 is what the last function left, or the object
 // (name unconfirmed)
-H3_REPLACE_INT(82378A28, biped_slide, {
+H3_REPLACE_INT(82378A28, vehicle_move_by_boost, {
     ppc::FlushModeOff flushModeOff(ctx);
     uint32_t object = ctx.r3.u32, movement = ctx.r4.u32, data = Data(ctx, object);
-    // Flag 0x10 has to be on
+    // Flag 0x10: it boosts now
     if ((Load16(data + 1096) & 0x10) == 0)
         return object;
     Call(ctx, base, sub_820DA2E8, object);
-    // How far it is charged (0 to 1) times the most from the definition
+    // How strongly it boosts (0 to 1) times the most from the definition (+720: "boost peak power")
     double speed = Single(ctx.f1.f64 * Real(objects::RawTagAddress(Load32(data)) + 720));
     GuestFrame frame(ctx, base, 64);
     uint32_t position = frame.Address(0), location = frame.Address(16);
@@ -682,6 +687,7 @@ H3_REPLACE_INT(823B2110, network_session_mode_has_map, {
 // (name unconfirmed)
 H3_REPLACE_INT(82515A18, actor_path_check_end, {
     uint32_t handle = ctx.r3.u32, actor = Actor(ctx, handle), result = 0;
+    // It has no path, or doesn't walk on it now
     if (Load8(actor + 1836) == 0 || Load16(actor + 1828) != 1)
         return 0;
     // At the last point it is over; before that only when the actor is close enough to where it goes
@@ -692,6 +698,7 @@ H3_REPLACE_INT(82515A18, actor_path_check_end, {
         Call(ctx, base, sub_820B7EB8, handle);
         result = Call(ctx, base, sub_82515870, handle);
     }
+    // It has arrived: end the path
     if (True(result))
         Call(ctx, base, sub_825182D8, handle, 1u);
     return result;

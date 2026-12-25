@@ -25,7 +25,7 @@ PPC_EXTERN_FUNC(sub_82094818);
 PPC_EXTERN_FUNC(sub_820B5978);  // actor_can_use_seat
 PPC_EXTERN_FUNC(sub_820EA558);
 PPC_EXTERN_FUNC(sub_820EAA18);  // function_interpolate_linear
-PPC_EXTERN_FUNC(sub_820F0D58);  // biped_update_turn_body_flag
+PPC_EXTERN_FUNC(sub_820F0D58);  // unit_update_boosting_flag
 PPC_EXTERN_FUNC(sub_820F0E68);
 PPC_EXTERN_FUNC(sub_8210B210);
 PPC_EXTERN_FUNC(sub_821302F0);
@@ -33,7 +33,7 @@ PPC_EXTERN_FUNC(sub_822345B0);  // effect_stop
 PPC_EXTERN_FUNC(sub_8232E920);
 PPC_EXTERN_FUNC(sub_823559C8);  // unit_has_active_stimulus
 PPC_EXTERN_FUNC(sub_823A2908);
-PPC_EXTERN_FUNC(sub_823B08F8);  // network_session_is_in_squad
+PPC_EXTERN_FUNC(sub_823B08F8);  // life_cycle_is_matchmaking
 PPC_EXTERN_FUNC(sub_823C4A00);
 PPC_EXTERN_FUNC(sub_8246CB28);
 PPC_EXTERN_FUNC(sub_8246DDD8);  // ui_state_table_ready
@@ -137,32 +137,33 @@ H3_REPLACE_INT(8251B100, actor_could_use_seat, {
     return 0;
 })
 
-// Works out how a creature moves in the next tick, and gives it to the physics.
-//   In:  r3 record for the physics {+12, +52, +58}; r4 creature
+// Steers a jeep (the Warthog, the Mongoose): how far to turn the wheels, and how fast to go.
+//   In:  r3 its state {+12, +52, +58}; r4 the vehicle
 //   Out: r3 is what sub_820F0E68 left
 // (name unconfirmed)
-H3_REPLACE_INT(823705B0, biped_update_flying_input, {
+H3_REPLACE_INT(823705B0, jeep_update_steering, {
     ppc::FlushModeOff flushModeOff(ctx);
-    uint32_t input = ctx.r3.u32, biped = ctx.r4.u32, data = Data(ctx, biped);
-    // How much of its speed does it use, forward and to the side?
+    uint32_t input = ctx.r3.u32, vehicle = ctx.r4.u32, data = Data(ctx, vehicle);
+    // How far does the driver push the stick, forward and to the side?
     double forward = Single(Real(data + 496) * Real(data + 684)), side = Single(Real(data + 500) * Real(data + 684));
     uint32_t definition = Load32(objects::RawTagAddress(Load32(data)) + 800);
     GuestFrame buffer(ctx, base, 96);
     ctx.f1.f64 = forward;
     ctx.f2.f64 = side;
-    Call(ctx, base, sub_820F0D58, biped, 0u, definition);
+    Call(ctx, base, sub_820F0D58, vehicle, 0u, definition);
     // The function has more arguments than registers; the rest go over the stack
     Store32(buffer.Address(28), input + 52);
     Store32(buffer.Address(44), 0);
     Store32(buffer.Address(36), 0);
     Store8(buffer.Address(23), 0);
     Store32(buffer.Address(4), 0);
+    // While it goes backwards, it steers the other way around
     Store8(buffer.Address(15), Load8(input + 12) == 0 ? 1 : 0);
     ctx.f1.f64 = forward;
     ctx.f2.f64 = side;
-    uint32_t result = Call(ctx, base, sub_820F0E68, biped, data + 96, data + 108, biped, data, definition, definition + 8, 0u);
-    // Flag 11: >> moves it to the lowest bit
-    Store8(input + 58, Load32(Data(ctx, biped) + 392) >> 11 & 1);
+    uint32_t result = Call(ctx, base, sub_820F0E68, vehicle, data + 96, data + 108, vehicle, data, definition, definition + 8, 0u);
+    // The driver pulls the handbrake: flag 11
+    Store8(input + 58, Load32(Data(ctx, vehicle) + 392) >> 11 & 1);
     return result;
 })
 
@@ -171,7 +172,7 @@ H3_REPLACE_INT(823705B0, biped_update_flying_input, {
 //   Out: r3 = 1 or 0; both are NONE when it isn't known
 // (name unconfirmed)
 H3_REPLACE_INT(823C2400, session_get_leader_values, {
-    constexpr uint32_t kState = 0x82809E78;  // the devices (memory cards, hard disk), 36 bytes each
+    constexpr uint32_t kState = 0x82809E78;  // the players of a network game, 36 bytes each from +192
     uint32_t first = ctx.r3.u32, second = ctx.r4.u32;
     Store32(second, kNone);
     Store32(first, kNone);
@@ -384,11 +385,11 @@ H3_REPLACE_INT(8234E2F8, weapon_trigger_reset, {
     return result;
 })
 
-// Decides whether a biped that falls is coming down on its feet.
+// Does a character that climbs on a wall lose its hold? Then it stands on the ground or falls.
 //   In:  r3 biped
-//   Out: r3 = 1 (it lands), 0 (it falls on) or NONE
+//   Out: r3 the state that follows: 0 (on the ground), 1 (in the air), or NONE: it climbs on
 // (name unconfirmed)
-H3_REPLACE_INT(8238C998, biped_update_landing, {
+H3_REPLACE_INT(8238C998, motor_climb_choose_next, {
     ppc::FlushModeOff flushModeOff(ctx);
     uint32_t biped = ctx.r3.u32, data = Data(ctx, biped);
     GuestFrame buffer(ctx, base, 48);
@@ -397,7 +398,7 @@ H3_REPLACE_INT(8238C998, biped_update_landing, {
     // It isn't in the air (state 1)
     if (Load8(data + 1218) != 1)
         return kNone;
-    // It falls too fast to land on its feet
+    // What it is on is as good as level: it can stand there
     if (Real(data + 1332) > Real(0x82058C50))  // 0.71
         return 0;
     // How long has it been going on? Seconds times ticks per second, plus a half to round to the nearest

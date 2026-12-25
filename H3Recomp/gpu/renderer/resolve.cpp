@@ -422,6 +422,8 @@ namespace h3::gpu::renderer::internal
                 LogOnce(std::string("resolve texture creation failed: ") + SDL_GetError());
                 return nullptr;
             }
+            // New video memory can hold anything, and a resolve often fills only a part of the texture
+            ClearTexture(created.texture, false);
             if (texture)
             {
                 // Same memory reinterpreted at another size: replace it.
@@ -526,6 +528,18 @@ namespace h3::gpu::renderer::internal
             }
             else
                 ++it;
+        }
+    }
+
+    // Empties every resolved texture, as if nothing had been copied there
+    // yet (film tests, at the start of a level). Their views are copied out
+    // again when they are used (the new generation tells them).
+    void ClearResolved()
+    {
+        for (ResolvedTexture& texture : g_resolved)
+        {
+            ClearTexture(texture.texture, false);
+            texture.generation++;
         }
     }
 
@@ -635,6 +649,7 @@ namespace h3::gpu::renderer::internal
             sub.texture = SDL_CreateGPUTexture(g_device, &info);
             if (!sub.texture)
                 return resolved.texture;
+            ClearTexture(sub.texture, false);  // the piece can be smaller than the texture
             sub.bytes = HostTextureBytes(format, info.width, info.height);
         }
         // Copy the piece

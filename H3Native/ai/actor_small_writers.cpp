@@ -192,52 +192,55 @@ H3_REPLACE_STORES(82515AE8, actor_pending_point_consume, {
     return 0;
 })
 
-// Lets an actor go on searching for its target for a while longer, when it has found nothing at one place.
-//   In:  r4 actor's state; r5 the search, or 0
-//   Out: r3 = 1 when it may go on, else 0
-// (name unconfirmed)
-H3_REPLACE_STORES(82561548, actor_search_timer_bump, {
+// One of the last rules by which an AI character rates a place where it could stand and shoot: 15 points for the best grade, 5 for
+// the second, and a worse one is out.
+//   In:  r4 the choice {+20 keep places that are out, +1816 whether this rule counts, +1860 it matters less, +1920 the most points
+//        possible}; r5 the place {+8 a grade, 0 = best, +48 how far the target is, squared, +76 it is possible, +77 a rule speaks
+//        against it, +88 its points}, or 0: then add the most points that this rule can give to +1920
+//   Out: r3 = 1 it stays possible, 0 it is out
+// (name unconfirmed; it is in the list of last rules at 0x82022660)
+H3_REPLACE_STORES(82561548, firing_position_rule_grade, {
     if (ppc::FlushModeOn())
         return std::nullopt;
-    uint32_t actor = ctx.r4.u32, search = ctx.r5.u32;
+    uint32_t choice = ctx.r4.u32, place = ctx.r5.u32;
     StoreOverlay memory(stores);
-    if (memory.Load8(actor + 1816) != 0)
+    if (memory.Load8(choice + 1816) != 0)
     {
-        // Somebody who is in a hurry gets less time
-        bool alert = memory.Load8(actor + 1860) != 0;
-        // Without a common search: only for itself
-        if (search == 0)
+        // The choice can say that this matters less: then there are fewer points, and no place is out
+        bool mattersLess = memory.Load8(choice + 1860) != 0;
+        // No place: what is the most that this rule can give?
+        if (place == 0)
         {
-            double step = Real(memory, alert ? kRealSix : kRealFifteen);
-            memory.Store32(actor + 1920, SingleBits(Single(Real(memory, actor + 1920) + step)));
+            double points = Real(memory, mattersLess ? kRealSix : kRealFifteen);
+            memory.Store32(choice + 1920, SingleBits(Single(Real(memory, choice + 1920) + points)));
             return 1;
         }
-        // How many places has it looked at?
-        uint32_t kind = uint32_t(int32_t(int16_t(memory.Load16(search + 8))));
-        double step = Real(memory, kRealZero);
-        if (kind < 1)
-            step = Real(memory, alert ? kRealSix : kRealFifteen);
-        else if (kind == 1)
-            step = Real(memory, alert ? kRealTwoAndHalf : kRealFive);
-        // Enough: the search is over
-        else if (!alert)
+        // Points for a good grade
+        uint32_t grade = uint32_t(int32_t(int16_t(memory.Load16(place + 8))));
+        double points = Real(memory, kRealZero);
+        if (grade < 1)
+            points = Real(memory, mattersLess ? kRealSix : kRealFifteen);
+        else if (grade == 1)
+            points = Real(memory, mattersLess ? kRealTwoAndHalf : kRealFive);
+        // A bad grade: the place is out, unless the choice wants to keep such places
+        else if (!mattersLess)
         {
-            memory.Store8(search + 77, 1);
-            if (memory.Load8(actor + 20) == 0)
-                memory.Store8(search + 76, 0);
+            memory.Store8(place + 77, 1);
+            if (memory.Load8(choice + 20) == 0)
+                memory.Store8(place + 76, 0);
         }
-        memory.Store32(search + 88, SingleBits(Single(Real(memory, search + 88) + step)));
+        memory.Store32(place + 88, SingleBits(Single(Real(memory, place + 88) + points)));
     }
-    if (search == 0)
+    if (place == 0)
         return 1;
-    return memory.Load8(search + 76);
+    return memory.Load8(place + 76);
 })
 
-// Resets two flags in the state of a behavior.
-//   In:  r4 state
+// Begins to obey the level's script.
+//   In:  r4 the behavior's state {+41 it is over, +42: both cleared}
 //   Out: r3 = 1
-// (name unconfirmed)
-H3_REPLACE_STORES(82537950, behavior_state_flags_reset, {
+// (name from the game's own list of behaviors: "obey")
+H3_REPLACE_STORES(82537950, behavior_obey_begin, {
     stores.Store8(ctx.r4.u32 + 42, 0);
     stores.Store8(ctx.r4.u32 + 41, 0);
     return 1;
@@ -259,20 +262,23 @@ H3_REPLACE_STORES(82541F68, actor_flag_release_counted, {
     return ctx.r3.u32;
 })
 
-// Begins a behavior that is only for when the actor doesn't see its target well.
+// Begins to leave cover, to see an enemy that is hidden. Only if the actor doesn't see that one well.
 //   In:  r3 actor; r4 the behavior's state
 //   Out: r3 = 1, or 0 when it can't begin
-// (name unconfirmed)
-H3_REPLACE_STORES(8253D9B8, actor_prop_reference_reset_state, {
+// (name from the game's own list of behaviors: "uncover")
+H3_REPLACE_STORES(8253D9B8, behavior_uncover_begin, {
     uint32_t actor = Element(ctx, tls::kActors, ctx.r3.u32, kActorBytes);
     uint32_t reference = objects::Load32(actor + 1196);
+    // Without a target there is nothing to come out for
     if (reference == 0xFFFFFFFF)
         return 0;
     uint32_t prop = Element(ctx, tls::kPropReferences, reference, kPropReferenceBytes);
     // The upper four bits say how well it sees the target
     uint32_t nibble = (uint32_t(objects::Load8(prop + 30)) << 24) & 0xF0000000u;
+    // 2 and more: it sees that one well enough from here
     if (!(int32_t(nibble) < 0x20000000))
         return 0;
+    // Begin with an empty state
     stores.Store8(ctx.r4.u32 + 36, 0);
     stores.Store8(ctx.r4.u32 + 37, 0);
     stores.Store16(ctx.r4.u32 + 38, 0);
@@ -311,12 +317,14 @@ H3_REPLACE_STORES(824FBFF8, actor_command_scripts_allow, {
     return 1;
 })
 
-// Whether a user's record (one of four) is in a certain state: within the first 5 seconds the answer is the
-// opposite.
-//   In:  r3 which one
-//   Out: r3
-// (name unconfirmed: what it is for isn't known)
-H3_REPLACE_STORES(824FADB8, actor_timer_elapsed_check, {
+// Whether a player needs a vehicle, as the AI sees it: the script functions ai_player_needs_vehicle and
+// ai_player_any_needs_vehicle ask
+// this. A change only counts after 5 seconds; until then the answer is still the old one.
+//   In:  r3 which player: an entry of the "ai player state globals" {+0 player or NONE, +26 needs one, +28 in which tick that
+//        changed}
+//   Out: r3 = 1 or 0
+// (name unconfirmed)
+H3_REPLACE_STORES(824FADB8, ai_player_state_needs_vehicle, {
     if (ppc::FlushModeOn())
         return std::nullopt;
     uint32_t tls = objects::Load32(ctx.r13.u32);
@@ -488,11 +496,11 @@ H3_REPLACE_STORES(825286C8, actor_pending_pair_set, {
     return 0;
 })
 
-// Ends a unit's animation by order, and tells its actor.
+// A character has climbed over something (vault) or onto it (hoist): its AI forgets what it had noted about that.
 //   In:  r3 unit
 //   Out: r3 is what the original leaves there
 // (name unconfirmed)
-H3_REPLACE_STORES(8237BF38, unit_pending_pair_reset, {
+H3_REPLACE_STORES(8237BF38, action_vault_or_hoist_ended, {
     StoreOverlay memory(stores);
     uint32_t sp = ctx.r1.u32, result = ctx.r3.u32;
     memory.Store32(sp - 8, uint32_t(ctx.lr));

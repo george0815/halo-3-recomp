@@ -8,6 +8,7 @@
 #include "cseries/store_overlay.h"
 #include "objects/object_reads.h"
 #include "replace.h"
+#include "types/behavior_names.h"
 
 #include <cmath>
 #include <cstdint>
@@ -15,6 +16,7 @@
 
 namespace
 {
+    namespace behaviors = h3::native::behaviors;  // the numbers of what AI characters do
     namespace objects = h3::native::objects;
     using h3::native::GuestStores;
     using h3::native::cseries::Memcpy;
@@ -263,6 +265,7 @@ H3_REPLACE_STORES(821019E0, definition_reference_get, {
     stores.Store32(ctx.r1.u32 - 8, uint32_t(ctx.lr));
     PushFrame(stores, ctx, 96);
     StoreOverlay memory(stores);
+    // Look the part up in the table: {.., +4 in which file, +8 where in it, +12 how large}
     uint32_t element = TableElement(memory, memory.Load32(owner + kLookupTable), ctx.r4.u32);
     uint32_t base = owner - 20;
     auto item = [&]() {
@@ -457,14 +460,15 @@ namespace
     constexpr uint32_t kTimerKey = 0x8272DFB4;  // "no behavior"
     constexpr uint32_t kTimerGlobals = 0x8272D358;  // the table of the AI's behaviors, 12 bytes for each: +0 where its description is
     constexpr uint32_t kTimerMask = 0x82897E68;  // which behaviors are allowed: a bit for each
-    constexpr uint32_t kTimerFlags = 0x8315FBB4;  // +8: which skulls are on, a bit for each
+    constexpr uint32_t kTimerFlags = 0x8315FBB4;  // which behaviors are switched on: 32 in each word
 }
 
-// Lets the script of an actor choose a behavior, unless the actor may not have it just now.
-//   In:  r3 actor; r4 script's record {+36 flags}; r5 where to put it (60 bytes)
-//   Out: r3 = 68, the behavior's number; -1 not now, -2 it has none
-// (name unconfirmed)
-H3_REPLACE_STORES(820CAD60, actor_timer_copy_out, {
+// Whether an actor stays in cover, or looks out of it for a moment.
+//   In:  r3 actor; r4 the behavior's state {+36 flags: 8 it is time, 4 it may look out}; r5 where the next one's state goes
+//        (60 bytes)
+//   Out: r3 = 68 (cover_peek), -2 (go on) or -1 (over)
+// (name from the game's own list of behaviors: "cover")
+H3_REPLACE_STORES(820CAD60, behavior_cover_check, {
     uint32_t handle = ctx.r3.u32, source = ctx.r4.u32;
     SaveGprLr(stores, ctx, 29);
     uint32_t sp = PushFrame(stores, ctx, 112);
@@ -473,17 +477,18 @@ H3_REPLACE_STORES(820CAD60, actor_timer_copy_out, {
         return 0xFFFFFFFEu;
     uint32_t key = memory.Load32(kTimerKey);
     memory.Store32(memory.Load32(kTimerGlobals + 804) + 8, key);
-    // Was this behavior forbidden for a while? An actor has four such notes, each with an end
+    // Is it about to come out together with others (79, group_emerge)? An actor remembers up to four such orders, each
+    // with an end
     bool timed = false;
     uint32_t actor = memory.Load32(Tls(ctx, kActors) + kDataOffset) + (handle & 0xFFFF) * 2700;
     for (uint32_t i = 0; i < 4 && !timed; i++)
     {
         uint32_t timer = actor + i * 16;
-        if (int16_t(memory.Load16(timer + 648)) == 79 &&
+        if (int16_t(memory.Load16(timer + 648)) == int32_t(behaviors::kGroupEmerge) &&
             int32_t(memory.Load32(timer + 660)) > int32_t(memory.Load32(Tls(ctx, kGameTime) + 12)))
             timed = true;
     }
-    // Is it wanted, and is everything that it needs turned on?
+    // If not: may it look out, and is cover_peek (entry 68) allowed and switched on?
     bool copy = false;
     if (!timed && (memory.Load16(source + 36) & 0x4) != 0)
     {
@@ -493,13 +498,13 @@ H3_REPLACE_STORES(820CAD60, actor_timer_copy_out, {
             ((memory.Load32(kTimerFlags + 8) >> 4) & 1) != 0)
             copy = true;
     }
-    // Copy it, and mark it as copied (flag 64); or else take the mark away
+    // The next one begins with the same state. Flag 64 says that it looks out
     if (copy)
     {
         if (!Memcpy(memory, sp, ctx.r5.u64, source, 60))
             return std::nullopt;
         memory.Store16(source + 36, uint16_t(memory.Load16(source + 36) | 64));
-        return 68u;
+        return behaviors::kCoverPeek;
     }
     memory.Store16(source + 36, uint16_t(memory.Load16(source + 36) & 0xFFBF));
     return 0xFFFFFFFFu;

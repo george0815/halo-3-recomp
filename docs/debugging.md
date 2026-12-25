@@ -129,10 +129,12 @@ Environment variables:
 | `H3_CAPTURE_LEVEL_TICK=<n>` | F9 capture (F10 with `H3_CAPTURE_DEEP=1`) when the first level's game tick reaches n: live runs drift by hundreds of frames, level ticks don't (one deep capture per run: cutscenes keep real time through the freeze) |
 | `H3_STATE_HASH=<file>` | Append `<copy> <tick> <hash>` for every per-tick game state copy: a checksum of the 4 MB game state per tick (`tools/films/`) |
 | `H3_STATE_HASH_RAW=<file>` | With `H3_STATE_HASH`: the same lines for the whole state whatever the mask, plus 64 short hashes (one per 64 KB block) showing where two runs differ |
+| `H3_STATE_HASH_TABLES=<file>` | With `H3_STATE_HASH`: one short hash per tick for each table in front of the state (the AI's actors, props, squads and flocks, script variables, particles), which the checksum itself doesn't cover. `tools/films/compare_tables.py` compares two of these files |
 | `H3_STATE_MASK=<file>` | Leave the cosmetic state that file names (data arrays, object fields, words; learned by `tools/films/learn_mask.py`) out of `H3_STATE_HASH` |
-| `H3_STATE_DUMP=<tick>[,...]` | With `H3_STATE_HASH`: save the raw game state at those ticks as `state_<tick>.bin` |
+| `H3_STATE_DUMP=<tick>[,...]` | With `H3_STATE_HASH`: save the raw game state at those ticks as `state_<tick>.bin`; with `H3_STATE_HASH_TABLES` also the tables in front of it, as `tables_<tick>.bin` (from guest address A5480000) |
 | `H3_ORIGINAL=<name>[,...]` | Run the recompiled originals instead of those decompiled replacements (`tag_get`, `character_get_general_properties`, ...; `H3Native/`) |
 | `H3_CHECK_NATIVE=1` | Run each decompiled replacement and its original, log differences (`[native]`); the game gets the original's result |
+| `H3_MISSED_STORES_ALL=1` | With `replay_calls.sh`: list every byte that a replacement and its original leave different, not only the first one. Pointers and `FFFFFFFF` in unused places usually come from old values on the stack |
 | `H3_CHECK_TAGS=1` | Compare the loaded tag index with the native cache file reader's, log the tag cache, and ~10 s after a map loads report tag bytes the game changed at runtime (`[tags]`) |
 | `H3_STATE_RECORD=<file>` | With `H3_STATE_HASH`: record every tick's game state compactly (words changed since the previous tick; ~90 KB a tick) |
 | `H3_CAPTURE_LEVEL=<t>,...` / `H3_CAPTURE_LEVEL_TICK=<n>,...` | GPU frame capture (as F9, or F10 with `H3_CAPTURE_DEEP`) at those level times / game ticks |
@@ -162,7 +164,7 @@ Environment variables:
 | `H3_LOG_TRYLOCK=1` | Failed critical section tries, with the caller |
 | `H3_LOG_XMA=1` | Per-context XMA diagnostics (loops, buffer swaps, bad frames, exactly repeated frames, fields changed mid-decode) |
 | `H3_LOG_XCONFIG=1` | Log console configuration queries |
-| `H3_LOG_EXPOSURE=1` / `H3_LOG_AI_BURST=1` / `H3_LOG_BARRELS=1` / `H3_LOG_DAMAGE=1` / `H3_LOG_CAMERA=1` | 60 Hz fix checks: exposure updates per tick / AI bursts the minimum raised / ticks between each weapon's rounds / every damage call / cinematic camera modes |
+| `H3_LOG_EXPOSURE=1` / `H3_LOG_AI_BURST=1` / `H3_LOG_BARRELS=1` / `H3_LOG_DAMAGE=1` / `H3_LOG_CAMERA=1` | 60 Hz fix checks: exposure updates per tick, and each brightness the graphics card measured / AI bursts the minimum raised / ticks between each weapon's rounds / every damage call / cinematic camera modes |
 | `H3_LOG_OBJLIGHT=<first>[-<last>]` / `H3_LOG_ATOC=<calls>` / `H3_LOG_EMOTION=1` / `H3_NO_EMOTION=1` | Object lighting calls in that tick range / alpha-to-coverage and blend mode calls / facial emotion calls / drop facial emotions |
 | `H3_LAUNCHER_SIZE=<w>x<h>` | The launcher's window size |
 | `H3_SCAN_FLOAT=<frame>:<value>[,...]` / `H3_POKE_FLOAT=<frame>:<hex address>=<value>[,...]` | Log every guest address holding a float near those values at that frame / write floats from that frame on (finding game state by value: the FOV) |
@@ -176,6 +178,35 @@ Environment variables:
 | `H3_LOG_UNIT=1` / `H3_LOG_WEAPON_RATE=1` | Research: player 1's unit fields that flip between -1 and 0..7 / player 1's weapon turn cap when it changes |
 | `H3_CROSSHAIR_Y=<-1..1>` / `H3_TEST_UNZOOM_AT=<call>` | Testing: the centered crosshair's height / hold to zoom's release at that look call |
 | `H3_LOG_PC_TEXT=1` / `H3_LOG_NET=1` / `H3_LOG_LOOK=<calls>` / `H3_LOG_MOUSE=1` | How many English strings were reworded / system link calls and datagrams / what player 1's look function changed at those calls (research) / native mouse look per tick (movement, weapon rate, zoom scale) |
+
+## Testing a native function with changed inputs
+
+A recording of a function's calls only holds what happened in that moment, so
+the branches it didn't need stay untested. `tools/films/fuzz_calls.sh` takes
+the same calls, changes some of the values the function reads, and checks that
+our version and the original still do the same:
+
+```
+cmake -S . -B build/fuzz -G Ninja -DCMAKE_BUILD_TYPE=Release \
+  -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ -DH3_LOG_LOADS=ON
+ninja -C build/fuzz H3Recomp
+tools/films/fuzz_calls.sh <recordings dir> behavior_shoot_corpse_begin,behavior_cover_begin
+```
+
+It needs its own build: `H3_LOG_LOADS` makes the game's functions report every
+value they read, which is far too slow to play with.
+
+| Variable | Effect |
+|---|---|
+| `H3_FUZZ_TRIES=<n>` | How many changed versions of each call to try (60) |
+| `H3_FUZZ_SNAPSHOTS=<n>` | How many recorded moments of each film to use (1 in the script) |
+| `H3_FUZZ_SEED=<n>` | Other random changes |
+| `H3_FUZZ_BORROW=1` | Test the functions that have no recorded call instead, with the arguments of other functions' calls |
+| `H3_FUZZ_STACK=1` | Something else: list the original functions that read stack memory nobody has written. Their results depend on what ran before them |
+
+Differences go to `fuzz.log` beside the calls, with the changes that caused
+them. Not every one is a fault: the test also makes inputs that can't happen
+in the game, such as a missing tag table. Read both versions and decide.
 
 ## Turning a fix off
 
@@ -203,7 +234,7 @@ switch for the area it's in and report whether it changes.
 | `H3_XMA_SUBFRAMES=0` | The XMA subframe model (music notes repeating) |
 | `H3_NO_PC_TEXT=1` | PC wording in the English text ("this PC" for "this Xbox 360 console", the controller, sign-out tips) |
 | `H3_MEMEXPORT_FENCE_ASYNC=1` | Waiting for memexport fences (they land at once, as before) |
-| `H3_SYNC_WRITEBACK=1` | Asynchronous resolve write-back (waits instead) |
+| `H3_SYNC_WRITEBACK=1` | Asynchronous resolve write-back and light visibility counts (waits for the GPU instead, so film pictures come out the same) |
 | `H3_SPIN_WAITS=1` | Sleeping in long GPU waits (always spins) |
 | `H3_NO_SNAP_CENTERS=1` | Snapping vertices that sit on guest pixel centres at a render scale (the hard line in Sierra 117's far water at 2x) |
 | `H3_NO_CENTERED_POSITIONS=1` | Pixel positions on host texel centres for MSAA surfaces at a render scale (thin lines across the menu at 2x, where the menu's tiles meet) |

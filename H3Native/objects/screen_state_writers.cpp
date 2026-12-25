@@ -75,6 +75,13 @@ namespace
         for (uint32_t i = 0; i < 12; i += 4)
             memory.Store32(to + i, memory.Load32(from + i));
     }
+    // Copies a result from a GuestFrame buffer to where the caller wants it. It is read from the game's memory itself:
+    // the overlay would answer with the registers that we have noted as saved at the same addresses
+    void CopyOut(StoreOverlay& memory, uint32_t to, uint32_t buffer)
+    {
+        for (uint32_t i = 0; i < 12; i += 4)
+            memory.Store32(to + i, objects::Load32(buffer + i));
+    }
 }
 
 // Gives a direction between two others, as if one were turned towards the other.
@@ -121,7 +128,7 @@ H3_REPLACE_STORES(8219CCA8, vector3d_slerp, {
     ctx.f1.f64 = Single(ctx.f1.f64);
     ctx.f2.f64 = cosine;
     Call(ctx, base, sub_8209B278, turned, axis);
-    CopyVector(memory, out, turned);
+    CopyOut(memory, out, turned);
     return out;
 })
 

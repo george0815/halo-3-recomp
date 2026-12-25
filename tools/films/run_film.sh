@@ -158,6 +158,9 @@ env=(H3_RANDOM_SEED=1 H3_LOCKSTEP=1 H3_NO_WARMUP=1 H3_STATE_HASH="$OUT/hash.txt"
 # each time.
 if [[ $SNAPSHOTS == 1 || -n "${H3_SNAPSHOT_LEVEL:-}" ]]; then
     env+=(H3_ASYNC_SHADERS="${H3_ASYNC_SHADERS:-0}")
+    # Auto-exposure reads how bright the picture is back from the GPU; wait
+    # for that, so it takes the same frame's value each time.
+    env+=(H3_SYNC_WRITEBACK=1)
 fi
 [[ -n "$MASK" ]] && env+=(H3_STATE_MASK="$MASK")
 [[ $RECORD == 1 ]] && env+=(H3_STATE_RECORD="$OUT/record.bin")

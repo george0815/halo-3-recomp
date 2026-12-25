@@ -1109,18 +1109,20 @@ H3_REPLACE_DOUBLE(826F3680, uint64_to_double, {
     return FromBits(value);
 })
 
-// Gives the logarithm to the base 2 of a number of a record: for light, where each step means "twice as bright".
-//   In:  r3 record {+116 the number}; r4 where to put it
-//   Out: r3 = 0
-// (name unconfirmed)
-H3_REPLACE_STORES(8213AF70, log_real_scaled, {
+// Gives the pitch of a voice of XAudio (Microsoft's library that mixes the sounds): how many octaves higher or lower it plays than
+// it was recorded.
+//   In:  r3 the voice {+112 how loud, +116 how fast it plays: 1 = as recorded, 2 = twice as fast}; r4 where to put it
+//   Out: r3 = 0 (it always works)
+// (name after what it does; the method after it in the voice's table sets the same pitch)
+H3_REPLACE_STORES(8213AF70, xaudio_voice_get_pitch, {
+    // A few unusual numbers, such as 0 or less, are left to the original
     double x = double(objects::LoadFloat(ctx.r3.u32 + 116));
     if (Declines(ctx, x))
         return std::nullopt;
     double l = LogarithmNoSpill(x);
     if (std::isnan(l))
         return std::nullopt;
-    // log2(x) = log(x) / log(2)
+    // An octave is twice as fast, so it is the logarithm to the base 2: log2(x) = log(x) / log(2)
     double scaled = double(float(double(float(l)) * double(objects::LoadFloat(0x82000A20))));
     if (run == h3::native::Run::Check && ctx.r4.u32 >= 0x10000)
         stores.Watch(ctx.r4.u32, 4);

@@ -138,8 +138,8 @@ H3_REPLACE_STORES(82366C70, fade_toward_occupancy, {
 // Lets the joints of somebody who has just died get stiff bit by bit (or loose), so that they fall softly.
 //   In:  r3 biped {+160 physics body, +1218 how it moves, +1268 since when}
 //   Out: r3 as it came
-// (name unconfirmed)
-H3_REPLACE_STORES(82387330, attachment_scale_update, {
+// (name after what it does)
+H3_REPLACE_STORES(82387330, ragdoll_update_joints, {
     if (ppc::FlushModeOn())
         return std::nullopt;
     StoreOverlay memory(stores);

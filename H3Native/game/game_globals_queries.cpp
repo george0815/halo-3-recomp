@@ -14,6 +14,9 @@
 #include "objects/object_reads.h"
 #include "replace.h"
 #include "tags/tag_cache.h"
+#include "types/string_names.h"
+
+namespace names = h3::native::names;  // the game's own names for parts, animations and values
 
 PPC_EXTERN_FUNC(sub_820F6900);  // material_effects_find_material
 PPC_EXTERN_FUNC(sub_82081428);  // cosine
@@ -214,6 +217,7 @@ H3_REPLACE_INT(8221A0C0, globals_get_grenade_type_from_equipment, {
 H3_REPLACE_FLOAT(82218B28, campaign_metagame_get_difficulty_multiplier, {
     constexpr uint32_t kGameGlobalsMode = 16;
     constexpr uint32_t kGameGlobalsDifficulty = 332;
+    // Our own copy of the game's settings. Without it the original decides
     const host::globals_tag* globals = h3::native::tags::GlobalGameGlobals();
     if (!globals)
         return std::nullopt;
@@ -230,6 +234,7 @@ H3_REPLACE_FLOAT(82218B28, campaign_metagame_get_difficulty_multiplier, {
     if (int32_t(objects::Load32(game + kGameGlobalsMode)) == 1)
         difficulty = objects::LoadS16(game + kGameGlobalsDifficulty);
     const auto& scales = metagame[0].difficulty;
+    // No number for this difficulty
     if (difficulty < 0 || difficulty >= scales.storedCount)
         return one;
     if (difficulty >= scales.count)
@@ -320,12 +325,14 @@ H3_REPLACE_INT(8225E4C0, global_material_find_effect, {
     const host::globals_tag* globals = h3::native::tags::GlobalGameGlobals();
     if (!globals)
         return std::nullopt;
+    // All materials of the game are a tree: "grass" is a kind of "soft", which is a kind of "default"
     const auto& materials = globals->globals.materials;
     uint32_t type = ctx.r4.u32, kind = ctx.r5.u32, extra = ctx.r6.u32;
     int32_t material = int16_t(uint16_t(ctx.r3.u32));
     // Go up the tree
     for (int depth = 0; depth < 65536; depth++)
     {
+        // Above the last one there is nothing
         if (material < 0 || material >= materials.storedCount)
             return 0u;
         uint32_t entry = materials.address + uint32_t(material) * kGlobalMaterialBytes;
@@ -438,7 +445,7 @@ H3_REPLACE_INT(822879A8, sound_effect_find, {
     if (name == 0 || name == host::kNone)
         return host::kNone;
     // The special one
-    if (name == 243)
+    if (name == names::kDry)
         return 0xC0000000u;
     // Look in the level's own sound effects first
     const host::scenario_tag* scenario = h3::native::tags::GlobalScenario();

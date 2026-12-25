@@ -35,7 +35,7 @@ namespace
     constexpr uint32_t kNone = 0xFFFFFFFF;
     constexpr uint32_t kDataOffset = 68;  // data array: the elements
     constexpr uint32_t kMaxSteps = 0x100000;
-    constexpr uint32_t kOption304 = 320;  // game globals: the options' s16 +304
+    constexpr uint32_t kPlaybackKind = 320;  // game globals: the options' s16 +304
 
     constexpr uint32_t kCountedArray = 0x827E364C;  // an array of what is counted, 28 bytes each
     constexpr uint32_t kSoundArray = 0x827E3650;  // the sounds that play, 292 bytes each
@@ -103,7 +103,7 @@ namespace
         uint32_t globals = objects::TlsSlot(ctx, tls::kGameGlobals);
         if (globals == 0 || (objects::Load8(globals) == 0 && objects::Load8(globals + 1) == 0))
             return false;
-        return objects::Load16(globals + kOption304) != 0;
+        return objects::Load16(globals + kPlaybackKind) != 0;
     }
 
     uint32_t Milliseconds() { return objects::Load32(objects::Load32(kTimeStampBundleImport) + 16); }
@@ -375,6 +375,7 @@ H3_REPLACE_STORES(82523D68, vocalization_delete, {
         if (memory.Load32(block + 20) == handle)
             memory.Store32(block + 20, kNone);
     }
+    // Free its entry in the table
     if (!cseries::DatumDeleteCall(memory, ctx.r1.u32, uint32_t(ctx.lr), ctx.r29.u64, ctx.r30.u64, ctx.r31.u64, array, handle))
         return std::nullopt;
     return array;
@@ -584,13 +585,16 @@ H3_REPLACE_STORES(821BE940, objects_zone_entries_reset, {
     StartObjectIterator(memory, iterator, 128, 0);
     for (uint32_t steps = 0; steps < kMaxSteps; steps++)
     {
+        // Take one after the other, until there is none left
         if (!ObjectIteratorNext(memory, ctx, iterator))
             return 0;
         uint32_t data = ObjectData(memory, ctx, memory.Load32(iterator + 20));
+        // No first entry, none in all, and no last one
         memory.Store16(data + 562, 0xFFFF);
         memory.Store16(data + 564, 0);
         memory.Store16(data + 566, 0xFFFF);
     }
+    // So many machines can't be right: let the original function handle it
     return std::nullopt;
 })
 
@@ -605,6 +609,7 @@ H3_REPLACE_STORES(8235C388, item_find_with_count_354, {
     StartObjectIterator(memory, iterator, 12, 1);
     for (uint32_t steps = 0; steps < kMaxSteps; steps++)
     {
+        // Take one after the other, until there is none left
         if (!ObjectIteratorNext(memory, ctx, iterator))
             return 0;
         if (int16_t(memory.Load16(memory.Load32(iterator) + 354)) <= 0)
@@ -612,13 +617,14 @@ H3_REPLACE_STORES(8235C388, item_find_with_count_354, {
         memory.Store32(ctx.r3.u32, memory.Load32(iterator + 20));
         return 1;
     }
+    // So many things can't be right: let the original function handle it
     return std::nullopt;
 })
 
-// Takes a mark (0x2000) away from all players who are in the game.
+// Notes that no player is new any more: all have got everything about the game (see any_player_is_new).
 //   Out: r3 = 0
-// (name unconfirmed: what the mark means isn't known)
-H3_REPLACE_STORES(820A86B0, players_flag_13_clear, {
+// (name unconfirmed)
+H3_REPLACE_STORES(820A86B0, players_note_none_is_new, {
     StoreOverlay memory(stores);
     uint32_t frame = PushFrame(memory, ctx, 32, 112), record = frame + 80;
     // Go through all players, from the first one on
@@ -675,8 +681,10 @@ H3_REPLACE_STORES(821E1D88, session_ticks_left, {
     StoreOverlay memory(stores);
     PushFrame(memory, ctx, 32, 96);
     uint32_t globals = objects::TlsSlot(ctx, tls::kGameGlobals);
+    // A game must be running, and it must be over with loading
     if (globals == 0 || memory.Load8(globals + 63520) == 0 || memory.Load8(globals) != 0 || memory.Load8(globals + 1) == 0)
         return 0;
+    // A film must play, and not stand still
     if (!GameOption304Active(ctx) || memory.Load32(kSessionPaused) != 0)
         return 0;
     // Its last tick less the present one

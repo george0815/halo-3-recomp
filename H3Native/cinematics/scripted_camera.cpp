@@ -30,7 +30,7 @@ H3_REPLACE_INT(82290F80, scripted_camera_update, {
     uint32_t r3 = ctx.r3.u32;
     uint32_t game = objects::TlsSlot(ctx, 140), time = objects::TlsSlot(ctx, 188);
     // The countdown stops at 0
-    int32_t countdown = int32_t(Load32(game + 20)) - 1;
+    int32_t countdown = int32_t(Load32(game + 20) - 1);
     if (countdown < 0)
         countdown = 0;
     Store32(game + 20, uint32_t(countdown));

@@ -62,6 +62,7 @@ PPC_FUNC(sub_8258E5C0)
                         h3::hooks::CurrentGameTick());
     }
     // The return address of the object data block clear in sub_820E3120.
+    // Our version of that function (object_header_block_allocate, H3Native) sets the same one.
     constexpr uint32_t kObjectBlockClear = 0x820E321C;
     const bool film = h3::hooks::FilmDeterminism();
     if (film && uint32_t(ctx.lr) == kObjectBlockClear)

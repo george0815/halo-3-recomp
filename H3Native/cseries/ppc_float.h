@@ -99,21 +99,23 @@ namespace h3::native::cseries::ppc
     {
     public:
         // Remember how it was, and turn it off
-        explicit FlushModeOff(PPCContext& ctx) : m_saved(ctx.fpscr.getcsr())
+        explicit FlushModeOff(PPCContext& ctx) : m_ctx(ctx), m_saved(ctx.fpscr.getcsr())
         {
             ctx.fpscr.csr = m_saved & ~uint32_t(PPCFPSCRRegister::FlushMask);
             ctx.fpscr.setcsr(ctx.fpscr.csr);
         }
-        // Put it back at the end of the block
+        // Put it back at the end of the block. ctx has a copy of the processor's setting, and the recompiled code only looks at
+        // the copy to see whether it must change anything: if just one of the two went back, it would go on with the wrong one
         ~FlushModeOff()
         {
-            PPCFPSCRRegister host{};
-            host.setcsr(m_saved);
+            m_ctx.fpscr.csr = m_saved;
+            m_ctx.fpscr.setcsr(m_saved);
         }
         FlushModeOff(const FlushModeOff&) = delete;
         FlushModeOff& operator=(const FlushModeOff&) = delete;
 
     private:
+        PPCContext& m_ctx;
         uint32_t m_saved;
     };
 }

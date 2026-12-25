@@ -21,7 +21,8 @@
 // itself swaps the whole block like this for a checkpoint revert.
 //
 // State outside the block (random seeds, the sound clock and serial
-// numbers) isn't covered: random_seed.cpp, tick_rate.cpp.
+// numbers, the plants' wind) isn't covered: random_seed.cpp, tick_rate.cpp,
+// decorator_wind.cpp.
 //
 // H3_NO_STATE_RESET=1 (testing): off.
 
@@ -31,6 +32,7 @@
 #include "hooks/tick_rate.h"
 #include "memory.h"
 
+#include <atomic>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -43,6 +45,14 @@ namespace
     constexpr uint32_t kStateControl = 0x8294CA9C;
     constexpr uint32_t kStateSource = 88, kSourceAddress = 12, kStateBytes = 100;
     constexpr uint32_t kMostBytes = 64u << 20;
+
+    // Counted up by each map load (LevelLoads)
+    std::atomic<uint32_t> g_levelLoads{ 0 };
+}
+
+uint32_t h3::hooks::LevelLoads()
+{
+    return g_levelLoads.load(std::memory_order_relaxed);
 }
 
 // initialize_for_new_map of every game system (r3 = the game options).
@@ -51,6 +61,7 @@ PPC_FUNC(sub_821B7160)
 {
     static const bool off = h3::EnvFlag("H3_NO_STATE_RESET");
     static std::vector<uint8_t> boot;
+    g_levelLoads.fetch_add(1, std::memory_order_relaxed);
     if (h3::hooks::FilmDeterminism() && !off)
     {
         // Where the game's state is, and how large

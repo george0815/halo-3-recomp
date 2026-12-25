@@ -11,10 +11,15 @@
 #include "cseries/store_overlay.h"
 #include "objects/object_reads.h"
 #include "replace.h"
+#include "types/motor_names.h"
 
 #include <cmath>
 #include <cstdint>
 #include <optional>
+
+namespace motor_tasks = h3::native::motor_tasks;
+
+namespace actions = h3::native::actions;
 
 namespace
 {
@@ -85,19 +90,20 @@ namespace
     }
 }
 
-// Prepares an order to look for a way, for a certain kind of job.
-//   In:  r3 order; r5 passed on; r8 a vector, or 0
+// Writes down the wish for a unit's motor to get ready for a long jump: the moment when it bends its knees. See
+// types/motor_names.h.
+//   In:  r3 where to put the wish; r5 how it holds itself (a name's number); r8 the direction, or 0
 //   Out: r3 as it came
-// (name unconfirmed: what the numbers 41, 32 and 871 mean isn't known)
-H3_REPLACE_STORES(82102B18, path_request_initialize, {
+// (name unconfirmed)
+H3_REPLACE_STORES(82102B18, motor_wish_leap_anticipation, {
     uint32_t record = ctx.r3.u32, vector = ctx.r8.u32;
     StoreOverlay memory(stores);
     uint32_t real = objects::FloatRegisterBits(objects::Load32(kRecordReal));
     memory.Store32(record + 12, ctx.r5.u32);
     memory.Store32(record + 20, real);
-    memory.Store32(record + 8, 32);
-    memory.Store32(record + 16, 871);
-    memory.Store32(record + 4, 41);
+    memory.Store32(record + 8, actions::kLeapAnticipation);
+    memory.Store32(record + 16, 871);  // the animation "anticipate"
+    memory.Store32(record + 4, motor_tasks::kBipedLeapAnticipation);
     // Without a vector; else copy it
     if (vector == 0)
     {
@@ -521,11 +527,11 @@ H3_REPLACE_STORES(82535068, actor_pending_record_reset, {
     return 1u;
 })
 
-// Begins a behavior in which an actor stands still, and lets a flood combat form decide at random between two ways.
+// Begins to stand guard, and lets a flood combat form decide at random between two ways.
 //   In:  r3 actor; r4 the behavior's state {+39 which way, +42, +44 the firing position before}
 //   Out: r3 = 1
-// (name unconfirmed)
-H3_REPLACE_STORES(82536800, actor_pending_record_reset_with_choice, {
+// (name from the game's own list of behaviors: "guard")
+H3_REPLACE_STORES(82536800, behavior_guard_begin, {
     if (ppc::FlushModeOn())
         return std::nullopt;
     uint32_t out = ctx.r4.u32, index = ctx.r3.u32 & 0xFFFF, sp = ctx.r1.u32, frame = sp - 128;
@@ -639,13 +645,14 @@ H3_REPLACE_STORES(82515218, destination_record_set_point, {
     return 1;
 })
 
-// Lets an actor stop when a certain state begins.
-//   In:  r3 actor; r4 state {+12 kind}
-//   Out: r3 = 1 when the kind is 1, else 0
-// (name unconfirmed)
-H3_REPLACE_STORES(8252AC18, actor_search_reset, {
+// Begins to go somewhere: forgets the old way first.
+//   In:  r3 actor; r4 the behavior's state {+12 in which way it is told where to go}
+//   Out: r3 = 1 when +12 is 1 (it has a place), else 0
+// (name from the game's own list of behaviors: "go_to")
+H3_REPLACE_STORES(8252AC18, behavior_go_to_begin, {
     uint32_t sp = ctx.r1.u32;
     StoreOverlay memory(stores);
+    // What the original leaves on its stack
     stores.Store64(sp - 16, ctx.r31.u64);
     memory.Store32(sp - 8, uint32_t(ctx.lr));
     memory.Store32(sp - 96, sp);

@@ -12,6 +12,7 @@
 #include "guest_call.h"
 #include "objects/object_reads.h"
 #include "replace.h"
+#include "types/motor_names.h"
 
 #include <cstdint>
 #include <optional>
@@ -205,10 +206,11 @@ H3_REPLACE_STORES(820BF9A8, actor_update_steady_fire_flag, {
 // Lets an actor aim at its target and shoot as it likes.
 //   In:  r3 actor
 //   Out: r3 is what the original leaves there
-// (name unconfirmed)
-H3_REPLACE_STORES(82530508, actor_reset_firing_state, {
+// (name from the game's own list of behaviors: "vehicle_charge")
+H3_REPLACE_STORES(82530508, behavior_vehicle_charge_act, {
     uint32_t actorIndex = ctx.r3.u32;
     uint32_t actor = Actor(ctx, actorIndex);
+    // Where it aims (kind 4 with a 2: at its target), and that it may shoot
     stores.Store16(actor + 1512, 4);
     stores.Store32(actor + 1516, 2);
     stores.Store8(actor + 1567, 1);
@@ -217,28 +219,29 @@ H3_REPLACE_STORES(82530508, actor_reset_firing_state, {
     uint32_t properties = ActorWeaponProperties(ctx, base, actorIndex);
     if (properties == kNone || properties == 0)
         return properties;
+    // (bit 0 of the weapon's properties turns that off)
     stores.Store8(actor + 1636, uint8_t(~Load32(properties) & 1));
     return properties;
 })
 
-// Lets an actor wait a bit longer with what it does now while its unit stands still.
+// Keeps a flood creature that sneaks from jumping aside while it stands still, and lets it wait a bit longer.
 //   In:  r3 actor {+2054 the counter}
 //   Out: r3 = NONE
-// (name unconfirmed)
-H3_REPLACE_STORES(82571FC0, actor_wait_longer_while_still, {
-    constexpr uint32_t kGlobalPointer = 0x8272D6A0;  // where the description of one of the behaviors is (entry 70 of the table)
-    constexpr uint32_t kGlobalValue = 0x8272DFB4;  // "no behavior"
+// (name from the game's own list of behaviors: "stealth_active_camo_control")
+H3_REPLACE_STORES(82571FC0, impulse_stealth_active_camo_control, {
+    constexpr uint32_t kEvasionImpulse = 0x8272D6A0;  // where the description of evasion_impulse is (entry 70 of the table)
+    constexpr uint32_t kNoBehavior = 0x8272DFB4;  // "no behavior"
     uint32_t actor = Actor(ctx, ctx.r3.u32);
     uint32_t unit = objects::ObjectData(ctx, Load32(actor + kActorUnit));
-    // Does the unit just stand there?
-    if (Load32(unit + uint32_t(int32_t(LoadS16(unit + 358)))) == 0)
+    // Is it on the ground, and not on a wall? Then the evasion impulse is off for now
+    if (Load32(unit + uint32_t(int32_t(LoadS16(unit + 358)))) == h3::native::motor_states::kGround)
     {
-        uint32_t target = Load32(kGlobalPointer) + 8;
+        uint32_t target = Load32(kEvasionImpulse) + 8;
         Watch(stores, run, target, 4);
-        stores.Store32(target, Load32(kGlobalValue));
+        stores.Store32(target, Load32(kNoBehavior));
     }
     int32_t timer = LoadS16(actor + 2054);
-    // From 1 to 9 go to 11 to 19: another kind of waiting
+    // From 1 to 9 go to 11 to 19
     if (timer > 0 && timer < 10)
         stores.Store16(actor + 2054, uint16_t(timer + 10));
     return kNone;
@@ -270,13 +273,13 @@ namespace
     constexpr uint32_t kActorNextInSquad = 28; // actor: the next actor in the squad
 }
 
-// Begins to go through all actors of a part of an objective that have a task.
+// Begins to go through all actors that work on one task of an AI objective (or on a part of that task).
 //   In:  r3 objective; r4 task; r5 cursor {+0 this one, +4 next one, +8 squad, +12 next squad, +16 and +18 what is
 //        wanted,
 //        +20 at the end}
 //   Out: r3 is what the original leaves there
 // (name unconfirmed)
-H3_REPLACE_STORES(820AA188, squad_cell_actor_iterator_new, {
+H3_REPLACE_STORES(820AA188, ai_task_actor_iterator_new, {
     uint32_t iterator = ctx.r5.u32, sp = ctx.r1.u32;
     StoreOverlay memory(stores);
     // What the original function leaves on the stack
@@ -315,10 +318,10 @@ H3_REPLACE_STORES(820AA188, squad_cell_actor_iterator_new, {
 })
 
 // Goes on to the next actor.
-//   In:  r3 cursor from squad_cell_actor_iterator_new
+//   In:  r3 cursor from ai_task_actor_iterator_new
 //   Out: r3 = address of the actor, or 0 at the end
 // (name unconfirmed)
-H3_REPLACE_STORES(820AA338, squad_cell_actor_iterator_next, {
+H3_REPLACE_STORES(820AA338, ai_task_actor_iterator_next, {
     uint32_t iterator = ctx.r3.u32, sp = ctx.r1.u32;
     StoreOverlay memory(stores);
     // What the original function leaves on the stack

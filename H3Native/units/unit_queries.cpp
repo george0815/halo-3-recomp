@@ -11,6 +11,9 @@
 #include "objects/object_reads.h"
 #include "replace.h"
 #include "tags/tag_cache.h"
+#include "types/string_names.h"
+
+namespace names = h3::native::names;  // the game's own names for parts, animations and values
 
 namespace
 {
@@ -29,7 +32,7 @@ namespace
     constexpr uint32_t kGiantBuckleBytes = 0x5C;
     constexpr uint32_t kRealZero = 0x8202251C;   // read-only reals the originals load
     constexpr uint32_t kRealDefaultGravityScale = 0x820221FC;  // 0x8202251C - 800
-    constexpr uint32_t kDefaultBuckleAnimation = 845;  // string id
+    constexpr uint32_t kDefaultBuckleAnimation = names::kBuckle;
 }
 
 // Gives how strongly gravity pulls a biped.
@@ -56,7 +59,7 @@ H3_REPLACE_FLOAT(823463C0, biped_get_gravity_scale, {
 
 // Gives the animation with which a giant's knees give way.
 //   In:  r3 giant {+13808 which of several ways}
-//   Out: r3 = its name (a string id); 845 is the usual one
+//   Out: r3 = its name (a string id); "buckle" is the usual one
 // (name unconfirmed)
 H3_REPLACE_INT(82360C08, giant_get_buckle_animation, {
     uint32_t data = objects::ObjectData(ctx, ctx.r3.u32);
@@ -316,8 +319,8 @@ H3_REPLACE_INT(8235FB98, giant_is_buckling, {
 // (name unconfirmed)
 H3_REPLACE_FLOAT(8235E4A8, giant_get_buckle_value, {
     constexpr uint32_t kRealZero = 0x8202251C;  // 0.0
-    constexpr uint32_t kStateTables = 0x8279D458;  // the three kinds of animation states, 300 bytes for each: +52 where in the data
-    constexpr uint32_t kStateIndex = 0x8273DDF4;  // which place each kind of state uses
+    constexpr uint32_t kStateTables = 0x8279D458;  // the three mixing boards, 300 bytes each; see types/mixing_boards.h
+    constexpr uint32_t kStateIndex = 0x8273DDF4;  // how big an entry of each kind on a mixing board is
     constexpr uint32_t kScaleGuard = 0x827C88A4;  // whether that factor is worked out
     constexpr uint32_t kScaleValue = 0x827C8888;        // 0x827D0000 - 30584
     constexpr uint32_t kScaleInitial = 0x82000A04;  // 0.000122 (1 / 8192)
@@ -334,10 +337,10 @@ H3_REPLACE_FLOAT(8235E4A8, giant_get_buckle_value, {
     // Can't be right: let the original function handle it
     if (selector > 2)
         return std::nullopt;  // the original reads through null
-    // A table says where the value is in this kind of animation state. It is kept as a 16-bit number
+    // The weight "buckle" (6) of its mixing board. It is kept as a 16-bit number
     uint32_t offset = objects::Load32(kStateTables + selector * 300 + 20);
     int32_t value = objects::LoadS16(state + objects::Load32(kStateIndex) * 6 + offset + 176);
-    // Dividing by 32767 gives 0 to 1. The original copies this constant to a variable the first time; read it from
+    // Dividing by 8192 gives 0 to 1. The original copies this constant to a variable the first time; read it from
     // where it is
     float scale = (objects::Load32(kScaleGuard) & 1) ? objects::LoadFloat(kScaleValue) : objects::LoadFloat(kScaleInitial);
     return float(double(float(double(int64_t(value)))) * double(scale));

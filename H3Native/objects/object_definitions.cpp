@@ -49,15 +49,18 @@ H3_REPLACE_INT(82263870, model_find_node, {
     uint32_t model = ctx.r3.u32;
     if (model == h3::native::objects::kNone)
         return 0xFFFFFFFFu;
+    // Our own copy of the model's tag. If there is none, the original looks for it in the game's memory
     const host::model_tag* tag = h3::native::tags::TagBySlotOf<host::model_tag>(model & 0xFFFF);
     if (!tag)
         return std::nullopt;
+    // All its bones, with their names
     const auto& nodes = tag->model.runtime_nodes;
     if (nodes.storedCount <= 0)
         return 0xFFFFFFFFu;
     // Our copy doesn't have them all
     if (nodes.storedCount > nodes.count)
         return std::nullopt;
+    // Compare the names, which are numbers, one after the other
     for (int32_t i = 0; i < nodes.count; i++)
         if (nodes[i].name == ctx.r4.u32)
             return uint32_t(i);

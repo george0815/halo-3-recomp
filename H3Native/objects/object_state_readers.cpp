@@ -17,7 +17,7 @@
 #include <optional>
 
 PPC_EXTERN_FUNC(sub_8209A080);  // object_get_origin
-PPC_EXTERN_FUNC(sub_820A0538);  // object_channel_plays
+PPC_EXTERN_FUNC(sub_820A0538);  // unit_state_animation_is
 PPC_EXTERN_FUNC(sub_820AC748);  // object_try_and_get_and_verify_type
 PPC_EXTERN_FUNC(sub_820B7FD8);  // ai_point_distance_squared_to_position: the squared distance of two positions
 
@@ -61,11 +61,11 @@ namespace
 // (name unconfirmed)
 H3_REPLACE_INT(82389F48, biped_jump_kind_get, { return uint32_t(Byte(Biped(ctx) + 24)); })
 
-// Whether a biped's state allows something. Only kind 1 can be allowed, by the byte at +28.
-//   In:  r3 biped; r5 the kind
+// Whether a character that climbs may turn in place now (the animation has got to the moment for that).
+//   In:  r3 biped; r5 has to be 1
 //   Out: r3 = 1 or 0
-// (name unconfirmed)
-H3_REPLACE_INT(8238C100, biped_state_allows, { return ctx.r5.u32 == 1 && Load8(Biped(ctx) + 28) != 0 ? 1u : 0u; })
+// (the game's own name for it, except for the last word; see types/motor_names.h)
+H3_REPLACE_INT(8238C100, motor_task_biped_climb_default_key, { return ctx.r5.u32 == 1 && Load8(Biped(ctx) + 28) != 0 ? 1u : 0u; })
 
 // Gives how far something has come during a short time, going down to a half in the middle and up again.
 //   In:  r3 record {+14 ticks since the start}

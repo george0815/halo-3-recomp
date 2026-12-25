@@ -102,11 +102,12 @@ namespace
     }
 }
 
-// Gives how strongly red, green and blue are changed on a player's screen (when hurt, for example).
+// Gives how much stronger the motion blur of a player's picture is just now (when hurt, for example): for its limits, its
+// amounts, and its middle.
 //   In:  r3 which player, or NONE; r4 where to put them
 //   Out: r3 is what the original leaves there
 // (name unconfirmed)
-H3_REPLACE_STORES(8223EA30, player_effects_scales_get, {
+H3_REPLACE_STORES(8223EA30, player_motion_blur_scales_get, {
     if (ppc::FlushModeOn())
         return std::nullopt;
     uint32_t index = ctx.r3.u32, out = ctx.r4.u32, sp = ctx.r1.u32, frame = sp - 96;

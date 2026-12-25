@@ -17,10 +17,13 @@
 #include "guest_call.h"
 #include "objects/object_reads.h"
 #include "replace.h"
+#include "types/string_names.h"
 
 #include <cmath>
 #include <cstdint>
 #include <optional>
+
+namespace names = h3::native::names;  // the game's own names for parts, animations and values
 
 PPC_EXTERN_FUNC(sub_8209CFF8);  // render_model_find_marker_group: a model's marker group by name
 PPC_EXTERN_FUNC(sub_8209D068);  // matrix4x3_from_point_and_quaternion
@@ -310,7 +313,7 @@ H3_REPLACE_STORES(820FCF30, object_markers_get, {
         (ctx.r7.u32 & 0xFF) != 0);
 })
 
-// Gives where the marker with the name 157 ("head") is on an object.
+// Gives where the marker "head" is on an object.
 //   In:  r3 object; r4 where to put it
 //   Out: r3 = how many there are
 // (name unconfirmed)
@@ -320,7 +323,7 @@ H3_REPLACE_STORES(820ADEF0, object_get_head_position, {
     return MarkerPosition(memory, ctx, base, 157);
 })
 
-// Gives where the marker with the name 177 is on an object: at what one aims to hit it.
+// Gives where the marker "body" is on an object: at what one aims to hit it.
 //   In:  r3 object; r4 where to put it
 //   Out: r3 = 1 or 0
 // (name unconfirmed)
@@ -455,15 +458,18 @@ H3_REPLACE_STORES(820ADD38, object_look_state_get, {
     ppc::FlushModeOff flushModeOff(ctx);
     StoreOverlay memory(stores);
     uint32_t object = ctx.r4.u32, out = ctx.r5.u32, frame = PushFrame(memory, ctx, 28, 128), data = ObjectData(memory, ctx, object);
+    // Its middle, and the direction that its body points to
     PointCall(memory, ctx, base, sub_8209A080, object, out + 12);
     CopyPoint(memory, out + 24, data + 96);
     // 4099 is the bits of all unit types: they have a head
     if ((objects::ShiftBit(uint32_t(int32_t(int8_t(memory.Load8(data + 154))))) & kMarkerKinds) != 0)
     {
+        // 157 is the name of the marker "head"
         MarkerPoint(memory, ctx, base, object, 157, frame - 128, out);
     }
     else
         CopyPoint(memory, out, out + 12);
+    // How fast it moves, and in which area the outermost object is that carries it
     uint32_t result = PointCall(memory, ctx, base, sub_8209CB80, object, out + 40);
     memory.Store32(out + 36, memory.Load32(ObjectData(memory, ctx, ObjectRoot(memory, ctx, object)) + 28));
     return result;
@@ -477,7 +483,9 @@ H3_REPLACE_STORES(8234B6B0, weapon_slot_muzzle_get, {
     ppc::FlushModeOff flushModeOff(ctx);
     StoreOverlay memory(stores);
     uint32_t weapon = ctx.r3.u32, slot = uint32_t(int32_t(int16_t(uint16_t(ctx.r4.u32)))), out = ctx.r5.u32;
+    // Room for 64 markers of 112 bytes on the stack, as in the original
     uint32_t markers = PushFrame(memory, ctx, 29, 7296) + 96;
+    // Whose model has the marker, and what is it called? Then find all with that name
     uint32_t object = Call(ctx, base, sub_8234BA40, weapon), name = Call(ctx, base, sub_8234B628, weapon, slot);
     int32_t count = int32_t(ObjectMarkersGet(memory, ctx, base, object, name, markers, 64, false));
     if (count <= 0)
@@ -580,6 +588,7 @@ H3_REPLACE_STORES(823637D8, player_head_positions_get, {
         // Dead, or not in the game yet
         if (unit == kNone)
             continue;
+        // 157 is the name of the marker "head". Take where that is
         ObjectMarkersGet(memory, ctx, base, unit, 157, marker, 1, false);
         CopyPoint(memory, out + count++ * 12, marker + 96);
     }
@@ -658,32 +667,32 @@ H3_REPLACE_STORES(820E0CC8, object_zone_turn_check, {
     return result;
 })
 
-// Gives those markers of an object that are wanted: names 451 and 452.
+// Gives the places where AI characters can vault over an object: with a step, or from cover ("hint_vault_...").
 //   In:  r3 object; r4 where to put them; r6 which ones, one bit each
 //   Out: r3 = how many
-// (name unconfirmed: for what they are used isn't known)
-H3_REPLACE_STORES(820D0668, object_markers_get_sets_1, {
+// (name unconfirmed)
+H3_REPLACE_STORES(820D0668, object_get_vault_markers, {
     ppc::FlushModeOff flushModeOff(ctx);
     StoreOverlay memory(stores);
-    return MarkerSetsGet(memory, ctx, base, { { 1, 451 }, { 2, 452 } });
+    return MarkerSetsGet(memory, ctx, base, { { 1, names::kHintVaultStep }, { 2, names::kHintVaultCrouch } });
 })
 
-// Gives those markers of an object that are wanted: names 453, 454 and 455.
+// Gives the places where AI characters can jump onto an object: a step, half their height, or their height ("hint_mount_...").
 //   In:  r3 object; r4 where to put them; r6 which ones, one bit each
 //   Out: r3 = how many
-// (name unconfirmed: for what they are used isn't known)
-H3_REPLACE_STORES(820D06F0, object_markers_get_sets_2, {
+// (name unconfirmed)
+H3_REPLACE_STORES(820D06F0, object_get_mount_markers, {
     ppc::FlushModeOff flushModeOff(ctx);
     StoreOverlay memory(stores);
-    return MarkerSetsGet(memory, ctx, base, { { 0x20, 453 }, { 0x40, 454 }, { 0x80, 455 } });
+    return MarkerSetsGet(memory, ctx, base, { { 0x20, names::kHintMountStep }, { 0x40, names::kHintMountCrouch }, { 0x80, names::kHintMountStand } });
 })
 
-// Gives those markers of an object that are wanted: names 456 and 457.
+// Gives the places where AI characters can pull themselves up on an object ("hint_hoist_...").
 //   In:  r3 object; r4 where to put them; r6 which ones, one bit each
 //   Out: r3 = how many
-// (name unconfirmed: for what they are used isn't known)
-H3_REPLACE_STORES(820D07B8, object_markers_get_sets_3, {
+// (name unconfirmed)
+H3_REPLACE_STORES(820D07B8, object_get_hoist_markers, {
     ppc::FlushModeOff flushModeOff(ctx);
     StoreOverlay memory(stores);
-    return MarkerSetsGet(memory, ctx, base, { { 0x800, 456 }, { 0x1000, 457 } });
+    return MarkerSetsGet(memory, ctx, base, { { 0x800, names::kHintHoistCrouch }, { 0x1000, names::kHintHoistStand } });
 })

@@ -227,7 +227,7 @@ H3_REPLACE_INT(8244A578, screen_fade_update, {
             // The colour only has to go the part of the way that it hasn't gone yet
             double eased = Smooth(now, int32_t(Load32(fade + 36)), int32_t(Load32(fade + 40)));
             double before = Real(fade + 44);
-            if (!(eased >= one) && !(before >= one))
+            if (eased < one && before < one)
                 blend = Single(Single(one - eased) / Single(one - before));
             StoreFloat(fade + 44, eased);
         }
@@ -240,7 +240,7 @@ H3_REPLACE_INT(8244A578, screen_fade_update, {
         double level = Real(fade + 4);
         if (level > zero && level >= one)
             blend = one;
-        else if (!(level <= zero))
+        else if (level > zero)
             blend = level;
     }
     // Mix red, green and blue
@@ -264,18 +264,19 @@ H3_REPLACE_INT(824891D0, widget_set_owner, {
     return 1;
 })
 
-// Sets a level from 0 to 10 and the value that goes with it (sub_82189688).
-//   In:  r3 {+8 level, +12 value}; r4 level, brought within 0 to 10
-// (name unconfirmed: a brightness or volume setting, perhaps)
-H3_REPLACE_INT(821899C0, widget_set_level, {
-    uint32_t widget = ctx.r3.u32;
-    int32_t level = int32_t(ctx.r4.u32);
+// Chooses the font for the text that is written next, one of eleven.
+//   In:  r3 the writer {+8 which font, +12 the font's measures in the file of fonts}; r4 which font, brought within 0 to 10
+//   Out: r3 = the font's measures, or 0 if there is no such font
+// (name unconfirmed)
+H3_REPLACE_INT(821899C0, text_set_font, {
+    uint32_t writer = ctx.r3.u32;
+    int32_t font = int32_t(ctx.r4.u32);
     GuestFrame frame(ctx, base, 16);
     // Keep it between 0 and 10
-    uint32_t clamped = level <= 0 ? 0u : (level >= 10 ? 10u : uint32_t(level));
-    Store32(widget + 8, clamped);
+    uint32_t clamped = font <= 0 ? 0u : (font >= 10 ? 10u : uint32_t(font));
+    Store32(writer + 8, clamped);
     uint32_t result = Call(ctx, base, sub_82189688, clamped);
-    Store32(widget + 12, result);
+    Store32(writer + 12, result);
     return result;
 })
 
@@ -362,7 +363,7 @@ H3_REPLACE_INT(822906B0, widget_get_text_rect, {
     // Fit the text into it. r4 and r5 are still what we were given
     ctx.r6.u64 = rect;
     ctx.r7.u64 = 0;
-    sub_8218A3B0(ctx, base);
+    Call(ctx, base, sub_8218A3B0);
     uint32_t result = ctx.r3.u32;
     ppc::FlushModeOff flushModeOff(ctx);
     // Then back to floats
@@ -405,11 +406,11 @@ H3_REPLACE_INT(824E4878, widget_quad_scale, {
     if (!(Real(factors) != one) && Real(factors + 4) == one)
         return quad;
     // The three functions take what the one before left in the registers, as in the original
-    sub_82488C80(ctx, base);
+    Call(ctx, base, sub_82488C80);
     // How large the interface is on this screen
     Store64(at(88), uint64_t(Load32(0x82730434)) << 32 | Load32(0x82730438));
-    sub_821896F8(ctx, base);
-    sub_82488AB0(ctx, base);
+    Call(ctx, base, sub_821896F8);
+    Call(ctx, base, sub_82488AB0);
     Store64(at(80), ctx.r3.u64);
     ppc::FlushModeOff flushModeOff(ctx);
     // Where is the point on the screen?
@@ -441,11 +442,11 @@ H3_REPLACE_INT(824E4700, widget_quad_rotate, {
     if (sine == Real(0x8202251C))  // 0.0
         return quad;
     // The three functions take what the one before left in the registers, as in the original
-    sub_82488C80(ctx, base);
+    Call(ctx, base, sub_82488C80);
     // How large the interface is on this screen
     Store64(at(88), uint64_t(Load32(0x82730434)) << 32 | Load32(0x82730438));
-    sub_821896F8(ctx, base);
-    sub_82488AB0(ctx, base);
+    Call(ctx, base, sub_821896F8);
+    Call(ctx, base, sub_82488AB0);
     Store64(at(80), ctx.r3.u64);
     ppc::FlushModeOff flushModeOff(ctx);
     // Where is the point on the screen?

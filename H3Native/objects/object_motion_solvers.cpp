@@ -135,26 +135,27 @@ H3_REPLACE_STORES(82324270, motion_profile_catch_up, {
     return ctx.r3.u32;
 })
 
-// Moves something on by one step, with its own velocity (if its definition says that it moves by itself).
-//   In:  r3 {+0 definition, +28 place, +52 velocity}
+// Before a biped is made: a place is where its feet are, but some have their origin in the middle of their body. Lifts the place
+// for those.
+//   In:  r3 what the biped is made from {+0 its tag, +28 the place, +52 up}
 //   Out: r3 as it came
-// (name unconfirmed)
-H3_REPLACE_STORES(823451D8, object_integrate_rate_vector, {
+// (named after its place in the game's table of what objects consist of; see types/object_parts.md)
+H3_REPLACE_STORES(823451D8, biped_adjust_placement, {
     if (ppc::FlushModeOn())
         return std::nullopt;
-    uint32_t object = ctx.r3.u32;
-    uint32_t definition = objects::RawTagAddress(objects::Load32(object + 0));
+    uint32_t placement = ctx.r3.u32;
+    uint32_t definition = objects::RawTagAddress(objects::Load32(placement + 0));
     uint32_t flags = objects::Load32(definition + 908);
-    // Does it move, and not in another way?
+    // 1 its origin is in the middle; 0x10 it flies, and doesn't need a floor
     if ((flags & 1) == 0 || (flags & 0x10) != 0)
         return ctx.r3.u32;
     StoreOverlay memory(stores);
-    double rate = Real(memory, definition + 920);
+    double height = Real(memory, definition + 920);
     for (uint32_t o = 0; o < 12; o += 4)
     {
-        // Place + velocity * time
-        double value = Single(Real(memory, object + 52 + o) * rate + Real(memory, object + 28 + o));
-        memory.Store32(object + 28 + o, SingleBits(value));
+        // Up from the place by its height
+        double value = Single(Real(memory, placement + 52 + o) * height + Real(memory, placement + 28 + o));
+        memory.Store32(placement + 28 + o, SingleBits(value));
     }
     return ctx.r3.u32;
 })
@@ -200,22 +201,23 @@ H3_REPLACE_STORES(82577F38, value_step_toward_target, {
     return 1;
 })
 
-// Sets a value of something back to 1, if its definition has a certain part.
-//   In:  r3 {+0 definition, +88 value}
+// Before any object is made: one with animations can't be larger or smaller than usual, so its size is 1.
+//   In:  r3 what it is made from {+0 its tag, +88 the size}
 //   Out: r3 as it came
-// (name unconfirmed: what it is for isn't known)
-H3_REPLACE_STORES(82320998, object_reset_real_88_if_defined, {
-    uint32_t object = ctx.r3.u32;
-    uint32_t tag = objects::Load32(object + 0);
+// (named after its place in the game's table of what objects consist of; see types/object_parts.md)
+H3_REPLACE_STORES(82320998, object_base_adjust_placement, {
+    uint32_t placement = ctx.r3.u32;
+    uint32_t tag = objects::Load32(placement + 0);
     if (tag == objects::kNone)
         return ctx.r3.u32;
-    // From one definition to the next; stop when there is none
-    uint32_t child = objects::Load32(objects::RawTagAddress(tag) + 64);
-    if (child == objects::kNone)
+    // Its tag names a model, and that names the animations
+    uint32_t model = objects::Load32(objects::RawTagAddress(tag) + 64);
+    if (model == objects::kNone)
         return ctx.r3.u32;
-    if (objects::Load32(objects::RawTagAddress(child) + 60) == objects::kNone)
+    // It has none: any size is fine
+    if (objects::Load32(objects::RawTagAddress(model) + 60) == objects::kNone)
         return ctx.r3.u32;
-    stores.Store32(object + 88, objects::FloatRegisterBits(objects::Load32(kRealOne)));
+    stores.Store32(placement + 88, objects::FloatRegisterBits(objects::Load32(kRealOne)));
     return ctx.r3.u32;
 })
 

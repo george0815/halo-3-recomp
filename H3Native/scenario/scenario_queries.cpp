@@ -21,6 +21,7 @@
 #include "objects/object_reads.h"
 #include "replace.h"
 #include "tags/tag_cache.h"
+#include "types/behavior_names.h"
 
 #include <bit>
 #include <map>
@@ -32,6 +33,7 @@ PPC_EXTERN_FUNC(sub_820B0178);  // objective_task_reference_valid
 
 namespace
 {
+    namespace behaviors = h3::native::behaviors;  // the numbers of what AI characters do
     namespace host = h3::native::tags::host;
     namespace objects = h3::native::objects;
 
@@ -831,11 +833,11 @@ H3_REPLACE_INT(820C4510, actor_squad_task_recently_started, {
     return elapsed < objects::TruncateToInt32(double(limit)) ? 1u : flag;
 })
 
-// Whether an actor's task is in a late state.
+// Whether an actor waits to attack together with others: by the state of its squad's task.
 //   In:  r3 actor
 //   Out: r3 = 3 or 0
-// (name unconfirmed)
-H3_REPLACE_INT(82532D40, actor_squad_task_state_at_least_3, {
+// (name from the game's own list of behaviors: "engage_sync")
+H3_REPLACE_INT(82532D40, behavior_engage_sync_wants, {
     namespace tls = h3::native::game::tls;
     uint32_t actor = objects::DataArrayElement(ctx, tls::kActors, ctx.r3.u32, 2700);
     // To which squad does it belong? Some belong to none
@@ -850,11 +852,11 @@ H3_REPLACE_INT(82532D40, actor_squad_task_state_at_least_3, {
     return objects::LoadS16(SquadTaskEntry(ctx, squad) + 48) >= 3 ? 3u : 0u;
 })
 
-// The same, with other answers: for the actor's list of behaviors.
+// Whether an actor goes on waiting to attack together with others: as long as it wants to (behavior_engage_sync_wants).
 //   In:  r3 actor
-//   Out: r3 = -2 ("nothing at all") or NONE
-// (name unconfirmed)
-H3_REPLACE_INT(82532E10, actor_squad_task_state_value, {
+//   Out: r3 = -2 (go on) or -1 (over: another behavior is chosen)
+// (name from the game's own list of behaviors: "engage_sync")
+H3_REPLACE_INT(82532E10, behavior_engage_sync_check, {
     uint32_t value = h3::native::Call(ctx, base, sub_82532D40, ctx.r3.u32, 0u, 0u);
     return int16_t(uint16_t(value)) > 0 ? 0xFFFFFFFEu : 0xFFFFFFFFu;
 })
@@ -998,11 +1000,11 @@ H3_REPLACE_INT(820C4F50, actor_squad_area_contains_firing_position, {
     return std::nullopt;
 })
 
-// Whether the squad of an actor has areas for those who fall back, or the like.
+// Whether an actor wants to walk about while it fights: only if there are places for that in the area of its squad.
 //   In:  r3 actor
 //   Out: r3 = 3 or 0
-// (name unconfirmed)
-H3_REPLACE_INT(825409A8, actor_squad_has_area_for_role_5, {
+// (name from the game's own list of behaviors: "wander behavior")
+H3_REPLACE_INT(825409A8, behavior_wander_wants, {
     namespace tls = h3::native::game::tls;
     uint32_t actorIndex = ctx.r3.u32;
     uint32_t actor = objects::DataArrayElement(ctx, tls::kActors, actorIndex, 2700);
@@ -1020,17 +1022,17 @@ H3_REPLACE_INT(825409A8, actor_squad_has_area_for_role_5, {
     return int16_t(uint16_t(h3::native::Call(ctx, base, sub_820CBDB0, iterator))) != -1 ? 3u : 0u;
 })
 
-// Whether an actor should go to such an area.
-//   In:  r3 actor
-//   Out: r3 = 135 (a behavior), or NONE
-// (name unconfirmed)
-H3_REPLACE_INT(820C31C8, actor_should_go_to_area, {
+// Whether an actor that has gone berserk runs about, because it can't reach its enemy.
+//   In:  r3 actor {+834 it has gone berserk}
+//   Out: r3 = 135 (wander), or NONE
+// (name from the game's own list of behaviors: "berserk_wander_impulse")
+H3_REPLACE_INT(820C31C8, impulse_berserk_wander, {
     namespace tls = h3::native::game::tls;
     uint32_t actor = objects::DataArrayElement(ctx, tls::kActors, ctx.r3.u32, 2700);
     if (objects::Load8(actor + 834) == 0)
         return objects::kNone;
     uint32_t state = h3::native::Call(ctx, base, sub_825409A8, ctx.r3.u32, 0u, 0u);
-    return int16_t(uint16_t(state)) > 0 ? 135u : objects::kNone;
+    return int16_t(uint16_t(state)) > 0 ? uint32_t(behaviors::kWanderBehavior) : objects::kNone;
 })
 
 namespace

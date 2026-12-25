@@ -44,7 +44,9 @@ H3_REPLACE_INT(82365E38, terminal_is_unread, {
     return (bit & uint32_t(mask)) == 0 ? 1u : 0u;
 })
 
-// Gives a number from a table with one entry for each terminal. What it is for isn't known.
+// Gives a number from a table with one entry for each of the seven terminals: 1.64, 3.68, 1.82, 5.53, 4.43, 15.76 and 1.82. What
+// it is
+// for isn't known.
 //   In:  r3 {+6792 the terminal}
 //   Out: f1 = the number
 // (name unconfirmed)

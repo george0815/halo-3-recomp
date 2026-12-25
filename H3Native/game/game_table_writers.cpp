@@ -25,9 +25,11 @@ namespace
 // (name unconfirmed)
 H3_REPLACE_STORES(8221B6F8, slot_get_pending_range, {
     uint32_t owner = ctx.r3.u32, slot = ctx.r4.u32;
+    // (16 bytes for each slot)
     uint32_t entry = owner + (slot << 4);
     if (objects::Load32(entry + 56) == 0)
         return 0;
+    // Something else is wanted: there is nothing to read here
     if (objects::Load32(entry + 60) != 0)
     {
         stores.Store8(ctx.r6.u32, 0);
@@ -38,16 +40,22 @@ H3_REPLACE_STORES(8221B6F8, slot_get_pending_range, {
     uint32_t available = objects::Load32(owner + 12) - objects::Load32(owner + slot * 20 + 24) + objects::Load32(owner + 8);
     if (!(limit > available))
         available = limit;
+    // Tell how much, and that there is something
     stores.Store32(ctx.r5.u32, available);
     stores.Store8(ctx.r6.u32, 1);
     return 1;
 })
 
-// Gives three numbers from tables that never change.
-//   In:  r3 which; r4, r5 and r6 where to put them, or 0
+// Gives which animations fit when a unit flinches ("ping"), by how hard it was hit.
+//   In:  r3 how hard, 0 to 7; r4 where to put the animation for the whole body: "h_ping", "airborne_dead", "landing_dead" or none;
+//        r5 where to put
+//        how it has to stand for that ("combat"), or none; r6 where to put the one for a part of the body: "s_ping", "h_ping",
+//        "s_kill",
+//        "h_kill", or none. Each of the three can be 0: not wanted
 //   Out: r3 as it came
-// (name unconfirmed: what they are for isn't known)
-H3_REPLACE_STORES(82396BB8, constant_table_lookup_three, {
+// (name unconfirmed)
+H3_REPLACE_STORES(82396BB8, ping_get_animation_names, {
+    // 4 bytes for each entry. The first two numbers are in tables of their own, 8 entries each
     uint32_t offset = uint32_t(int32_t(int16_t(uint16_t(ctx.r3.u32)))) << 2;
     if (ctx.r4.u32 != 0)
         stores.Store32(ctx.r4.u32, objects::Load32(kIndexTables + 32 + offset));

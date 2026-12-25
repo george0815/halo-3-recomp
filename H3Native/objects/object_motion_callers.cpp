@@ -14,11 +14,14 @@
 #include "objects/object_reads.h"
 #include "hooks/random_seed.h"
 #include "replace.h"
+#include "types/string_names.h"
 
 #include <cmath>
 #include <cstdint>
 #include <cstring>
 #include <optional>
+
+namespace names = h3::native::names;  // the game's own names for parts, animations and values
 
 PPC_EXTERN_FUNC(sub_8209B308);  // vector3d_normalize
 PPC_EXTERN_FUNC(sub_82081358);  // sin (hooked)
@@ -224,10 +227,10 @@ H3_REPLACE_STORES(825267D8, creature_impulse_record_set, {
     memory.Store32(frame - 8, 0x82526828);
     Store64(memory, frame - 16, block);
     memory.Store32(frame - 96, frame);
-    // With a new animation? 138 and 12 are the usual ones
+    // With a new animation? The usual one is standing ("idle") in the way for fights ("combat")
     bool timed = memory.Load8(block + 164) != 0;
-    memory.Store32(record + 0, timed ? memory.Load32(block + 172) : 138);
-    memory.Store32(record + 4, timed ? memory.Load32(block + 168) : 12);
+    memory.Store32(record + 0, timed ? memory.Load32(block + 172) : names::kCombat);
+    memory.Store32(record + 4, timed ? memory.Load32(block + 168) : names::kIdle);
     memory.Store32(record + 8, (memory.Load8(block + 87) != 0 ? 0x100000u : 0) | (timed ? 0x10000u : 0));
     // Where it wants to go and to look
     CopyWords(memory, record + 12, block + 152);
@@ -269,6 +272,7 @@ H3_REPLACE_STORES(821F9AA0, cone_random_velocity, {
         CopyWords(memory, out, kZeroVector);
         return ranges;
     }
+    // Two angles by chance: how far to the side and how far up. The original draws them in this order
     double second = roll(ranges + 44, frame + 80), first = roll(ranges + 36, frame + 88);
     memory.Store32(frame + 84, SingleBits(second));
     memory.Store32(frame + 80, SingleBits(first));
@@ -408,12 +412,11 @@ H3_REPLACE_STORES(822308C8, decal_sprite_randomize, {
     return particle;
 })
 
-// Lets a biped that crawls on a wall or a ceiling (a flood form) stand on it: turns its matrix so that "up" is away
-// from the surface.
+// Turns the matrix of a character that climbs on a wall or a ceiling (a flood form), so that "up" is away from the surface.
 //   In:  r3 biped {+1218 what it stands on, +1324 the direction away from the surface}; r4 matrix (13 numbers)
 //   Out: r3 is what the original leaves there
 // (name unconfirmed)
-H3_REPLACE_STORES(8236F448, creature_surface_matrix_align, {
+H3_REPLACE_STORES(8236F448, motor_climb_turn_matrix_back, {
     if (ppc::FlushModeOn())
         return std::nullopt;
     StoreOverlay memory(stores);
@@ -799,12 +802,13 @@ H3_REPLACE_STORES(82136F08, direction_limit_turn, {
     return out;
 })
 
-// Gives how the two bodies at a joint are turned to each other, for the physics.
-//   In:  r3 sizes; r4 where to put forward; r5 where to put up; r6 the joint {+180 the axis it should have, +260
-//        forward, +272 up}
+// Works out how a flying character is turned that lies against a surface: its up goes to the direction of that surface.
+//   In:  r3 what it remembers {.., +12 and +13 for how many ticks it has touched something}; r4 where to put forward; r5 where
+//        to put up; r6 the character's movement in this tick {.., +180 the direction of the surface, .., +260 its forward now,
+//        +272 its up now}
 //   Out: r3 is what the original leaves there
 // (name unconfirmed)
-H3_REPLACE_STORES(822DF170, contact_axes_get, {
+H3_REPLACE_STORES(822DF170, flying_character_get_axes_on_surface, {
     ppc::FlushModeOff flushModeOff(ctx);
     StoreOverlay memory(stores);
     auto real = [&](uint32_t address) { return double(memory.LoadFloat(address)); };

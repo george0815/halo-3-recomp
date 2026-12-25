@@ -7,10 +7,13 @@
 #include "game/game_state_layout.h"
 #include "objects/object_reads.h"
 #include "replace.h"
+#include "types/string_names.h"
 
 #include <cmath>
 #include <cstdint>
 #include <optional>
+
+namespace names = h3::native::names;  // the game's own names for parts, animations and values
 
 namespace
 {
@@ -272,7 +275,7 @@ H3_REPLACE_STORES(82298540, rgb_to_hsv, {
     return out;
 })
 
-// Tells an effect where its target is: for every place in its definition with the marker name 181.
+// Tells an effect where its target is: for every place in its definition with the marker "child".
 //   In:  r3 effect, or NONE; r4 the point
 //   Out: r3 as it came, or 236 when there was one
 // (name unconfirmed)
@@ -302,7 +305,7 @@ H3_REPLACE_STORES(8223B460, effect_marked_locations_set, {
         if (i == kMaximumSteps)
             return std::nullopt;
         uint32_t location = memory.Load32(data + 92 + i * 4);
-        if (memory.Load32(memory.Load32(definition + 36) + i * 12) != 181 || location == kNone)
+        if (memory.Load32(memory.Load32(definition + 36) + i * 12) != names::kChild || location == kNone)
             continue;
         uint32_t record = memory.Load32(objects::TlsSlot(ctx, kEffectLocations) + kDataOffset) + ((location << 6) & 0x003FFFC0);
         // The original happens to leave this in r3

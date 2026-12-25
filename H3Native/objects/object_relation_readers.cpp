@@ -15,11 +15,14 @@
 #include "guest_call.h"
 #include "objects/object_reads.h"
 #include "replace.h"
+#include "types/string_names.h"
 
 #include <cmath>
 #include <cstdint>
 #include <cstring>
 #include <optional>
+
+namespace names = h3::native::names;  // the game's own names for parts, animations and values
 
 PPC_EXTERN_FUNC(sub_8209A2C8);  // object_find_seat_value: a unit's weapon by hand
 PPC_EXTERN_FUNC(sub_8209B308);  // vector3d_normalize
@@ -32,8 +35,8 @@ PPC_EXTERN_FUNC(sub_820B4630);  // actor_get_charge_properties
 PPC_EXTERN_FUNC(sub_820DE6A0);  // object_get_damage_info
 PPC_EXTERN_FUNC(sub_820E66F8);  // object_rotate_nodes_between
 PPC_EXTERN_FUNC(sub_8228EFF0);  // object_has_animation
-PPC_EXTERN_FUNC(sub_82350F90);  // vehicle_steered_by_player
-PPC_EXTERN_FUNC(sub_823512D0);  // weapon_is_usable
+PPC_EXTERN_FUNC(sub_82350F90);  // weapon_has_infinite_ammo
+PPC_EXTERN_FUNC(sub_823512D0);  // weapon_battery_is_empty
 
 namespace
 {
@@ -101,11 +104,11 @@ H3_REPLACE_INT(820E0E18, zone_contains_object, {
     return object != kNone && (Call(ctx, base, sub_820AC230, zone, Data(ctx, object) + 32) & 0xFF) != 0 ? 1u : 0u;
 })
 
-// Turns a biped so that it faces the way it is moving, if its state allows that.
+// A character on the ground has turned in place: from now on its body faces the way that its legs do.
 //   In:  r3 biped {+96 forward, +400 the direction}; r5 has to be 1
 //   Out: r3 = 1 when that was done, else 0
-// (name unconfirmed)
-H3_REPLACE_STORES(82382128, biped_face_movement_direction, {
+// (the game's own name for it, except for the last word; see types/motor_names.h)
+H3_REPLACE_STORES(82382128, motor_task_biped_ground_default_key, {
     ppc::FlushModeOff flushModeOff(ctx);
     StoreOverlay memory(stores);
     uint32_t biped = ctx.r3.u32, data = Data(ctx, biped);
@@ -189,20 +192,21 @@ H3_REPLACE_INT(82347268, unit_get_weapon_in_use, {
     return slot == -1 ? kNone : Load32(data + uint32_t(slot + 152) * 4);
 })
 
-// Whether a weapon can't be used: it is empty, for example.
-//   In:  r3 weapon
+// Whether a weapon has anything left to shoot with.
+//   In:  r3 weapon {+570 and +574 how much is in its first magazine, and besides that}
 //   Out: r3 = 1 or 0
 // (name unconfirmed)
-H3_REPLACE_INT(8234ACB0, weapon_is_unavailable, {
+H3_REPLACE_INT(8234ACB0, weapon_has_ammo, {
     uint32_t weapon = ctx.r3.u32, data = Data(ctx, weapon), definition = objects::RawTagAddress(Load32(data));
-    // It can be used
+    // Its battery is empty
     if ((Call(ctx, base, sub_823512D0, weapon) & 0xFF) != 0)
         return 0;
-    // It can't, except for an empty weapon that has a magazine...
+    // It has if it needs no magazine, or if there is something in it...
     if (int32_t(Load32(definition + 1092)) <= 0 || Short(Load32(definition + 1096) + 10) <= 0 || Load16(data + 574) != 0
         || Load16(data + 570) != 0)
-        // ... on a vehicle that a player drives
+        // (yes)
         return 1;
+    // ... and with infinite ammunition always
     return (Call(ctx, base, sub_82350F90, weapon) & 0xFF) != 0 ? 1u : 0u;
 })
 
@@ -216,11 +220,11 @@ H3_REPLACE_INT(82517238, actor_can_play_mode, {
     if (unit == kNone)
         return 0;
     uint32_t data = Data(ctx, unit);
-    // Ask its animations. 226 is "any"
-    uint32_t result = Call(ctx, base, sub_8228EFF0, data + uint32_t(Short(data + 336)), mode, 226u, 226u, 12u, 0u);
-    if ((result & 0xFF) == 0 || mode != 51)
+    // Ask its animations
+    uint32_t result = Call(ctx, base, sub_8228EFF0, data + uint32_t(Short(data + 336)), mode, names::kCurrent, names::kCurrent, names::kIdle, 0u);
+    if ((result & 0xFF) == 0 || mode != names::kBerserk)
         return result;
-    // For number 51 flag 4 of the actor's settings can forbid it
+    // To go berserk, flag 4 of the actor's settings can forbid it
     uint32_t record = Call(ctx, base, sub_820B4630, actor);
     return record != 0 && (Load32(record) & 4) != 0 ? 0u : result;
 })
@@ -288,7 +292,7 @@ H3_REPLACE_INT(8253DC98, vehicle_is_manned, {
 //   Out: f1 = seconds
 // (name unconfirmed)
 H3_REPLACE_FLOAT(82362740, animation_blend_seconds_get, {
-    auto between = [](uint32_t mode) { return mode >= 21 && mode <= 24; };
+    auto between = [](uint32_t mode) { return mode >= names::kMoveFront && mode <= names::kMoveRight; };
     uint32_t from = ctx.r5.u32, to = ctx.r6.u32, seconds = 0x8202AEE0;
     // A special time for three of them, unless one of the flags is on
     if ((to == 32 || to == 33 || to == 712) && (ctx.r4.u32 & 0xFF) == 0 && (ctx.r3.u32 & 0xFF) == 0)

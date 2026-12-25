@@ -13,6 +13,7 @@
 #include "guest_call.h"
 #include "objects/object_reads.h"
 #include "replace.h"
+#include "types/behavior_names.h"
 
 #include <cmath>
 #include <cstdint>
@@ -55,6 +56,7 @@ PPC_EXTERN_FUNC(sub_820B0178);  // objective_task_reference_valid: whether a squ
 
 namespace
 {
+    namespace behaviors = h3::native::behaviors;  // the numbers of what AI characters do
     namespace objects = h3::native::objects;
     namespace cseries = h3::native::cseries;
     namespace ppc = h3::native::cseries::ppc;
@@ -161,11 +163,11 @@ H3_REPLACE_STORES(825251D8, target_get_position, {
     return 1;
 })
 
-// Decides whether an actor uses its vehicle's boost.
-//   In:  r3 actor
+// Has an actor pull its vehicle together ("turtle") for some seconds when that has taken much damage.
+//   In:  r3 actor {+904 vehicle, +1400 since when it does that}
 //   Out: r3 = NONE
-// (name unconfirmed)
-H3_REPLACE_STORES(8253DE50, actor_vehicle_boost_update, {
+// (name from the game's own list of behaviors: "vehicle_turtle")
+H3_REPLACE_STORES(8253DE50, impulse_vehicle_turtle, {
     if (ppc::FlushModeOn())
         return std::nullopt;
     StoreOverlay memory(stores);
@@ -178,7 +180,7 @@ H3_REPLACE_STORES(8253DE50, actor_vehicle_boost_update, {
     // It has no target, or doesn't know how
     if (properties == 0 || reference == kNone)
         flag = 0;
-    // Not yet: begin when it has saved up enough, and note the time
+    // Not yet: begin when the vehicle has taken enough damage (+268), and note the time
     else if (running == 0)
     {
         if (real(data + 268) > real(properties + 188))
@@ -203,7 +205,7 @@ H3_REPLACE_STORES(8253DE50, actor_vehicle_boost_update, {
             if (real(Element(memory, ctx, tls::kPropReferences, reference, 60) + 52) > real(weapon + 24))
                 flag = 0;
     }
-    // Both for this tick and for the vehicle: speed up or not
+    // Crouch: that is what makes the vehicle do it
     memory.Store8(actor + 1629, uint8_t(flag));
     memory.Store8(actor + 1628, uint8_t(flag));
     return kNone;
@@ -682,11 +684,11 @@ namespace
     }
 }
 
-// Decides where an actor looks and shoots while it does something special in a vehicle.
-//   In:  r3 actor; r4 state {+36 angle, +44 1 when the angle is used}
+// Where an actor looks and shoots on its way to a vehicle: at its enemy, where it goes, or at the vehicle.
+//   In:  r3 actor {+1360 the vehicle}; r4 the behavior's state {+36 angle, +44 1 when the angle is used}
 //   Out: r3 is what the last function left
-// (name unconfirmed)
-H3_REPLACE_STORES(8253EBA0, actor_vehicle_firing_mode_set, {
+// (name from the game's own list of behaviors: "enter_vehicle")
+H3_REPLACE_STORES(8253EBA0, behavior_enter_vehicle_act, {
     if (ppc::FlushModeOn())
         return std::nullopt;
     StoreOverlay memory(stores);
@@ -724,11 +726,11 @@ H3_REPLACE_STORES(8253EBA0, actor_vehicle_firing_mode_set, {
     return result;
 })
 
-// Decides where an actor shoots while it turns.
-//   In:  r3 actor; r4 state {+36 flags, 0x20 for a certain angle, +40 the angle}
+// Where an actor shoots that is stuck somewhere and gets out of there.
+//   In:  r3 actor; r4 the behavior's state {+36 flags: 0x20 for a certain angle, +40 the angle}
 //   Out: r3 is what the last function left
-// (name unconfirmed)
-H3_REPLACE_STORES(825479B0, actor_turn_firing_mode_set, {
+// (name from the game's own list of behaviors: "cure_isolation")
+H3_REPLACE_STORES(825479B0, behavior_cure_isolation_act, {
     if (ppc::FlushModeOn())
         return std::nullopt;
     StoreOverlay memory(stores);
@@ -943,11 +945,13 @@ H3_REPLACE_STORES(8256A6B8, firing_point_direction_get, {
     return result;
 })
 
-// Whether an actor in a vehicle keeps chasing its target.
-//   In:  r3 actor; r4 state {+36, +38 for how long it has been too far away, in ticks}
-//   Out: r3 = -1 it can't, -2 go on, -3 stop
-// (name unconfirmed)
-H3_REPLACE_STORES(82531798, actor_vehicle_chase_update, {
+// Whether an actor in a vehicle stays in cover. If its enemy is too far away for long enough, or it is almost where it
+// wanted to go, that is over.
+//   In:  r3 actor {+904 vehicle, +1196 enemy}; r4 the behavior's state {+36 it has a way, +38 for how many ticks the enemy
+//        has been too far away}
+//   Out: r3 = -2 (go on), -1 (over), or -3 (over, and what contains it, too)
+// (name from the game's own list of behaviors: "vehicle_cover")
+H3_REPLACE_STORES(82531798, behavior_vehicle_cover_check, {
     ppc::FlushModeOff flushModeOff(ctx);
     StoreOverlay memory(stores);
     auto real = [&](uint32_t address) { return double(memory.LoadFloat(address)); };
@@ -958,7 +962,7 @@ H3_REPLACE_STORES(82531798, actor_vehicle_chase_update, {
         return kNone;
     // What does its character say about driving this vehicle?
     uint32_t properties = Call(ctx, base, sub_820B6668, index, memory.Load32(ObjectData(memory, ctx, vehicle)));
-    // Whom does it chase?
+    // Who is its enemy?
     uint32_t target = memory.Load32(actor + 1196);
     if (target == kNone || properties == 0)
         return kNone;
@@ -1058,28 +1062,29 @@ H3_REPLACE_STORES(8256E590, squad_spawn_characters_add, {
     return list;
 })
 
-// Whether a swarm (many small creatures that one actor leads) stays with its target. It does as long as one of the
+// Whether a swarm (many small creatures that one actor leads) goes on scattering. It does as long as one of the
 // creatures is near the target, and for some time after that.
-//   In:  r3 actor {+24 swarm, +1196 target}; r4 state {+36 1 when none was near any more, +38 since how many ticks}
-//   Out: r3 = -2 go on, or NONE
-// (name unconfirmed)
-H3_REPLACE_STORES(82570778, actor_squad_guard_update, {
+//   In:  r3 actor {+24 swarm, +1196 target}; r4 the behavior's state {+36 1 when none was near any more, +38 since how
+//        many ticks}
+//   Out: r3 = -2 (go on) or -1 (over: another behavior is chosen)
+// (name from the game's own list of behaviors: "scatter")
+H3_REPLACE_STORES(82570778, behavior_scatter_check, {
     ppc::FlushModeOff flushModeOff(ctx);
     StoreOverlay memory(stores);
     auto real = [&](uint32_t address) { return double(memory.LoadFloat(address)); };
     uint32_t index = ctx.r3.u32, state = ctx.r4.u32, actor = Element(memory, ctx, tls::kActors, index, 2700);
     // It needs a target, and it has to lead a swarm
     uint32_t frame = PushFrame(memory, ctx, 26, 144), target = memory.Load32(actor + 1196), squad = memory.Load32(actor + 24);
-    constexpr uint32_t kDone = uint32_t(-2);
+    constexpr uint32_t kGoOn = uint32_t(-2);
     if (target == kNone || squad == kNone)
         return kNone;
-    // And its character has to say how a swarm attacks
+    // And its character has to say how a swarm behaves
     uint32_t properties = Call(ctx, base, sub_82518F20, index);
     if (properties == 0)
         return kNone;
     // With this flag there is no waiting: go on
     if ((memory.Load32(actor + 816) & 0x100000) != 0)
-        return kDone;
+        return kGoOn;
     // None was near any more: how long ago? Ticks times seconds per tick
     if (memory.Load8(state + 36) != 0)
     {
@@ -1087,11 +1092,11 @@ H3_REPLACE_STORES(82570778, actor_squad_guard_update, {
         memory.Store16(state + 38, uint16_t(ticks));
         Store64(memory, frame + 80, uint64_t(int64_t(ticks)));
         double seconds = Single(real(objects::TlsSlot(ctx, tls::kGameTimeGlobals) + 8) * Single(double(ticks)));
-        return seconds < real(properties + 8) ? kDone : kNone;
+        return seconds < real(properties + 8) ? kGoOn : kNone;
     }
     // Where the target is
     uint32_t position = Call(ctx, base, sub_820BF508, target);
-    // Three quarters of the distance for an attack
+    // Three quarters of the distance from which on it scatters
     double range = Single(real(properties + 4) * real(kThreeQuarters));
     const double at[3] = { real(position + 4), real(position + 8), real(position + 12) };
     GuestFrame buffer(ctx, base, 16);
@@ -1121,20 +1126,21 @@ H3_REPLACE_STORES(82570778, actor_squad_guard_update, {
     // None is near: from now on the time counts
     if (!near)
         memory.Store8(state + 36, 1);
-    return kDone;
+    return kGoOn;
 })
 
-// Decides whether a flood form that can change its body does so near its target, and lets it wait after a hit.
-//   In:  r3 actor
+// Has a flood creature that is a tank walk when it is near its goal and run otherwise, and lets it hold up its arms for a
+// while when it was hit hard.
+//   In:  r3 actor {+1012 how much it is under fire, +1150 for how many ticks it still protects itself}
 //   Out: r3 = NONE
-// (name unconfirmed)
-H3_REPLACE_STORES(82573CA0, actor_range_mode_update, {
+// (name from the game's own list of behaviors: "tank_throttle_control")
+H3_REPLACE_STORES(82573CA0, impulse_tank_throttle_control, {
     ppc::FlushModeOff flushModeOff(ctx);
     StoreOverlay memory(stores);
     auto real = [&](uint32_t address) { return double(memory.LoadFloat(address)); };
     uint32_t index = ctx.r3.u32, actor = Element(memory, ctx, tls::kActors, index, 2700), frame = PushFrame(memory, ctx, 28, 128);
     uint32_t properties = Call(ctx, base, sub_82518ED8, memory.Load32(actor + 92)), flags = memory.Load32(actor + 1720);
-    int32_t held = int16_t(uint16_t(Call(ctx, base, sub_820AE5E0, index, 38u)));
+    int32_t held = int16_t(uint16_t(Call(ctx, base, sub_820AE5E0, index, behaviors::kPerimeter)));
     double zero = real(kRealZero);
     // What the character says, or a usual value
     auto setting = [&](uint32_t offset, uint32_t standard) {
@@ -1149,13 +1155,13 @@ H3_REPLACE_STORES(82573CA0, actor_range_mode_update, {
         double distance = Single(std::sqrt(ctx.f1.f64));
         if (std::isnan(distance))
             return std::nullopt;
-        // It begins when it is near, and only stops when it is a good deal farther away: so it doesn't change all
+        // It begins to walk when it is near, and only stops when it is a good deal farther away: so it doesn't change all
         // the time
         mode = (flags >> 31) != 0 ? !(distance > setting(128, kRealFive)) : distance < setting(132, kRealThree);
         memory.Store8(actor + 1624, mode ? 1 : 0);
     }
     memory.Store32(actor + 1720, mode ? flags | 0x80000000 : flags & 0x7FFFFFFF);
-    // It didn't take enough damage
+    // Protect itself? Not without enough damage
     if (properties == 0 || !(real(actor + 1012) > setting(136, kRealFifth)))
         return kNone;
     // Seconds times ticks per second, plus a half to round to the nearest

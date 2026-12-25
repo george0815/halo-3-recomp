@@ -8,12 +8,15 @@
 #include "guest_call.h"
 #include "objects/object_reads.h"
 #include "replace.h"
+#include "types/network_names.h"
 
 #include <cmath>
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
 #include <optional>
+
+namespace life_cycle = h3::native::life_cycle;
 
 PPC_EXTERN_FUNC(sub_82081E90);  // map_get_load_state
 PPC_EXTERN_FUNC(sub_82082070);  // csstrncpy
@@ -253,15 +256,15 @@ H3_REPLACE_INT(82562630, area_find_value, {
     return Load32(value);
 })
 
-// Whether the players are in a lobby.
+// Whether a game (no matchmaking) is about to begin, or runs.
 //   In:  nothing
 //   Out: r3 = 1 or 0
 // (name unconfirmed)
-H3_REPLACE_INT(8246DAD8, lobby_is_active, {
-    // Ask the online part, and the session manager if it is up
+H3_REPLACE_INT(8246DAD8, life_cycle_game_is_running, {
+    // Ask what the menus are showing, and the life cycle if the network code runs (see types/network_names.h)
     uint32_t mode = Call(ctx, base, sub_8246CBE0, 0u, 0u);
     uint32_t state = Load8(0x827FC4F8) != 0 && Load8(kSessions) != 0 ? Load32(kSessions + 8) : 0;
-    return mode == 6 || state == 3 || state == 2 ? 1u : 0u;
+    return mode == 6 || state == life_cycle::kInGame || state == life_cycle::kStartGame ? 1u : 0u;
 })
 
 // Compares two widgets to find which one is drawn first.
@@ -345,11 +348,11 @@ H3_REPLACE_INT(8231ACF8, object_wake_physics, {
     return result;
 })
 
-// Whether a unit holds a weapon that it can put away.
+// Lets a unit put its weapon away.
 //   In:  r3 unit
-//   Out: r3 = 1 or 0
-// (name unconfirmed)
-H3_REPLACE_INT(82396430, unit_can_use_held_weapon, {
+//   Out: r3 = 1 or 0: it has nothing in its hand, or can't
+// (the game's own name for it, except for the last word; see types/motor_names.h)
+H3_REPLACE_INT(82396430, motor_task_weapon_stow_begin, {
     uint32_t unit = ctx.r3.u32, data = Data(ctx, unit);
     // Which of the four weapons is in its hand? (-1 for none; they are at +608, which is 152 words)
     int32_t slot = int8_t(Load8(data + 602));
@@ -375,13 +378,13 @@ H3_REPLACE_INT(8221CBB8, resource_chain_find, {
     return next != 0 ? Call(ctx, base, sub_8221E0F0, next, a, b, c) : kNone;
 })
 
-// Whether the session manager is in one of the states 7 to 17.
+// Whether this console is in matchmaking: from the search for opponents until the end of the match.
 //   In:  nothing
 //   Out: r3 = 1 or 0
-// (name unconfirmed: what these states are isn't known)
-H3_REPLACE_INT(823B08F8, network_session_is_in_squad, {
+// (name unconfirmed)
+H3_REPLACE_INT(823B08F8, life_cycle_is_matchmaking, {
     uint32_t state = Load32(kSessions + 8);
-    return Load8(kSessions) != 0 && state >= 7 && state <= 17 ? 1u : 0u;
+    return Load8(kSessions) != 0 && state >= life_cycle::kMatchmakingStart && state <= life_cycle::kPostMatch ? 1u : 0u;
 })
 
 // Empties a session's settings for all 16 players.

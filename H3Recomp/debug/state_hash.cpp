@@ -10,11 +10,23 @@
 //                        state, mask or not, plus a 4th column: 64 short
 //                        hashes (4 hex digits each), one per 64 KB block, to
 //                        see where two runs differ without dumps
+// H3_STATE_HASH_TABLES=<file> with H3_STATE_HASH: the same for the memory in
+//                        front of the state, where the AI's tables are
+//                        (actors, props, squads, flocks, script variables,
+//                        particles, ..). The game doesn't copy that part, so
+//                        the checksum above doesn't see it: a wrong value in
+//                        there stays hidden until it moves an object. Per
+//                        copy "<copy number> <game tick>" and one short hash
+//                        for each table and for what lies behind it; lines
+//                        with "#" name them. tools/films/compare_tables.py
+//                        finds the first tick where each one differs
 // H3_STATE_DUMP=<t>,...  also saves the raw state at those level times
 //                        (below; what compare_hashes.py reports) as
 //                        state_<level time>.bin in the working directory.
 //                        Not game ticks: a checkpoint revert replays ticks,
-//                        which overwrote the first copy's dump
+//                        which overwrote the first copy's dump. With
+//                        H3_STATE_HASH_TABLES also tables_<level time>.bin,
+//                        the memory from A5480000 up to the state
 // H3_CAPTURE_LEVEL=<t>,... requests a GPU frame capture (as F9, or F10 with
 //                        H3_CAPTURE_DEEP; gpu/frame_capture.h) at those
 //                        level times: H3_CAPTURE_AT counts presented frames,
@@ -363,6 +375,51 @@ namespace
 namespace
 {
     std::atomic<uint32_t> g_levelTime{ 0 };
+
+    // Where the tables in front of the state begin. Below this is the memory of things that aren't part of the running game
+    constexpr uint32_t kTablesBegin = 0xA5480000;
+
+    // H3_STATE_HASH_TABLES: one line with a short checksum of each table in front of the state, and of the memory
+    // behind each one up to the next.
+    //   file: where to write it; base: the guest memory's first byte; end: where the state begins (a guest address);
+    //   copy, tick: the two numbers in front of the line; isNewLevel: look for the tables again?
+    void WriteTableHashes(FILE* file, const uint8_t* base, uint32_t end, uint64_t copy, uint32_t tick, bool isNewLevel)
+    {
+        if (end <= kTablesBegin)
+            return;  // the state isn't where it usually is
+        const uint8_t* memory = base + kTablesBegin;
+        const uint32_t bytes = end - kTablesBegin;
+        // The tables stay in the same place for the whole level, so looking for them once is enough
+        static std::vector<DataArray> pieces;
+        if (pieces.empty() || isNewLevel)
+        {
+            pieces.clear();
+            uint32_t at = 0;
+            std::string before = "start";
+            for (const DataArray& table : FindArrays(memory, bytes))
+            {
+                if (table.start < at)
+                    continue;  // inside the one before: only something that looks like a table
+                if (table.start > at)
+                    pieces.push_back({ at, table.start, "after " + before });
+                pieces.push_back(table);
+                at = table.end;
+                before = table.name;
+            }
+            if (at < bytes)
+                pieces.push_back({ at, bytes, "after " + before });
+            // Name them all, in the order of the numbers in the lines below
+            fprintf(file, "#");
+            for (const DataArray& piece : pieces)
+                fprintf(file, " %08X %s;", kTablesBegin + piece.start, piece.name.c_str());
+            fprintf(file, "\n");
+        }
+        fprintf(file, "%llu %u ", (unsigned long long)copy, tick);
+        for (const DataArray& piece : pieces)
+            fprintf(file, "%04x", uint32_t(XXH3_64bits(memory + piece.start, piece.end - piece.start) & 0xFFFF));
+        fprintf(file, "\n");
+        fflush(file);
+    }
 }
 
 // The level time from the last copy (0 outside a level).
@@ -421,6 +478,17 @@ void h3::debug::OnGameStateCopy(const uint8_t* state, uint32_t bytes, uint32_t a
             snprintf(blocks + i * 4, 5, "%04x", uint32_t(XXH3_64bits(state + i * block, block) & 0xFFFF));
         fprintf(raw, "%llu %u %016llx %s\n", (unsigned long long)copy, tick, (unsigned long long)XXH3_64bits(state, bytes), blocks);
         fflush(raw);
+    }
+    // With H3_STATE_HASH_TABLES: also the tables that lie in front of the state
+    static FILE* tables = [] {
+        const char* path = EnvString("H3_STATE_HASH_TABLES");
+        return path ? fopen(path, "wb") : nullptr;
+    }();
+    if (tables)
+    {
+        static uint32_t tickBefore = 0;
+        WriteTableHashes(tables, state - address, address, copy, tick, tick < tickBefore && tick < kLevelStartTicks);
+        tickBefore = tick;
     }
     fprintf(out, "%llu %u %016llx\n", (unsigned long long)copies++, tick, (unsigned long long)XXH3_64bits(hashed, bytes));
     fflush(out);
@@ -500,6 +568,13 @@ void h3::debug::OnGameStateCopy(const uint8_t* state, uint32_t bytes, uint32_t a
         if (FILE* file = fopen(name, "wb"))
         {
             fwrite(state, 1, bytes, file);
+            fclose(file);
+        }
+        // And with H3_STATE_HASH_TABLES the tables in front of it, to see which of their bytes differ
+        snprintf(name, sizeof(name), "tables_%u.bin", levelTime);
+        if (FILE* file = tables && address > kTablesBegin ? fopen(name, "wb") : nullptr)
+        {
+            fwrite(state - (address - kTablesBegin), 1, address - kTablesBegin, file);
             fclose(file);
         }
     }

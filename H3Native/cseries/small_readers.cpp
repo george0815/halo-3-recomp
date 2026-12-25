@@ -8,10 +8,13 @@
 #include "cseries/store_overlay.h"
 #include "objects/object_reads.h"
 #include "replace.h"
+#include "types/string_names.h"
 
 #include <cstdint>
 #include <cstring>
 #include <optional>
+
+namespace names = h3::native::names;  // the game's own names for parts, animations and values
 
 namespace
 {
@@ -23,21 +26,22 @@ namespace
 
     constexpr uint32_t kNone = 0xFFFFFFFF;
     constexpr uint32_t kRealZero = 0x8202251C;  // 0.0
-    // String ids of the same kind: 0x10000 + a number.
-    constexpr uint32_t kStringSet = 0x10000;
 
     // Reads a float from the game's memory
     double Real(uint32_t address) { return double(objects::LoadFloat(address)); }
 }
 
-// Tells whether a byte of the game globals (+20) is 4.
-// (name unconfirmed: what 4 stands for isn't known)
-H3_REPLACE_INT(820A7860, game_globals_type_is_4, { return Load8(objects::TlsSlot(ctx, 128) + 20) == 4 ? 1u : 0u; })
-
-// What an AI behaviour that only waits answers: NONE ("still busy") while its flag at +36 is on, else -2.
-//   In:  r4 the behaviour's state
+// Tells whether this console only takes part in a network game, and another one decides. (The game's globals have the kind of
+// game at +20: 1 is a game on this console alone; 2 and 3 are a campaign together, on a console that takes part and on the one
+// that decides; 4 and 5 are the same for a multiplayer game.)
 // (name unconfirmed)
-H3_REPLACE_INT(820D2C50, behavior_wait_result, { return Load8(ctx.r4.u32 + 36) != 0 ? kNone : uint32_t(-2); })
+H3_REPLACE_INT(820A7860, game_is_network_client, { return Load8(objects::TlsSlot(ctx, 128) + 20) == 4 ? 1u : 0u; })
+
+// Whether an actor goes on leaving its cover: until it has found nothing.
+//   In:  r4 the behavior's state {+36 nothing found}
+//   Out: r3 = -2 (go on) or -1 (over: another behavior is chosen)
+// (name from the game's own list of behaviors: "uncover")
+H3_REPLACE_INT(820D2C50, behavior_uncover_check, { return Load8(ctx.r4.u32 + 36) != 0 ? kNone : uint32_t(-2); })
 
 // Makes a 64-bit number of a 32-bit one, keeping its sign.
 //   In:  r4 the number
@@ -72,17 +76,20 @@ H3_REPLACE_INT(821C1258, none_get, { return kNone; })
 // (name unconfirmed)
 H3_REPLACE_INT(82572E60, behavior_result_done, { return uint32_t(-2); })
 
-// Always answers the same string id (the number the game uses in place of a text): 690 of set 1.
+// Gives the name of the text at the top of the theater's lobby.
 // (name unconfirmed)
-H3_REPLACE_INT(824C6BC8, string_id_690, { return kStringSet | 690; })
+H3_REPLACE_INT(824C6BC8, theater_lobby_get_header_name, { return names::kHeaderTheater; })
 
-// Always answers string id 699 of set 1.
+// Gives the name of the text for starting a film in the theater's lobby.
 // (name unconfirmed)
-H3_REPLACE_INT(824C6BE8, string_id_699, { return kStringSet | 699; })
+H3_REPLACE_INT(824C6BE8, theater_lobby_get_start_name, { return names::kStartTheater; })
 
-// Answers string id 707 of set 1 when r4 (its lowest byte) isn't 0, else 712.
+// Gives the name of the list of options in the theater's lobby: one for the leader of the party (r4, a byte, isn't 0), one for
+// the others.
 // (name unconfirmed)
-H3_REPLACE_INT(824C6BA8, string_id_707_or_712, { return kStringSet | ((ctx.r4.u32 & 0xFF) != 0 ? 707u : 712u); })
+H3_REPLACE_INT(824C6BA8, theater_lobby_get_options_name, {
+    return (ctx.r4.u32 & 0xFF) != 0 ? names::kOptionsLeaderTheater : names::kOptionsMemberTheater;
+})
 
 // Gives how many bytes a table takes: 4 for each entry.
 //   In:  r3 address of the number of entries (16 bits)

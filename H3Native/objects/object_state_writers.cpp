@@ -251,11 +251,11 @@ H3_REPLACE_STORES(820FCAA0, object_recycling_candidate_set, {
     return RecyclingGroupRemove(memory, ctx, stores, run, object);
 })
 
-// Makes a biped forget another object: the one it holds on to, and the one it stands on.
-//   In:  r3 biped {+1098 to +1123 what it stands on, +1218 state, +1232 what it holds on to}; r4 the other
+// An object is about to be deleted. A biped forgets it, if it holds on to it or stands on it.
+//   In:  r3 biped {+1098 to +1123 what it stands on, +1218 how it is supported, +1232 what it holds on to}; r4 the other
 //   Out: r3 as it came
-// (name unconfirmed)
-H3_REPLACE_STORES(82110EE8, object_clear_references_to, {
+// (named after its place in the game's table of what objects consist of; see types/object_parts.md)
+H3_REPLACE_STORES(82110EE8, biped_forget_object, {
     uint32_t other = ctx.r4.u32;
     uint32_t data = Data(ctx, ctx.r3.u32);
     Watch(stores, run, data + 1096, 28);
@@ -325,11 +325,11 @@ H3_REPLACE_STORES(8234D3B8, weapon_barrel_clear_flag_40, {
     return ctx.r3.u32;
 })
 
-// Makes a turret forget an object.
+// An object is about to be deleted. A turret forgets it.
 //   In:  r3 vehicle {+1112 the object}; r4 object
 //   Out: r3 = what kind of vehicle it is (see vehicles/vehicle_definitions.cpp)
-// (name unconfirmed)
-H3_REPLACE_STORES(820EDCE8, vehicle_clear_physics_reference, {
+// (named after its place in the game's table of what objects consist of; see types/object_parts.md)
+H3_REPLACE_STORES(820EDCE8, vehicle_forget_object, {
     uint32_t data = Data(ctx, ctx.r3.u32);
     uint32_t entry = DefinitionTag(data) + 784;
     uint32_t type = 11;
@@ -340,6 +340,7 @@ H3_REPLACE_STORES(820EDCE8, vehicle_clear_physics_reference, {
             type = i;
             break;
         }
+    // Only for a turret (5), if it holds an object now and that is the one
     if (type == 5 && ((Load16(data + 1096) >> 7) & 1) && Load32(data + 1112) == ctx.r4.u32)
     {
         Watch(stores, run, data + 1112, 4);
@@ -492,11 +493,11 @@ H3_REPLACE_STORES(8231BDA0, object_set_model_variant_index, {
     return ctx.r3.u32;
 })
 
-// Copies a flag from an object's definition to the object.
+// An object that the level's maker has placed: copies a flag from its tag. We don't know yet what the flag means.
 //   In:  r3 object
 //   Out: r3 as it came
-// (name unconfirmed; we don't know yet what the flag means)
-H3_REPLACE_STORES(8231FF40, object_copy_definition_flag, {
+// (named after its place in the game's table of what objects consist of; see types/object_parts.md)
+H3_REPLACE_STORES(8231FF40, object_base_place, {
     uint32_t data = Data(ctx, ctx.r3.u32);
     uint32_t definition = DefinitionTag(data);
     if (int32_t(Load32(definition + 160)) <= 0)
@@ -617,7 +618,7 @@ namespace
             return data;
         uint32_t kind = Load32(record + 116);
         constexpr uint32_t kSoundArray = 0x827D1F0C;  // the looping sounds, 192 bytes each
-        constexpr uint32_t kDescriptors = 0x8279D458;  // the three kinds of animation states, 300 bytes for each: +52 where in the data
+        constexpr uint32_t kDescriptors = 0x8279D458;  // the three mixing boards, 300 bytes each; see types/mixing_boards.h
         uint32_t handle = Load32(Load32(Load32(kSoundArray) + 68) + (sound & 0xFFFF) * 192 + 12);
         // A table says where the wanted channel is in this kind of animation state
         if (kind > 2)
@@ -1030,6 +1031,7 @@ H3_REPLACE_STORES(82562D28, object_get_first_marked_entry, {
             }
         }
     }
+    // Give the number out, if somebody wants it: -1 = none
     if (out != 0)
     {
         if (run == Run::Check && out >= 0x10000)
@@ -1105,8 +1107,10 @@ H3_REPLACE_STORES(8234E840, weapon_barrel_reset, {
     uint32_t object = ctx.r3.u32;
     int32_t slot = int16_t(uint16_t(ctx.r4.u32));
     uint32_t data = Data(ctx, object);
+    // A weapon keeps 52 bytes for each barrel, and its definition 308
     uint32_t at = data + uint32_t(slot * 52);
     uint32_t entries = Load32(DefinitionTag(data) + 1120);
+    // It does nothing now, and does it since 0 ticks
     stores.Store8(at + 436, 0);
     stores.Store16(at + 442, 0);
     stores.Store8(at + 437, 0);
@@ -1115,15 +1119,16 @@ H3_REPLACE_STORES(8234E840, weapon_barrel_reset, {
         return object;
     if (slot == -1)
         return object;
+    // Take the lowest bit of the flags away
     stores.Store16(at + 440, uint16_t(Load16(at + 440) & 0xFFFE));
     return object;
 })
 
-// Ends something a biped is doing, and sets a value of its own back to 0.
+// A character leaves the ground: ends its landing, if it is still busy with that.
 //   In:  r3 biped {+358 where its record is}
 //   Out: r3 as it came
-// (name unconfirmed; we don't know yet what it is)
-H3_REPLACE_STORES(82382F48, biped_action_record_reset, {
+// (name unconfirmed)
+H3_REPLACE_STORES(82382F48, motor_ground_leave, {
     uint32_t object = ctx.r3.u32;
     uint32_t data = Data(ctx, object);
     uint32_t record = data + uint32_t(int32_t(LoadS16(data + 358)));
@@ -1220,12 +1225,12 @@ H3_REPLACE_STORES(823665F0, object_damp_velocity_against_normal, {
     return r3;
 })
 
-// Works out a flag for a biped that is allowed to turn its body away from where it walks; sometimes sets where it
-// walks back to straight ahead.
-//   In:  r3 biped {+392, +992 and +996 two values that are compared, +496 the direction}; r4 1 to do it anyway
+// Notes whether a vehicle boosts now (bit 16 of +1096). While it must, it goes straight ahead, whatever the stick says.
+//   In:  r3 vehicle {+392 what the driver presses, +496 where the driver steers, +992 and +996 the boost, see unit_get_boost}; r4 1
+//        to go straight ahead in any case
 //   Out: r3 = 1 when it set the direction back, else 0
 // (name unconfirmed)
-H3_REPLACE_STORES(820F0D58, biped_update_turn_body_flag, {
+H3_REPLACE_STORES(820F0D58, unit_update_boosting_flag, {
     constexpr uint32_t kResetVector = 0x8203AACC;  // (1, 0, 0): forward
     uint32_t data = Data(ctx, ctx.r3.u32);
     uint32_t tag = DefinitionTag(data);

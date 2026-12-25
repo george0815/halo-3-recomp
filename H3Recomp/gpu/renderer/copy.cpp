@@ -356,6 +356,26 @@ void main()
 
     // A rectangle of a target filled with one color (clears and resolves
     // with clear).
+    void ClearTexture(SDL_GPUTexture* texture, bool depth)
+    {
+        if (depth)
+        {
+            // Depth and stencil to zero
+            SDL_GPUDepthStencilTargetInfo target{};
+            target.texture = texture;
+            target.load_op = target.stencil_load_op = SDL_GPU_LOADOP_CLEAR;
+            target.store_op = target.stencil_store_op = SDL_GPU_STOREOP_STORE;
+            SDL_EndGPURenderPass(SDL_BeginGPURenderPass(Commands(), nullptr, 0, &target));
+            return;
+        }
+        // All colors to zero. A pass that draws nothing is enough: it clears when it begins
+        SDL_GPUColorTargetInfo target{};
+        target.texture = texture;
+        target.load_op = SDL_GPU_LOADOP_CLEAR;
+        target.store_op = SDL_GPU_STOREOP_STORE;
+        SDL_EndGPURenderPass(SDL_BeginGPURenderPass(Commands(), &target, 1, nullptr));
+    }
+
     void FillRect(SDL_GPUTexture* destination, SDL_GPUTextureFormat format, int32_t x, int32_t y, uint32_t w, uint32_t h,
         const float color[4])
     {

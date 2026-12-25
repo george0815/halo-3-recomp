@@ -10,10 +10,13 @@
 #include "guest_call.h"
 #include "objects/object_reads.h"
 #include "replace.h"
+#include "types/string_names.h"
 
 #include <cmath>
 #include <cstdint>
 #include <optional>
+
+namespace names = h3::native::names;  // the game's own names for parts, animations and values
 
 PPC_EXTERN_FUNC(sub_8208B288);
 PPC_EXTERN_FUNC(sub_8208B4F8);
@@ -24,7 +27,7 @@ PPC_EXTERN_FUNC(sub_820C3C40);  // prop_has_vehicle
 PPC_EXTERN_FUNC(sub_820DD8D8);
 PPC_EXTERN_FUNC(sub_820E0ED0);
 PPC_EXTERN_FUNC(sub_820EDA90);  // animation_part_frame
-PPC_EXTERN_FUNC(sub_820F0D58);  // biped_update_turn_body_flag
+PPC_EXTERN_FUNC(sub_820F0D58);  // unit_update_boosting_flag
 PPC_EXTERN_FUNC(sub_820F0E68);
 PPC_EXTERN_FUNC(sub_82151DF0);
 PPC_EXTERN_FUNC(sub_82152178);
@@ -296,23 +299,24 @@ H3_REPLACE_INT(8249B830, gui_model_node_matrix, {
     return 1;
 })
 
-// Gives how much an actor wants to look for its target: 3, or 0.
+// Whether an actor wants to stand and shoot at its target. It has to see it well enough.
 //   In:  r3 actor {+1196 target}
 //   Out: r3 = 3 or 0
-// (name unconfirmed)
-H3_REPLACE_INT(82533278, actor_search_priority, {
+// (name from the game's own list of behaviors: "fight")
+H3_REPLACE_INT(82533278, behavior_fight_wants, {
     uint32_t actor = ctx.r3.u32, data = Actor(ctx, actor);
     // It has to be one that can
     if ((Call(ctx, base, sub_820B4560, actor) & 0xFF) == 0 && (Call(ctx, base, sub_82501738, actor) & 0xFF) == 0)
         return 0;
-    // Whom does it look for?
+    // Whom does it fight against?
     uint32_t target = Load32(data + 1196);
     if (target == kNone)
         return 0;
     uint32_t reference = TlsElement(ctx, 104, target, 60);
-    // It must have lost it a moment ago, but still know enough of it. (>> 4 takes the upper half of the byte)
+    // It must know where it is (1 and 2), and see it well enough. (>> 4 takes the upper half of the byte)
     if (Byte(reference + 28) < 1 || Byte(reference + 28) > 2 || Byte(reference + 30) >> 4 < (Load8(data + 822) == 0 ? 2 : 1))
         return 0;
+    // Not somebody in a vehicle
     return (Call(ctx, base, sub_820C3C40, target) & 0xFF) == 0 ? 3u : 0u;
 })
 
@@ -366,12 +370,13 @@ H3_REPLACE_INT(8232E278, unit_check_dual_weapons, {
     return Call(ctx, base, sub_823549A8, unit, 47u);
 })
 
-// Stops some of an object's four extra animations.
-//   In:  r3 object; r4 which channels, one bit each; r5 0, or: only those that use no other channels than these
-//   Out: r3 is what the last function left, or the object
+// Stops some of what a unit does at the moment: the slots that use certain channels (parts of the body).
+//   In:  r3 unit; r4 which channels, one bit each; r5 0, or: only the slots that use no other channels than these
+//   Out: r3 is what the last function left, or the unit
 // (name unconfirmed)
-H3_REPLACE_INT(82355A60, object_stop_functions, {
+H3_REPLACE_INT(82355A60, motor_stop_slots, {
     uint32_t object = ctx.r3.u32, data = Data(ctx, object), result = object;
+    // +354 says where the object keeps them, 28 bytes each {.., +24 which channels it uses, +26 1 = it plays}
     uint32_t kinds = ctx.r4.u32, functions = data + uint32_t(Short(data + 354));
     int32_t within = int16_t(uint16_t(ctx.r5.u32));
     for (uint32_t i = 0; i < 4; i++)
@@ -381,23 +386,24 @@ H3_REPLACE_INT(82355A60, object_stop_functions, {
         if (Load32(function) == kNone || Load32(function + 8) == kNone || Load8(function + 26) == 0)
             continue;
         int32_t flags = Short(function + 24);
+        // Does it use one of the wanted channels, and no other than allowed?
         if (int16_t(uint16_t(kinds & uint32_t(flags))) != 0 && (within == 0 || (flags & ~within) == 0))
             result = Call(ctx, base, sub_820DD8D8, object, function, 1u);
     }
     return result;
 })
 
-// Works out how a creature or biped moves in the next tick, and gives it to the physics.
-//   In:  r3 record for the physics {+12, +48, +58}; r4 biped
+// Steers a Chopper: how far to turn its wheel, and how fast to go.
+//   In:  r3 its state {+12, +48, +58}; r4 the vehicle
 //   Out: r3 is what sub_820F0E68 left
 // (name unconfirmed)
-H3_REPLACE_INT(82377540, biped_update_physics_input, {
-    uint32_t input = ctx.r3.u32, biped = ctx.r4.u32, data = Data(ctx, biped);
+H3_REPLACE_INT(82377540, chopper_update_steering, {
+    uint32_t input = ctx.r3.u32, vehicle = ctx.r4.u32, data = Data(ctx, vehicle);
     uint32_t definition = Load32(objects::RawTagAddress(Load32(data)) + 884);
     GuestFrame buffer(ctx, base, 96);
-    Call(ctx, base, sub_820F0D58, biped, 0u, definition, data);
+    Call(ctx, base, sub_820F0D58, vehicle, 0u, definition, data);
     // How fast does it want to go? The answer is left in f1
-    Call(ctx, base, sub_82366800, biped);
+    Call(ctx, base, sub_82366800, vehicle);
     ctx.f2.f64 = Real(kZero);
     // The function has more arguments than registers; the rest go over the stack
     Store8(buffer.Address(15), Load8(input + 12) == 0 ? 1 : 0);
@@ -406,9 +412,9 @@ H3_REPLACE_INT(82377540, biped_update_physics_input, {
     Store8(buffer.Address(23), 0);
     Store32(buffer.Address(36), 0);
     Store32(buffer.Address(44), 0);
-    uint32_t result = Call(ctx, base, sub_820F0E68, biped, data + 96, data + 108, data, biped, definition, definition + 8, 0u);
-    // Flag 11: >> moves it to the lowest bit
-    Store8(input + 58, Load32(Data(ctx, biped) + 392) >> 11 & 1);
+    uint32_t result = Call(ctx, base, sub_820F0E68, vehicle, data + 96, data + 108, data, vehicle, definition, definition + 8, 0u);
+    // The driver pulls the handbrake: flag 11
+    Store8(input + 58, Load32(Data(ctx, vehicle) + 392) >> 11 & 1);
     return result;
 })
 
@@ -490,9 +496,9 @@ H3_REPLACE_INT(8244CDC0, interface_view_begin, {
 // (name unconfirmed)
 H3_REPLACE_INT(8246F498, loading_screen_update, {
     double progress = Real(kZero);
-    // 255 stands for "no certain player". The element with the name 669 is the progress bar
+    // 255 stands for "no certain player". The element that is looked for has the name "title"
     if (uint32_t window = Call(ctx, base, sub_8208B288, 255u); window != 0)
-        if (uint32_t widget = FindChild(ctx, base, window, 0, 669); widget != 0)
+        if (uint32_t widget = FindChild(ctx, base, window, 0, names::kTitle); widget != 0)
             progress = Real(widget + 112);
     StoreFloat(0x828C4944, progress);
     // It isn't needed: close it

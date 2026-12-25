@@ -27,9 +27,9 @@ namespace
     constexpr uint32_t kDataOffset = 68;  // data array: the elements
     constexpr uint32_t kGameTime = 188;   // TLS 188: +4 s16 ticks per second, +12 game time
     constexpr uint32_t kFades = 300;      // TLS 300: 32 20-byte entries, keys at +640
-    constexpr uint32_t kStates = 108;     // TLS 108: 1316-byte elements
+    constexpr uint32_t kScriptThreads = 108;  // TLS 108: the threads that run the level's scripts, 1316 bytes each
     constexpr uint32_t kSurfaceSet = 116; // TLS 116: a table index
-    constexpr uint32_t kStateBytes = 1316;
+    constexpr uint32_t kScriptThreadBytes = 1316;
 
     constexpr uint32_t kRealOne = 0x820221FC;  // 1.0
     constexpr uint32_t kRealZero = 0x8202251C;  // 0.0
@@ -42,12 +42,12 @@ namespace
     constexpr uint32_t kRealQuantizeScale = 0x82000A80;  // 65535.0
     constexpr uint32_t kLoadingGlobals = 0x829DC200;  // what is being loaded: the level, and how far
     constexpr uint32_t kLoadingSource = 0x8275DE6C;  // what is being loaded, and from where
-    constexpr uint32_t kCameraGlobals = 0x828C3FF0;  // the camera's globals
+    constexpr uint32_t kCameraGlobals = 0x828C3FF0;  // what some particle systems are drawn with
     constexpr uint32_t kVectorZero = 0x8203AA90;  // (0, 0, 0)
     constexpr uint32_t kVectorForward = 0x8203AACC;  // (1, 0, 0): forward
     constexpr uint32_t kVectorUpAxis = 0x8203AAD8;  // (0, 1, 0): left
     constexpr uint32_t kVectorDown = 0x8203AB18;  // (0, 0, -1): down
-    constexpr uint32_t kStateKinds = 0x827EA8E0;  // the kinds of states, 24 bytes each
+    constexpr uint32_t kScriptParts = 0x827EA8E0;  // the address of the scripts' parts, 24 bytes each
     constexpr uint32_t kStructureGlobals = 0x827CFF08;  // the level's definition (the "scenario")
     constexpr uint32_t kTagTable = 0x827CFF0C;  // the tag table: 8 bytes for each definition, +4 where it is
     constexpr uint32_t kSurfaceTables = 0x827CF608;  // where the shape of each part of the level is, for bumping into (256 bytes for each thread)
@@ -364,11 +364,11 @@ H3_REPLACE_STORES(82338E98, decay_counters_step, {
     return 1u;
 })
 
-// Sets the values for shadows from the sun, or the like, back to the usual ones.
-//   In:  r3 {+64 radius}
+// Sets the numbers that some particle systems are drawn with back to the usual ones: three directions, a place, and sizes.
+//   In:  r3 the settings of the particle system {+64 its size}
 //   Out: r3 as it came
 // (name unconfirmed)
-H3_REPLACE_STORES(8223BC40, camera_globals_reset, {
+H3_REPLACE_STORES(8223BC40, particle_draw_globals_reset, {
     if (ppc::FlushModeOn())
         return std::nullopt;
     SaveGprLr(stores, ctx, 27);
@@ -395,9 +395,9 @@ H3_REPLACE_STORES(8223BC40, camera_globals_reset, {
 //   In:  r3 thread
 //   Out: r3 is what the original leaves there
 // (name unconfirmed)
-H3_REPLACE_STORES(8224D940, state_step, {
+H3_REPLACE_STORES(8224D940, script_thread_wake, {
     StoreOverlay memory(stores);
-    uint32_t element = memory.Load32(Tls(ctx, kStates) + kDataOffset) + (ctx.r3.u32 & 0xFFFF) * kStateBytes;
+    uint32_t element = memory.Load32(Tls(ctx, kScriptThreads) + kDataOffset) + (ctx.r3.u32 & 0xFFFF) * kScriptThreadBytes;
     int32_t word = int32_t(memory.Load32(element + 8));
     // It isn't waiting
     if (word == -1 || word == -3)
@@ -417,13 +417,13 @@ H3_REPLACE_STORES(8224D940, state_step, {
     }
     // What is it doing? The topmost call on its stack
     uint32_t node = element + uint32_t(int32_t(int16_t(memory.Load16(element + 16))));
-    uint32_t kinds = memory.Load32(kStateKinds);
+    uint32_t kinds = memory.Load32(kScriptParts);
     auto isKind21 = [&](uint32_t handle) {
         return memory.Load16(memory.Load32(kinds + kDataOffset) + (handle & 0xFFFF) * 24 + 2) == 21;
     };
     // Take that call off the stack
     auto advance = [&]() {
-        uint32_t base = memory.Load32(Tls(ctx, kStates) + kDataOffset) + (ctx.r3.u32 & 0xFFFF) * kStateBytes;
+        uint32_t base = memory.Load32(Tls(ctx, kScriptThreads) + kDataOffset) + (ctx.r3.u32 & 0xFFFF) * kScriptThreadBytes;
         uint32_t at = base + uint32_t(int32_t(int16_t(memory.Load16(base + 16))));
         memory.Store16(base + 16, memory.Load16(at + 50));
     };

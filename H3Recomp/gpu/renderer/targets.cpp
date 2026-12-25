@@ -170,6 +170,8 @@ namespace h3::gpu::renderer::internal
             LogOnce(std::string("render target creation failed: ") + SDL_GetError());
             return nullptr;
         }
+        // New video memory can hold anything, also pieces of older pictures
+        ClearTexture(target.texture, depth);
         return &g_renderTargets.emplace(key, target).first->second;
     }
 
@@ -277,6 +279,14 @@ namespace h3::gpu::renderer::internal
             SDL_ReleaseGPUTexture(g_device, target.texture);
             it = g_renderTargets.erase(it);
         }
+    }
+
+    // Empties every render target, as if nothing had been drawn yet (film
+    // tests, at the start of a level).
+    void ClearRenderTargets()
+    {
+        for (auto& [key, target] : g_renderTargets)
+            ClearTexture(target.texture, (key & 1) != 0);
     }
 
     // Render targets and their video memory (logs).

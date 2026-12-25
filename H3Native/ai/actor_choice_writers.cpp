@@ -40,11 +40,11 @@ namespace
     constexpr int32_t kPointCapacity = 32;
 }
 
-// Lets an actor go at its target with its fists or sword when it is near, and else look and shoot at it.
-//   In:  r3 actor {+1196 target, +1512 and +1516 where to look}; r4 state of the behavior {+48 it is near}
+// Where a flood creature looks that sneaks up to its enemy: at the enemy when that one is near, else where it goes.
+//   In:  r3 actor {+1196 target, +1512 and +1516 where to look}; r4 the behavior's state {+48 it is near}
 //   Out: r3 is what the original leaves there
-// (name unconfirmed)
-H3_REPLACE_STORES(82572978, actor_firing_mode_from_range, {
+// (name from the game's own list of behaviors: "stealth_stalk")
+H3_REPLACE_STORES(82572978, behavior_stealth_stalk_act, {
     if (ppc::FlushModeOn())
         return std::nullopt;
     uint32_t state = ctx.r4.u32;
@@ -68,7 +68,7 @@ H3_REPLACE_STORES(82572978, actor_firing_mode_from_range, {
         memory.Store32(actor + 1516, mode);
         memory.Store16(actor + 1512, kind);
     };
-    // Not in a fight: look straight ahead
+    // Its body is in another state than 7: look straight ahead
     if (memory.Load32(uint32_t(offset) + unit) != 7)
     {
         pick(0, 3);

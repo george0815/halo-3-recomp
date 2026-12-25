@@ -33,7 +33,7 @@ namespace
 
     constexpr uint32_t kTickScale = 0x82809568;  // ticks per second, as a real number
     constexpr uint32_t kRealHalf = 0x82022DC0;  // 0.5
-    constexpr uint32_t kRecords300 = 0x8279D458;  // the three kinds of animation states, 300 bytes for each: +52 where in the data
+    constexpr uint32_t kRecords300 = 0x8279D458;  // the three mixing boards, 300 bytes each; see types/mixing_boards.h
 
     // The object's data as the originals read it: header by index, no checks.
     uint32_t ObjectData(const PPCContext& ctx, uint32_t object)
@@ -48,11 +48,11 @@ namespace
     uint32_t Block(uint32_t data, uint32_t field) { return data + uint32_t(int32_t(LoadS16(data + field))); }
 }
 
-// Makes a projectile forget its target (when that is deleted, for example).
-//   In:  r3 object {+380 target, +384 the bone it aims at, +388 second target}; r4 the target to forget
+// An object is about to be deleted. A projectile forgets it, if that is what it flies to.
+//   In:  r3 projectile {+380 target, +384 the bone it aims at, +388 second target}; r4 the object
 //   Out: r3 as it came
-// (name unconfirmed)
-H3_REPLACE_STORES(82340DF0, object_forget_target, {
+// (named after its place in the game's table of what objects consist of; see types/object_parts.md)
+H3_REPLACE_STORES(82340DF0, projectile_forget_object, {
     uint32_t data = ObjectData(ctx, ctx.r3.u32), handle = ctx.r4.u32;
     // Only if it is this one
     if (Load32(data + 380) == handle)
@@ -88,42 +88,42 @@ H3_REPLACE_STORES(8234AC10, weapon_tick_byte_set, {
     return ctx.r3.u32;
 })
 
-// Tells whether flag 0x80 at +352 of an object is on.
+// Whether a device is in a set of areas: one that is always active (flag 0x80 at +352) is in every set.
 //   In:  r3 object, or NONE; r5 address of a byte
-//   Out: r3 = 1 and the byte = 1 when it is on; else r3 = 0 and the byte stays as it is
-// (name unconfirmed)
-H3_REPLACE_STORES(82358B60, object_flag_7_report, {
+//   Out: r3 = 1 and the byte = 1 when it is; else r3 = 0 and the byte stays as it is
+// (named after its place in the game's table of what objects consist of; see types/object_parts.md)
+H3_REPLACE_STORES(82358B60, device_is_in_clusters, {
     if (ctx.r3.u32 == kNone || (Load32(ObjectData(ctx, ctx.r3.u32) + 352) & 0x80) == 0)
         return 0;
     stores.Store8(ctx.r5.u32, 1);
     return 1;
 })
 
-// Sets an object's byte at +1714 to 0. What it means isn't known.
+// A character isn't in the air any more.
 //   In:  r3 object
-//   Out: r3 as it came
+//   Out: r3 as it came; the byte at +1714 is 0. What it means isn't known
 // (name unconfirmed)
-H3_REPLACE_STORES(82385780, object_byte_1714_clear, {
+H3_REPLACE_STORES(82385780, motor_airborne_leave, {
     stores.Store8(ObjectData(ctx, ctx.r3.u32) + 1714, 0);
     return ctx.r3.u32;
 })
 
-// Sets two counters of a biped's movement (+8 and +4 of its own part) to 0.
+// A character gets into a seat: sets two counters of its motor to 0.
 //   In:  r3 object
 //   Out: r3 = 1
 // (name unconfirmed)
-H3_REPLACE_STORES(8238A2C8, object_type_block_reset_two, {
+H3_REPLACE_STORES(8238A2C8, motor_seated_enter, {
     uint32_t block = Block(ObjectData(ctx, ctx.r3.u32), kTypeBlock);
     stores.Store16(block + 8, 0);
     stores.Store16(block + 4, 0);
     return 1;
 })
 
-// Sets a biped's movement (its own part) back to the start: two counters and three flags.
+// A drone sits down on a wall: sets the motor's part of its data back to the start, two counters and three flags.
 //   In:  r3 object
 //   Out: r3 = 1
 // (name unconfirmed)
-H3_REPLACE_STORES(8238B498, object_type_block_reset_five, {
+H3_REPLACE_STORES(8238B498, motor_perch_enter, {
     uint32_t block = Block(ObjectData(ctx, ctx.r3.u32), kTypeBlock);
     stores.Store16(block + 8, 0);
     stores.Store16(block + 4, 0);
@@ -134,11 +134,12 @@ H3_REPLACE_STORES(8238B498, object_type_block_reset_five, {
     return 1;
 })
 
-// Notes something for a biped whose state is 11 (what that state is isn't known).
+// Something else takes over from an animation that a unit was told to play (a scene of the story, for example): that animation is
+// done.
 //   In:  r3 object
-//   Out: r3 = 1; in state 11 the byte at +8 of its own part is 1
-// (name unconfirmed)
-H3_REPLACE_STORES(823911F8, object_type_block_mark_11, {
+//   Out: r3 = 1; if it is still in that state (11), the byte at +8 of the motor's part is 1
+// (the game's own name for it, except for the last word; see types/motor_names.h)
+H3_REPLACE_STORES(823911F8, motor_task_custom_animation_interrupted, {
     uint32_t block = Block(ObjectData(ctx, ctx.r3.u32), kTypeBlock);
     if (Load32(block) == 11)
         stores.Store8(block + 8, 1);

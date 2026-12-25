@@ -15,7 +15,7 @@
 #include <cstdint>
 #include <optional>
 
-PPC_EXTERN_FUNC(sub_820807A0);  // game_globals_option_304_active
+PPC_EXTERN_FUNC(sub_820807A0);  // game_is_playback
 PPC_EXTERN_FUNC(sub_8208A4C8);
 PPC_EXTERN_FUNC(sub_82098308);  // simulation_is_active
 PPC_EXTERN_FUNC(sub_820A4288);  // game_is_single_player_mode
@@ -210,13 +210,13 @@ H3_REPLACE_FLOAT(821B6F48, ray_plane_intersection, {
     return float(far);
 })
 
-// Tells whether a sound goes on until it is stopped.
-//   In:  r3 the sound's definition
+// Whether somebody plays with one of the four controllers of this console: with a profile that is signed in, or as a guest.
+//   In:  r3 user (0x831401E8, 2512 bytes for each controller) {+0 bits: 4 a guest}
 //   Out: r3 = 1 or 0
 // (name unconfirmed)
-H3_REPLACE_INT(821B7030, sound_definition_is_looping, {
-    uint32_t definition = ctx.r3.u32;
-    return (Call(ctx, base, sub_8208A4C8, definition) & 0xFF) != 0 || (Load16(definition) & 4) != 0 ? 1u : 0u;
+H3_REPLACE_INT(821B7030, user_is_present, {
+    uint32_t user = ctx.r3.u32;
+    return (Call(ctx, base, sub_8208A4C8, user) & 0xFF) != 0 || (Load16(user) & 4) != 0 ? 1u : 0u;
 })
 
 // Gives which item of a list is chosen.
@@ -323,12 +323,12 @@ H3_REPLACE_INT(821F2650, key_compare_range, {
     return ctx.r3.u32 < Load32(ctx.r4.u32) ? kNone : ctx.r3.u32 > Load32(ctx.r4.u32 + 4) ? 1u : 0u;
 })
 
-// Tells whether sound is standing still, from three settings of the sound system.
+// Whether no map is copied to the hard disk now, from three settings.
 //   In:  nothing
 //   Out: r3 = 1 or 0
 // (name unconfirmed)
-H3_REPLACE_INT(821F39B8, sound_system_is_paused, {
-    constexpr uint32_t kFlags = 0x828A1EAF;  // flags about whether the game is paused
+H3_REPLACE_INT(821F39B8, map_copy_is_off, {
+    constexpr uint32_t kFlags = 0x828A1EAF;  // settings of the copying
     return Load8(kFlags + 199) != 0 || (Load8(kFlags) != 0 && Load8(kFlags - 2) == 0) ? 1u : 0u;
 })
 
@@ -457,11 +457,11 @@ H3_REPLACE_INT(822071F0, player_is_waiting, {
     return (Load32(player + 40) == kNone && int32_t(Load32(player + 632)) <= 0) || (Load32(player + 4) & 8) != 0 ? 1u : 0u;
 })
 
-// Tells whether a player's state in a multiplayer game (+734) is 2.
-//   In:  r3 player handle
+// Whether a player has infinite ammunition, by the rules of a multiplayer game.
+//   In:  r3 player {+734 that rule: 1 no, 2 yes}
 //   Out: r3 = 1 or 0
-// (name unconfirmed: what state 2 is isn't known)
-H3_REPLACE_INT(82208008, engine_player_in_state_2,
+// (name unconfirmed)
+H3_REPLACE_INT(82208008, player_has_infinite_ammo,
     // Only while a multiplayer game runs
     { return Engine(ctx) != 0 && Load8(Player(ctx, ctx.r3.u32) + 734) == 2 ? 1u : 0u; })
 

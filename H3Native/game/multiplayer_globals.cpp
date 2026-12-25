@@ -14,6 +14,9 @@
 #include "objects/object_access.h"
 #include "replace.h"
 #include "tags/tag_cache.h"
+#include "types/string_names.h"
+
+namespace names = h3::native::names;  // the game's own names for parts, animations and values
 
 namespace
 {
@@ -145,7 +148,7 @@ H3_REPLACE_INT(822BC0E8, multiplayer_globals_get_game_engine_settings, {
 //   Out: r3 = the entry's address, or 0
 // (name unconfirmed)
 H3_REPLACE_INT(82354D48, multiplayer_universal_get_customized_character, {
-    constexpr uint32_t kSpartanName = 197, kEliteName = 198;  // string ids
+    constexpr uint32_t kSpartanName = names::kMasterchief, kEliteName = names::kDervish;  // string ids
     constexpr uint32_t kCustomizedCharacterBytes = 16;
     // The entries have names: "spartan" and "elite"
     uint32_t name = ctx.r3.u32 >= 1 ? kEliteName : kSpartanName;

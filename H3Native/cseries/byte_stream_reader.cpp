@@ -36,7 +36,7 @@ namespace
 H3_REPLACE_INT(82314990, bitstream_read_byte, {
     uint32_t reader = ctx.r3.u32;
     // Take one from the count of bytes left
-    int32_t count = int32_t(Load32(reader + 6152)) - 1;
+    int32_t count = int32_t(Load32(reader + 6152) - 1);
     Store32(reader + 6152, uint32_t(count));
     if (count < 0)
     {
@@ -64,7 +64,7 @@ H3_REPLACE_INT(82314990, bitstream_read_byte, {
             uint32_t event = Load32(reader + 6180);
             if (event != 0)
                 Call(ctx, base, sub_8259FE40, event);
-            count = int32_t(Load32(reader + 6152)) - 1;
+            count = int32_t(Load32(reader + 6152) - 1);
             Store32(reader + 6152, uint32_t(count));
         } while (count < 0);
     }

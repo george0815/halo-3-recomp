@@ -70,7 +70,7 @@ namespace
     constexpr uint32_t kTimerEpsilon = 0x8202490C;  // 0.0001
 
     // What kind of network game it is, while a level is loaded
-    int16_t ActiveOption304(const PPCContext& ctx)
+    int16_t PlaybackKind(const PPCContext& ctx)
     {
         // Find the game globals (the table that describes the current game)
         uint32_t globals = objects::TlsSlot(ctx, tls::kGameGlobals);
@@ -90,7 +90,7 @@ namespace
 
 // Tells whether game time is standing still.
 // There are several reasons to pause, one bit each. Reason 1 always counts. Reasons 2 to 8 only count in a
-// campaign game, and not when game option 304 is 3 (what that option is isn't known).
+// campaign game, and not in the third kind of film playback.
 //   In:  nothing
 //   Out: r3 = 1 when paused; 0 also before a game has started
 // (name unconfirmed)
@@ -102,8 +102,8 @@ H3_REPLACE_INT(82080668, game_time_paused, {
         return 0;
     // The first word of the game's options is the kind of game: 1 is campaign
     bool campaign = int32_t(objects::Load32(objects::TlsSlot(ctx, tls::kGameGlobals) + game_globals::kOptions)) == 1;
-    // Option 304 being exactly 3 switches the campaign-only reasons off
-    int16_t option = ActiveOption304(ctx);
+    // The third kind of film playback switches the campaign-only reasons off
+    int16_t option = PlaybackKind(ctx);
     bool blocked = option == 3;  // 820807A0 holds (option != 0) and 821B8C30 fails
     // So reasons 2 to 8 only count when both of these are right
     bool conditional = campaign && !blocked;

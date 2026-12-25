@@ -13,6 +13,7 @@
 #include "guest_call.h"
 #include "objects/object_reads.h"
 #include "replace.h"
+#include "types/behavior_names.h"
 
 #include <algorithm>
 #include <cmath>
@@ -29,6 +30,7 @@ PPC_EXTERN_FUNC(sub_820F8C88);  // sound_find_nearest_listener
 
 namespace
 {
+    namespace behaviors = h3::native::behaviors;  // the numbers of what AI characters do
     namespace objects = h3::native::objects;
     namespace cseries = h3::native::cseries;
     namespace ppc = h3::native::cseries::ppc;
@@ -43,7 +45,7 @@ namespace
     constexpr uint32_t kDataOffset = 68;  // data array: the elements
 
     constexpr uint32_t kInputGlobals = 0x828087A8;  // the network connections
-    constexpr uint32_t kIdleGlobals = 0x82809E78;  // the devices (memory cards, hard disk), 36 bytes each
+    constexpr uint32_t kIdleGlobals = 0x82809E78;  // the players of a network game, 36 bytes each from +192
     constexpr uint32_t kSoundArray = 0x827E3650;  // the sounds that play, 292 bytes each
     constexpr uint32_t kCountedArray = 0x827E364C;  // an array of what is counted, 28 bytes each
     constexpr uint32_t kRealZero = 0x8202251C;  // 0.0
@@ -54,7 +56,7 @@ namespace
     constexpr uint32_t kBehaviorRecord = 0x8272D730;  // where the description of one of the behaviors is (entry 82 of the table)
     constexpr uint32_t kNoBehavior = 0x8272DFB4;  // "no behavior"
     constexpr uint32_t kBehaviorMask = 0x82897E68;  // which behaviors are allowed: a bit for each
-    constexpr uint32_t kBehaviorFlags = 0x8315FBB4;  // +8: which skulls are on, a bit for each
+    constexpr uint32_t kBehaviorFlags = 0x8315FBB4;  // which behaviors are switched on: 32 in each word
 
     uint32_t ObjectData(const StoreOverlay& memory, const PPCContext& ctx, uint32_t object)
     {
@@ -127,7 +129,7 @@ H3_REPLACE_STORES(822902F8, color_argb_set_clamped, {
 //   In:  r3 state {+2 flags, +4 sound, +12 the pitch for each player}; r4 source; r5 1 on, 0 off
 //   Out: r3 is what the original leaves there
 // (name unconfirmed)
-H3_REPLACE_STORES(82129D58, sound_listener_gains_set, {
+H3_REPLACE_STORES(82129D58, sound_set_doppler, {
     StoreOverlay memory(stores);
     uint32_t state = ctx.r3.u32, source = ctx.r4.u32, on = ctx.r5.u32 & 0xFF, result = state;
     PushFrame(memory, ctx, 28, 128);
@@ -159,12 +161,11 @@ H3_REPLACE_STORES(82129D58, sound_listener_gains_set, {
     return result;
 })
 
-// Whether an actor should run away from its target now. One of the "impulses": behaviors that begin all of a
-// sudden.
-//   In:  r3 actor; r4 where to put how {+36, +40 from whom, +44 kind}
-//   Out: r3 = 82, the behavior, or NONE
-// (name unconfirmed)
-H3_REPLACE_STORES(820C9010, actor_prop_engage_impulse_check, {
+// Whether an actor runs away because its target is frightening.
+//   In:  r3 actor; r4 the state of the retreat behavior {+36 begun by an impulse, +40 from whom, +44 the reason}
+//   Out: r3 = 82 (retreat), or NONE
+// (name from the game's own list of behaviors: "scary_target_retreat")
+H3_REPLACE_STORES(820C9010, impulse_scary_target_retreat, {
     StoreOverlay memory(stores);
     auto real = [&](uint32_t address) { return double(memory.LoadFloat(address)); };
     uint32_t index = ctx.r3.u32, out = ctx.r4.u32;
@@ -201,7 +202,7 @@ H3_REPLACE_STORES(820C9010, actor_prop_engage_impulse_check, {
     memory.Store32(out + 40, handle);
     memory.Store16(out + 44, 36);
     memory.Store8(out + 36, 1);
-    return 82;
+    return behaviors::kRetreat;
 })
 
 // Gives where a sound that plays comes from, if it is still to be heard.

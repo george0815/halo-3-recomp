@@ -106,12 +106,12 @@ H3_REPLACE_INT(82120488, object_list_item_at, {
 //   Out: r3 = 1 or 0
 // (name unconfirmed)
 H3_REPLACE_INT(82126490, network_session_busy, {
-    constexpr uint32_t kState = 0x8280A6B8;  // what the network is doing
+    constexpr uint32_t kState = 0x8280A6B8;  // the consoles that wait to join: +472 how joining works now, +476 how many
     // Any session in use is reason enough
     uint32_t active = Call(ctx, base, sub_821264E8, ctx.r3.u32);
     if ((active & 0xFF) != 0)
         return active;
-    // Otherwise only if it waits for something in state 1 or 3
+    // Otherwise only if others wait to join, and can (1: into the squad, 3: into the group)
     uint32_t state = Load32(kState + 472);
     return (state == 1 || state == 3) && Load32(kState + 476) != 0 ? 1u : active;
 })
@@ -248,7 +248,7 @@ H3_REPLACE_FLOAT(82129E48, sound_doppler_pitch, {
         ratio = ppc::LoadDouble(kMostRatioDouble);
     // Pitch is heard as a ratio, so take the logarithm; 1200 / ln 2 = 1731.23 turns that into cents
     ctx.f1.f64 = Single(ratio);
-    sub_820F9610(ctx, base);
+    Call(ctx, base, sub_820F9610);
     return float(Single(ctx.f1.f64) * Real(kCentsPerLog));
 })
 
@@ -422,7 +422,7 @@ H3_REPLACE_FLOAT(821A65F8, response_curve_value, {
     // Bend it: raise it to the power of 1 / exponent. (The game's power function takes f1 and f2)
     ctx.f2.f64 = Single(one / exponent);
     ctx.f1.f64 = value;
-    sub_82098C90(ctx, base);
+    Call(ctx, base, sub_82098C90);
     return float(ctx.f1.f64);
 })
 

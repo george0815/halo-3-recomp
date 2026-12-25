@@ -38,7 +38,7 @@ PPC_EXTERN_FUNC(sub_820FA848);  // sound_release_permutation
 PPC_EXTERN_FUNC(sub_820FA928);  // cached_tag_resource_request
 PPC_EXTERN_FUNC(sub_82107D58);  // palette_copy_padded
 PPC_EXTERN_FUNC(sub_82120020);  // prop_reference_release_target
-PPC_EXTERN_FUNC(sub_82147618);  // D3D_Kick
+PPC_EXTERN_FUNC(sub_82147618);  // device_begin_command_part
 PPC_EXTERN_FUNC(sub_8221C490);  // list_pair_first_get
 PPC_EXTERN_FUNC(sub_82221398);  // bitstream_write_bool
 PPC_EXTERN_FUNC(sub_8228E698);  // weapon_animation_start
@@ -114,20 +114,21 @@ namespace
 //   Out: r3 = 1 or 0
 // (name unconfirmed)
 H3_REPLACE_INT(820909D8, attract_mode_may_start, {
-    return Load8(0x828C48D8) == 0 && (Load32(0x82809CC8) == 0 || Load8(0x8272C4E3) == 0) ? 1u : 0u;
+    // The first flag has to be set, and one of the other two not
+    return Load8(0x828C48D8) != 0 && (Load32(0x82809CC8) == 0 || Load8(0x8272C4E3) == 0) ? 1u : 0u;
 })
 
-// Tells whether the network code has a session that is in a state other than 4.
+// Whether there is a network game whose consoles aren't in step yet (or not any more).
 //   Out: r3 = 1 or 0
-// (name unconfirmed: what state 4 is isn't known)
-H3_REPLACE_INT(82098258, network_session_life_cycle_is_busy, {
-    constexpr uint32_t kLifeCycle = 0x82808560;  // the state of the network game; its first byte says whether it is up
-    // The network code isn't up
-    if (Load8(kLifeCycle) == 0 || Load8(kLifeCycle + 3) != 0)
+// (name unconfirmed)
+H3_REPLACE_INT(82098258, simulation_is_not_in_step, {
+    constexpr uint32_t kSimulation = 0x82808560;  // see types/network_names.h
+    // It isn't there, or something went wrong
+    if (Load8(kSimulation) == 0 || Load8(kSimulation + 3) != 0)
         return 0;
-    // There is a session, and it isn't in state 4
-    uint32_t session = Load32(kLifeCycle + 20);
-    return Load32(session + 8) != 0 && Load32(session + 24) != 4 ? 1u : 0u;
+    // There is one, and it isn't in state 4 ("in step")
+    uint32_t world = Load32(kSimulation + 20);
+    return Load32(world + 8) != 0 && Load32(world + 24) != 4 ? 1u : 0u;
 })
 
 // Gives how many pictures a second the television shows.
@@ -308,7 +309,7 @@ H3_REPLACE_INT(820EC098, physics_body_part_add_velocity, {
     // Call the next one by hand: it also uses r4, which still has what the call above left in it
     ctx.r3.u64 = body;
     ctx.r5.u64 = velocity;
-    sub_820E8F68(ctx, base);  // sets the velocity, unless the body is fixed; r4 as sub_8209CE30 leaves it
+    Call(ctx, base, sub_820E8F68);  // sets the velocity, unless the body is fixed; r4 as sub_8209CE30 leaves it
     return ctx.r3.u32;
 })
 

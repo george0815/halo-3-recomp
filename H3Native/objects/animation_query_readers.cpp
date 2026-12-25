@@ -15,10 +15,13 @@
 #include "guest_call.h"
 #include "objects/object_reads.h"
 #include "replace.h"
+#include "types/string_names.h"
 
 #include <cmath>
 #include <cstdint>
 #include <optional>
+
+namespace names = h3::native::names;  // the game's own names for parts, animations and values
 
 PPC_EXTERN_FUNC(sub_820AFAF0);  // prop_reference_get_visibility_record: a target's flags
 PPC_EXTERN_FUNC(sub_820CA4E0);  // team_difficulty_value_get
@@ -115,16 +118,16 @@ namespace
     uint32_t LowMask(uint32_t bits) { return (bits & 31) != 0 ? 0xFFFFFFFFu >> (32 - (bits & 31)) : 0xFFFFFFFFu; }
 }
 
-// Finds a system's first emitter of a certain type.
-//   In:  r3 system {+64 the emitters, +68 how many}; r4 the type
-//   Out: r3 = the emitter, or 0
+// Finds what a state of the motor can do under a certain number: its task.
+//   In:  r3 the state {+64 its tasks, +68 how many}; r4 the task's number
+//   Out: r3 = the task {+0 number, +4 name, then functions}, or 0: it isn't possible in this state
 // (name unconfirmed)
-H3_REPLACE_INT(820DC038, emitter_find_type, {
-    uint32_t system = ctx.r3.u32;
-    // Look through the list of addresses until an emitter has the right type (its first word)
-    for (int32_t i = 0; i < Short(system + 68); i++)
-        if (uint32_t emitter = Load32(Load32(system + 64) + uint32_t(i) * 4); Load32(emitter) == ctx.r4.u32)
-            return emitter;
+H3_REPLACE_INT(820DC038, motor_state_find_task, {
+    uint32_t state = ctx.r3.u32;
+    // Look through the list of addresses until a task has the right number (its first word)
+    for (int32_t i = 0; i < Short(state + 68); i++)
+        if (uint32_t task = Load32(Load32(state + 64) + uint32_t(i) * 4); Load32(task) == ctx.r4.u32)
+            return task;
     return 0;
 })
 
@@ -292,7 +295,7 @@ H3_REPLACE_INT(820E8418, object_has_mode_animation, {
     h3::GuestRef<uint32_t>(handle) = kNone;
     // Arguments that don't fit in registers go on the stack: where to put the answer
     h3::GuestRef<uint32_t>(buffer.Address(4)) = handle;  // the stack argument
-    Call(ctx, base, sub_820E84A8, animations, ctx.r4.u32, ctx.r5.u32, ctx.r6.u32, 12u, 2u, buffer.Address(48),
+    Call(ctx, base, sub_820E84A8, animations, ctx.r4.u32, ctx.r5.u32, ctx.r6.u32, names::kIdle, 2u, buffer.Address(48),
         buffer.Address(32));
     // A negative index means it wasn't found
     return Short(handle + 2) >= 0 ? 1u : 0u;
@@ -338,7 +341,7 @@ H3_REPLACE_INT(820ED230, object_is_in_boarding_mode, {
     uint32_t data = Data(ctx, ctx.r3.u32), mode = Load32(data + uint32_t(Short(data + 336)) + 144);
     // Objects that aren't units have only one such mode, 84
     if ((objects::ShiftBit(Load8(Header(ctx, ctx.r3.u32) + 3)) & kUnitKinds) == 0)
-        return mode == 84 ? 1u : 0u;
+        return mode == names::kEnter ? 1u : 0u;
     // Units have five, in a list
     for (uint32_t i = 0; i < 5; i++)
         if (Load32(kNames + i * 4) == mode)

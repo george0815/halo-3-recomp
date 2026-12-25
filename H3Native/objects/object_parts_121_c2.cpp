@@ -9,6 +9,7 @@
 #include "guest_call.h"
 #include "objects/object_reads.h"
 #include "replace.h"
+#include "types/behavior_names.h"
 
 #include <cmath>
 #include <cstdint>
@@ -37,7 +38,7 @@ PPC_EXTERN_FUNC(sub_821067C0);
 PPC_EXTERN_FUNC(sub_82116BF8);
 PPC_EXTERN_FUNC(sub_82120F60);  // animation_begin_interpolation
 PPC_EXTERN_FUNC(sub_82126A50);  // channel_next_used
-PPC_EXTERN_FUNC(sub_82147618);  // D3D_Kick
+PPC_EXTERN_FUNC(sub_82147618);  // device_begin_command_part
 PPC_EXTERN_FUNC(sub_8214C5C8);
 PPC_EXTERN_FUNC(sub_82195710);  // d3d_set_event_kind
 PPC_EXTERN_FUNC(sub_8219D018);  // quaternion_transform_vector
@@ -68,6 +69,7 @@ PPC_EXTERN_FUNC(sub_8258E5C0);  // memset
 
 namespace
 {
+    namespace behaviors = h3::native::behaviors;  // the numbers of what AI characters do
     namespace objects = h3::native::objects;
     namespace ppc = h3::native::cseries::ppc;
     namespace tls = h3::native::game::tls;
@@ -126,8 +128,8 @@ namespace
 }
 
 // Makes a clump (a group of actors near each other) forget objects that are gone.
-//   In:  r3 clump {+28 the first of what it knows}
-//   Out: r3 is what the last function left, or the clump
+//   In:  r3 clump, a handle {+28 the first of what it knows}
+//   Out: r3 is what the last function left, or the clump's handle
 // (name unconfirmed)
 H3_REPLACE_INT(820AC670, actor_clump_drop_dead_props, {
     uint32_t handle = ctx.r3.u32, clump = TlsElement(ctx, 160, handle, 264), result = handle;
@@ -145,7 +147,7 @@ H3_REPLACE_INT(820AC670, actor_clump_drop_dead_props, {
             there = salt != 0 && salt == int32_t(object) >> 16 && objects::ShiftBit(Load8(header + 3)) != 0 && Load32(header + 12) != 0;
         }
         if (!there)
-            result = Call(ctx, base, sub_82557400, handle, prop);
+            result = Call(ctx, base, sub_82557400, clump, prop);  // wants the clump's address, not its handle
         // Taken before, because the entry may be deleted now
         prop = next;
     }
@@ -274,11 +276,11 @@ H3_REPLACE_INT(820ADFB8, scenario_point_get_cluster, {
     return result;
 })
 
-// Decides whether an actor should get its overturned vehicle back up with the others. It needs enough of them.
-//   In:  r3 actor {+32 its squad, +1360 the vehicle}
-//   Out: r3 = 121 (the behavior), or NONE
-// (name unconfirmed)
-H3_REPLACE_INT(820D1CD8, actor_decide_wait_in_vehicle, {
+// Whether an actor should help to turn over a vehicle that lies on its back. That needs enough of them.
+//   In:  r3 actor {+32 its team, +1360 the vehicle, +1372 flags: 2 = too few}
+//   Out: r3 = 121 (vehicle_flip), or NONE
+// (name from the game's own list of behaviors: "vehicle_flip_impulse")
+H3_REPLACE_INT(820D1CD8, impulse_vehicle_flip, {
     uint32_t actor = Actor(ctx, ctx.r3.u32);
     if (Load8(actor + 834) != 0)
         return kNone;
@@ -294,7 +296,7 @@ H3_REPLACE_INT(820D1CD8, actor_decide_wait_in_vehicle, {
     uint32_t inside = Call(ctx, base, sub_8251B4B8, Load32(actor + 1360), uint32_t(Short(actor + 32)), 0u);
     uint32_t least = Call(ctx, base, sub_8251B568, Load32(actor + 1360));
     if (int16_t(inside) >= int16_t(least))
-        return 121;
+        return behaviors::kVehicleFlip;
     Store16(actor + 1372, Load16(actor + 1372) | 2);
     return kNone;
 })

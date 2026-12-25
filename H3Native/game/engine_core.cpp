@@ -31,7 +31,7 @@ namespace
     // The game's globals: whether it is starting, whether a level is loaded, and what kind of network game it is
     constexpr uint32_t kInitializing = 0;
     constexpr uint32_t kMapLoaded = 1;
-    constexpr uint32_t kOption304 = 320;
+    constexpr uint32_t kPlaybackKind = 320;
     constexpr uint32_t kFlashlightsAllowed = 63520;
 
     uint32_t CurrentThreadId(const PPCContext& ctx)
@@ -86,11 +86,12 @@ H3_REPLACE_INT(82101E00, get_last_error_thunk, {
     return LastError(ctx);
 })
 
-// Tells whether a game is loaded or loading, and its option 304 is anything but 0.
+// Tells whether a saved film is being played, instead of a real game. (The game's options have a number for that at +304: 0 is
+// a real game, 1 a film.)
 //   In:  nothing
 //   Out: r3 = 1 or 0
-// (name unconfirmed: what option 304 is isn't known)
-H3_REPLACE_INT(820807A0, game_globals_option_304_active, {
+// (name unconfirmed)
+H3_REPLACE_INT(820807A0, game_is_playback, {
     // Find the game globals (the table that describes the current game). No table: no game
     uint32_t globals = objects::TlsSlot(ctx, tls::kGameGlobals);
     if (globals == 0)
@@ -98,8 +99,8 @@ H3_REPLACE_INT(820807A0, game_globals_option_304_active, {
     // Neither loading nor loaded: no game either
     if (objects::Load8(globals + kInitializing) == 0 && objects::Load8(globals + kMapLoaded) == 0)
         return 0;
-    // There is a game: is the option anything but 0?
-    return objects::Load16(globals + kOption304) != 0 ? 1u : 0u;
+    // There is a game: is it a film?
+    return objects::Load16(globals + kPlaybackKind) != 0 ? 1u : 0u;
 })
 
 // Tells whether a game is loaded and has the setting at +63520 on. A script function about flashlights calls this,
@@ -375,11 +376,11 @@ H3_REPLACE_INT(8208B370, controller_get_output_user, {
     return user < int32_t(OutputUserCountClamped(ctx)) ? uint32_t(user) : 4u;
 })
 
-// Tells whether a game is loaded or loading, and its option 304 is neither 0 nor 3.
+// Tells whether a saved film is being played, but not the third kind of playback (what that kind is isn't known).
 //   In:  nothing
 //   Out: r3 = 1 or 0
-// (name unconfirmed: what option 304 is isn't known)
-H3_REPLACE_INT(821B8C30, game_globals_option_304_active_not_3, {
+// (name unconfirmed)
+H3_REPLACE_INT(821B8C30, game_is_playback_not_3, {
     // Find the game globals (the table that describes the current game). No table: no game
     uint32_t globals = objects::TlsSlot(ctx, tls::kGameGlobals);
     if (globals == 0)
@@ -388,6 +389,6 @@ H3_REPLACE_INT(821B8C30, game_globals_option_304_active_not_3, {
     if (objects::Load8(globals + kInitializing) == 0 && objects::Load8(globals + kMapLoaded) == 0)
         return 0;
     // There is a game: 0 and 3 are the two values that don't count
-    int16_t option = objects::LoadS16(globals + kOption304);
+    int16_t option = objects::LoadS16(globals + kPlaybackKind);
     return option != 0 && option != 3 ? 1u : 0u;
 })

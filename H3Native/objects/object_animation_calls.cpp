@@ -11,12 +11,15 @@
 #include "native_helpers.h"
 #include "objects/object_reads.h"
 #include "replace.h"
+#include "types/string_names.h"
 
 #include <atomic>
 #include <climits>
 #include <cmath>
 #include <cstdint>
 #include <optional>
+
+namespace names = h3::native::names;  // the game's own names for parts, animations and values
 
 PPC_EXTERN_FUNC(sub_820D63A0);  // timer_update_with_reset
 PPC_EXTERN_FUNC(sub_820D6D80);
@@ -119,7 +122,7 @@ H3_REPLACE_INT(8228F050, animation_channel_update_with_overlay, {
         ctx.r9.u64 = 0;
         ctx.r10.u64 = r10;
         ctx.f1.f64 = seconds;
-        function(ctx, base);
+        Call(ctx, base, function);
     };
     // The animation on top goes first; only without one, the main animation does
     uint32_t sub = channel + 52;
@@ -133,7 +136,7 @@ H3_REPLACE_INT(8228F050, animation_channel_update_with_overlay, {
             ctx.r3.u64 = channel;
             ctx.r5.u64 = r8;
             ctx.f1.f64 = seconds;
-            sub_82110730(ctx, base);
+            Call(ctx, base, sub_82110730);
         }
     }
     else if (live(channel))
@@ -186,7 +189,7 @@ H3_REPLACE_INT(822FB4B0, animation_channel_process_events_with_layers, {
             ppc::FlushModeOff flushModeOff(ctx);
             ctx.f2.f64 = Single(scale * f2);
         }
-        sub_822FB6B8(ctx, base);
+        Call(ctx, base, sub_822FB6B8);
     };
     // The main animation
     apply(Load32(part + 8), weight, true);
@@ -250,7 +253,7 @@ H3_REPLACE_INT(822FB350, animation_channel_sample_with_layers, {
             ppc::FlushModeOff flushModeOff(ctx);
             ctx.f3.f64 = Single(scale * f3);
         }
-        sub_822FB790(ctx, base);
+        Call(ctx, base, sub_822FB790);
     };
     // The main animation
     apply(Load32(part + 8), weight, true);
@@ -328,11 +331,11 @@ H3_REPLACE_INT(82350E30, object_update_pending_animation, {
     return done;
 })
 
-// Moves the two animations that can lie over an object's main one (+448 and +500) on by one tick.
-//   In:  r3 object handle; r4 to r6 passed along
+// Moves the bones of a device (a door, a lift, a switch) by the two animations that can lie over its main one (+448 and +500).
+//   In:  r3 object handle; r4 which bones, one bit each, or 0 for all; r5 how many; r6 the bones (32 bytes each)
 // r5 and what the callees leave in the registers pass through, as in the original.
-// (name unconfirmed)
-H3_REPLACE_INT(823586E0, object_update_overlay_channels, {
+// (named after its place in the game's table of what objects consist of; see types/object_parts.md)
+H3_REPLACE_INT(823586E0, device_move_bones, {
     uint32_t object = ctx.r3.u32;
     uint64_t r4 = ctx.r4.u64, r5 = ctx.r5.u64, r6 = ctx.r6.u64;
     GuestFrame frame(ctx, base, 64);
@@ -372,7 +375,7 @@ H3_REPLACE_INT(823586E0, object_update_overlay_channels, {
         ctx.r10.u64 = object;
         ctx.f1.f64 = one;
         // (The function has so many arguments that they are put into the registers one by one)
-        sub_822FB1A8(ctx, base);
+        Call(ctx, base, sub_822FB1A8);
         result = ctx.r3.u32;
     }
     return result;
@@ -400,7 +403,7 @@ H3_REPLACE_INT(82357E48, unit_start_animation, {
         // A unit that a player controls gets one more flag, unless a setting says otherwise
         flags |= 512;
     // 226 is "none": nothing to start, and what plays now is still going on. So keep the pose
-    if (mode == 226 && kind == 226 && (more & 0x10) == 0 && !True(Call(ctx, base, sub_8211A238, part)))
+    if (mode == names::kCurrent && kind == names::kCurrent && (more & 0x10) == 0 && !True(Call(ctx, base, sub_8211A238, part)))
     {
         Call(ctx, base, sub_820DCD80, part, out);
         Store32(out + 108, Load32(0x8202251C));  // 0.0
@@ -413,11 +416,11 @@ H3_REPLACE_INT(82357E48, unit_start_animation, {
     ctx.r8.u64 = flags;
     ctx.r9.u64 = more;
     ctx.r10.u64 = out;
-    sub_82102318(ctx, base);
+    Call(ctx, base, sub_82102318);
     if (!True(ctx.r3.u32))
         return 0;
     // How long should the change from the old one to the new one take? That depends on both
-    uint32_t blend = (current == mode || mode == 226) ? (quick != 0 ? 1u : 0u) : 1u;
+    uint32_t blend = (current == mode || mode == names::kCurrent) ? (quick != 0 ? 1u : 0u) : 1u;
     ctx.f1.f64 = seconds;
     Call(ctx, base, sub_82362740, 0u, blend, style, kind);
     StoreFloat(out + 108, ctx.f1.f64);

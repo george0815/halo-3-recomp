@@ -21,8 +21,8 @@ namespace h3::native
     {
         constexpr uint32_t kPage = 4096;
         constexpr uint32_t kMaxPages = 4096;  // a call that writes more isn't compared
-        // How far below the stack pointer the call's frames may reach.
-        constexpr uint32_t kStackBelow = 0x40000;
+        // How far below the stack pointer the call's frames may reach. Some functions take 200 KB for themselves.
+        constexpr uint32_t kStackBelow = 0x60000;
         // The caller's space for the arguments in registers.
         constexpr uint32_t kHomeStart = 16, kHomeEnd = 80;
 
@@ -160,12 +160,14 @@ namespace h3::native
         if (g_overflow || g_skip)
             return true;
         bool same = true;
+        // Only the first difference is printed, unless somebody wants to see them all
+        static const bool all = getenv("H3_MISSED_STORES_ALL") != nullptr;
         auto isCovered = [&](uint32_t address) { return covered && covered(stores, address); };
         // The original has changed something that we have neither noted nor done
         EachChange(stackPointer, [&](uint32_t address, uint8_t before, uint8_t now) {
             if (isCovered(address) || g_callees.count(address))
                 return;
-            if (same)
+            if (same || all)
                 fprintf(stderr, "[native] %s: MISSED STORE at %08X (r1 %08X): %02X became %02X in the original\n", name, address,
                     stackPointer, before, now);
             same = false;
@@ -175,7 +177,7 @@ namespace h3::native
         {
             if (isCovered(address) || g_base[address] == value)
                 continue;
-            if (same)
+            if (same || all)
                 fprintf(stderr, "[native] %s: CALLEE STORE at %08X (r1 %08X): native %02X, original %02X\n", name, address, stackPointer,
                     value, g_base[address]);
             same = false;

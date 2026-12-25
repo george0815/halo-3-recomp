@@ -3,7 +3,8 @@
 // An "actor" is the mind of a computer-controlled character; its body is a "unit". A "behavior" is one thing it can
 // be busy with, such as following a leader or fleeing. The game asks two kinds of questions here:
 //   - priority: does the actor want to do this now? The answer is 3 (yes) or 0 (no)
-//   - result: is a running behavior finished? The answer is -1 (go on) or -2 (done)
+//   - result: is a running behavior finished? The answer is -2 (go on) or -1 (done), or the number
+//     of the behavior that follows. The other way round than one would think: -1 is "none", so a new one is chosen
 //
 // Structures used:
 //   - actor (2700 bytes, TLS 92): +20 its unit, +108 its clump (a group of actors near each other), +822 whether it
@@ -16,6 +17,7 @@
 #include "guest_call.h"
 #include "objects/object_reads.h"
 #include "replace.h"
+#include "types/behavior_names.h"
 
 #include <cstdint>
 #include <optional>
@@ -24,6 +26,7 @@ PPC_EXTERN_FUNC(sub_820C82C0);  // actor_slot_iterator_next
 
 namespace
 {
+    namespace behaviors = h3::native::behaviors;  // the numbers of what AI characters do
     namespace objects = h3::native::objects;
     namespace tls = h3::native::game::tls;
     using h3::native::Call;
@@ -70,43 +73,43 @@ namespace
     // begins
     uint32_t BipedState(uint32_t data) { return Load32(data + uint32_t(Short(data + 358))); }
 
-    constexpr uint32_t kGoOn = kNone, kDone = uint32_t(-2);
+    constexpr uint32_t kDone = kNone, kGoOn = uint32_t(-2);
 }
 
-// Whether an actor wants the behavior for state 1 of its u16 at +1352.
-//   In:  r3 actor
-//   Out: r3 = 3 when it is in that state, else 0
-// (name unconfirmed: what state 1 means isn't known)
-H3_REPLACE_INT(82537E88, actor_alone_priority_get, { return Load16(Actor(ctx) + 1352) == 1 ? 3u : 0u; })
+// Whether an actor wants to walk its patrol: that is activity 1, which it has from its place in the level or a script.
+//   In:  r3 actor {+1352 activity}
+//   Out: r3 = 3 or 0
+// (name from the game's own list of behaviors: "patrol")
+H3_REPLACE_INT(82537E88, behavior_patrol_wants, { return Load16(Actor(ctx) + 1352) == 1 ? 3u : 0u; })
 
-// Whether an actor is the only one left of its group, and free to act on it.
-//   In:  r3 actor
-//   Out: r3 = 3 when it is, else 0
-// (name unconfirmed)
-H3_REPLACE_INT(82539630, actor_last_of_group_priority_get, {
+// Whether an actor wants to look around after a fight: only if it is the last one of its group.
+//   In:  r3 actor {+108 clump, a group of actors near each other}
+//   Out: r3 = 3 or 0
+// (name from the game's own list of behaviors: "postcombat")
+H3_REPLACE_INT(82539630, behavior_postcombat_wants, {
     // It has a group, may act, and the group's count of members (+60) is 1
     uint32_t actor = Actor(ctx), group = Load32(actor + 108);
     return group != kNone && Load8(actor + 822) != 0 && Load16(Element(ctx, 160, group, 264) + 60) == 1 ? 3u : 0u;
 })
 
-// Whether following a leader is finished.
+// Whether an actor that is on its way into a vehicle goes on with that.
 //   In:  r3 actor
-//   Out: r3 = -2 (done) or -1 (go on)
-// (name unconfirmed)
-H3_REPLACE_INT(8253E790, behavior_follow_result, {
-    // All of these have to be true: it isn't in a vehicle (+904), it has the weapon and the numbers that belong to
-    // it (+1360 to +1376), and flag 8 is off
+//   Out: r3 = -2 (go on) or -1 (over: another behavior is chosen)
+// (name from the game's own list of behaviors: "enter_vehicle")
+H3_REPLACE_INT(8253E790, behavior_enter_vehicle_check, {
+    // All of these have to be true: it isn't in a vehicle yet (+904), it has chosen one and a seat (+1360 to +1376),
+    // and flag 8 is off
     uint32_t actor = Actor(ctx);
-    bool follows = Load32(actor + 904) == kNone && Load16(actor + 1374) != 0xFFFF && Load32(actor + 1360) != kNone
+    bool stillWants = Load32(actor + 904) == kNone && Load16(actor + 1374) != 0xFFFF && Load32(actor + 1360) != kNone
         && Load32(actor + 1364) != kNone && Load16(actor + 1376) == 3 && (Load32(actor + 1720) & 8) == 0;
-    return follows ? kDone : kGoOn;
+    return stillWants ? kGoOn : kDone;
 })
 
-// Whether the actor's target is somebody it knows well and who isn't in a vehicle.
+// Whether an actor in a vehicle wants to fight: its target has to be somebody it knows well and who isn't in a vehicle.
 //   In:  r3 actor
 //   Out: r3 = 3 when so, else 0
-// (name unconfirmed)
-H3_REPLACE_INT(82540450, actor_target_on_foot_priority_get, {
+// (name from the game's own list of behaviors: "vehicle_fight")
+H3_REPLACE_INT(82540450, behavior_vehicle_fight_wants, {
     // No target, or it knows too little about it (+29 is how much, 2 is enough)
     uint32_t target = Target(ctx);
     if (target == 0 || Byte(target + 29) < 2)
@@ -116,43 +119,43 @@ H3_REPLACE_INT(82540450, actor_target_on_foot_priority_get, {
     return record != 0 && Load32(record + 176) != kNone ? 0u : 3u;
 })
 
-// Whether a behavior that only waits is finished: it is as soon as the actor may act again.
-//   In:  r3 actor
-//   Out: r3 = -2 (done) or -1 (go on)
-// (name unconfirmed)
-H3_REPLACE_INT(82540CC8, behavior_until_free_result, { return Load8(Actor(ctx) + 822) != 0 ? kDone : kGoOn; })
+// Whether an actor goes on walking about: as long as it may act freely.
+//   In:  r3 actor {+822 it may act freely}
+//   Out: r3 = -2 (go on) or -1 (over: another behavior is chosen)
+// (name from the game's own list of behaviors: "wander behavior")
+H3_REPLACE_INT(82540CC8, behavior_wander_check, { return Load8(Actor(ctx) + 822) != 0 ? kGoOn : kDone; })
 
-// Whether the actor has a slot of kind 121. What that kind is isn't known.
+// Whether an actor wants to help turn over a vehicle: it does if it has joined others who do that.
 //   In:  r3 actor
-//   Out: r3 = 3 when there is one, else 0
-// (name unconfirmed)
-H3_REPLACE_INT(82541688, actor_slot_121_priority_get, {
+//   Out: r3 = 3 when it has, else 0
+// (name from the game's own list of behaviors: "vehicle_flip")
+H3_REPLACE_INT(82541688, behavior_vehicle_flip_wants, {
     GuestFrame buffer(ctx, base, 32);
-    // Set up a cursor on the stack: the actor, no slot yet (0xFFFF), the kind to look for
+    // Go through the orders that it shares with others: the actor, no order yet (0xFFFF), and the behavior
     h3::GuestRef<uint32_t>(buffer.Address(0)) = ctx.r3.u32;
     h3::GuestRef<uint16_t>(buffer.Address(4)) = 0xFFFF;
-    h3::GuestRef<uint16_t>(buffer.Address(6)) = 121;
+    h3::GuestRef<uint16_t>(buffer.Address(6)) = behaviors::kVehicleFlip;
     h3::GuestRef<uint8_t>(buffer.Address(8)) = 0;
     // One step is enough: we only want to know whether there is any
     return Call(ctx, base, sub_820C82C0, buffer.Address(0)) != 0 ? 3u : 0u;
 })
 
-// Whether an actor has failed to get somewhere more than five times.
-//   In:  r3 actor
-//   Out: r3 = 3 when so, else 0
-// (name unconfirmed)
-H3_REPLACE_INT(82547390, actor_stuck_priority_get, { return Short(Actor(ctx) + 2054) > 5 ? 3u : 0u; })
+// Whether an actor is stuck: it has failed to get somewhere more than five times.
+//   In:  r3 actor {+2054 how often it failed}
+//   Out: r3 = 3 or 0
+// (name from the game's own list of behaviors: "cure_isolation")
+H3_REPLACE_INT(82547390, behavior_cure_isolation_wants, { return Short(Actor(ctx) + 2054) > 5 ? 3u : 0u; })
 
-// Whether the actor's body has reached state 9 (what that is isn't known), which ends the behavior.
+// Whether an actor goes on with a posture (a pose that it holds): as long as its body is in state 9.
 //   In:  r3 actor
-//   Out: r3 = -2 (done) or -1 (go on)
-// (name unconfirmed)
-H3_REPLACE_INT(82547E50, behavior_biped_state_9_result, {
+//   Out: r3 = -2 (go on) or -1 (over: another behavior is chosen)
+// (name from the game's own list of behaviors: "posture")
+H3_REPLACE_INT(82547E50, behavior_posture_check, {
     uint32_t unit = Load32(Actor(ctx) + 20);
     // Can't be right: let the original function handle it
     if (unit == kNone)
         return std::nullopt;
-    return BipedState(Data(ctx, unit)) == 9 ? kDone : kGoOn;
+    return BipedState(Data(ctx, unit)) == 9 ? kGoOn : kDone;
 })
 
 // Whether something is in the list of a squad. The list is linked: each entry has the handle of the next one.
@@ -204,11 +207,11 @@ H3_REPLACE_INT(82567EC8, actor_command_slot_find, {
     return 0;
 })
 
-// Whether both of the lowest flags of a biped's byte at +21 are on. What they mean isn't known.
+// Whether an actor has to shake off a flood parasite that sits on it: both of the lowest flags of its body at +21 are on.
 //   In:  r3 actor
-//   Out: r3 = 3 when they are, else 0
-// (name unconfirmed)
-H3_REPLACE_INT(82569B40, actor_outside_priority_get, {
+//   Out: r3 = 3 or 0
+// (name from the game's own list of behaviors: "eject parasite")
+H3_REPLACE_INT(82569B40, behavior_eject_parasite_wants, {
     // It needs a body, and that has to be a biped (type 0)
     uint32_t unit = Load32(Actor(ctx) + 20);
     if (unit == kNone || Load8(Header(ctx, unit) + 3) != 0)

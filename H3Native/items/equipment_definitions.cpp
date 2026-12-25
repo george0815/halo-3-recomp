@@ -58,6 +58,7 @@ H3_REPLACE_INT(820E5580, equipment_get_remaining_charges, {
     namespace objects = h3::native::objects;
     uint32_t data = objects::ObjectData(ctx, ctx.r3.u32);
     uint32_t definition = objects::Load32(data);
+    // Our own copy of its tag says how often it can be used in all. Without it the original decides
     const host::equipment* equipment = h3::native::tags::TagPartBySlot<host::equipment>(definition & 0xFFFF, kEquipmentGroup);
     if (!equipment)
         return std::nullopt;
@@ -65,6 +66,7 @@ H3_REPLACE_INT(820E5580, equipment_get_remaining_charges, {
     // -1 stands for "no limit"
     if (charges == -1)
         return 0xFFFFFFFFu;
+    // What was used already is counted in the object itself
     constexpr uint32_t kEquipmentChargesUsed = 380;
     return uint32_t(charges - int32_t(uint8_t(h3::GuestRef<uint8_t>(data + kEquipmentChargesUsed))));
 })

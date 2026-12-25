@@ -25,6 +25,9 @@ the recorded calls ran.
 | `port.py summary FILE` | Per-replacement totals from a `tools/films/replay_calls.sh` output, and every line that isn't a plain match |
 | `markers.py apply PLAN.py` / `restore` / `count SET...` | Temporary `PATH` markers in replacements, to see which branches the recorded calls reach (a branch no recording reaches is unverified, however many calls match) |
 | `type_db.py slots SNAPSHOT` / `fields` | The type database (`H3Native/types/`): every game state slot; every data array field the natives use (`game_state_fields.h`, and `--json` for Ghidra) |
+| `string_ids.py MAP [NUMBER...]` | The game's own names for its numbers ("string ids": markers, animations, values for effects, menu texts), read from any map file |
+| `name_tables.py SNAPSHOT [--behaviors] [--symbols]` | The lists of names that the game itself has (what AI characters can do, pictures that are drawn into, kinds of vertices, sound classes...), read from a memory snapshot; `--behaviors` also lists the functions of each AI behavior |
+| `tag_names.py MAP [PLACE] [--find WORD]` | The names of a map's tags, which tell what a number in the game's data stands for (the shaders of the rasterizer, for example) |
 | `tag_readers.py`, `layout_query.py`, `data_arrays.py` | Tag-reading functions and their fields, tag layouts, the game's data arrays |
 | `progress.py`, `publish_progress.sh` | Functions and bytes replaced overall and per subsystem (`subsystems.md`); the progress page |
 

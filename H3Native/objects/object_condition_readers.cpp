@@ -58,17 +58,17 @@ namespace
     bool Within(double value, double least, double most) { return !(value < least) && !(value > most); }
     bool PlayerOrNone(int32_t index) { return index >= -1 && index < 4; }
 
-    // Whether these factors can be right
-    bool SoundScalesValid(uint32_t scales)
+    // Whether what the game helps a player to aim at can be right
+    bool AimAssistIsValid(uint32_t aim)
     {
-        uint32_t flags = Load32(scales + 32);
-        double low = Real(scales + 12), high = Real(scales + 16);
+        uint32_t flags = Load32(aim + 32);
+        double low = Real(aim + 12), high = Real(aim + 16);
         // Both between 0 and 1; with flag 1 they have to be 0
         bool valid = !((flags & 1) != 0 && (low > 0.0 || high > 0.0)) && Within(low, 0.0, 1.0) && Within(high, 0.0, 1.0);
-        // Something that isn't silent needs a sound
+        // Without any help there needn't be an object
         if (low == 0.0 && high == 0.0 && (flags & 2) == 0)
             return valid;
-        return valid && Load32(scales + 4) != kNone;
+        return valid && Load32(aim + 4) != kNone;
     }
 }
 
@@ -93,13 +93,13 @@ H3_REPLACE_FLOAT(820A00B0, vector3d_angle_between, {
 //   In:  r3 object; r4 the name (a string id)
 //   Out: r3 = 1 or 0
 // (name unconfirmed)
-H3_REPLACE_INT(820A0538, object_channel_plays, { return ChannelPlays(ctx, ctx.r3.u32, ctx.r4.u32) ? 1u : 0u; })
+H3_REPLACE_INT(820A0538, unit_state_animation_is, { return ChannelPlays(ctx, ctx.r3.u32, ctx.r4.u32) ? 1u : 0u; })
 
-// Whether a player's unit can use something now (a weapon, a vehicle), going by what it is doing.
-//   In:  r3 unit
+// Whether a player can look through the scope (or their binoculars) now. The game asks this before it changes the zoom.
+//   In:  r3 the player's unit
 //   Out: r3 = 1 or 0
-// (name unconfirmed: +380 is the player, so it is about what the player may do)
-H3_REPLACE_INT(820A0328, unit_can_be_boarded, {
+// (name unconfirmed)
+H3_REPLACE_INT(820A0328, unit_can_zoom, {
     uint32_t unit = ctx.r3.u32, data = ObjectData(ctx, unit);
     // No player controls it
     if (Load32(data + 380) == kNone)
@@ -114,11 +114,11 @@ H3_REPLACE_INT(820A0328, unit_can_be_boarded, {
             return 0;
     }
     else
-        // On foot: not during ten special animations (being thrown off, for example)
+        // On foot: not while the whole body does something else: dives aside, is stunned, sniffs, warns others..
         for (uint32_t name : { 43u, 60u, 56u, 57u, 54u, 55u, 61u, 62u, 63u, 64u })
             if (ChannelPlays(ctx, unit, name))
                 return 0;
-    // And not while a weapon in the right or left hand is busy
+    // And not while a weapon in the right or left hand is busy, for example reloading
     for (uint32_t i = 0; i < 2; i++)
     {
         int32_t slot = Byte(data + 602 + i);
@@ -139,41 +139,44 @@ H3_REPLACE_INT(820A0A10, multiplayer_engine_get, {
     return state >= 1 && state <= 10 ? Load32(kNames + uint32_t(state) * 4) : 0u;
 })
 
-// Whether a sound's volumes make sense. See SoundScalesValid above.
-//   In:  r3 {+4 sound, +12 and +16 volumes, +32 flags}
+// Whether what the game helps a player to aim at makes sense. See AimAssistIsValid above.
+//   In:  r3 {+4 the object, +12 and +16 how much it helps, 0 to 1, +32 flags}
 //   Out: r3 = 1 or 0
 // (name unconfirmed)
-H3_REPLACE_INT(820A3830, sound_scales_valid, { return SoundScalesValid(ctx.r3.u32) ? 1u : 0u; })
+H3_REPLACE_INT(820A3830, aim_assist_is_valid, { return AimAssistIsValid(ctx.r3.u32) ? 1u : 0u; })
 
-// Whether a request to shake a controller, or to play a sound for a player, makes sense: every field has to be in its
-// range.
-//   In:  r3 request
+// Whether what a player wants to do in one tick makes sense: every field has to be in its range. This is what a controller's input
+// is
+// turned into, and what goes to the other consoles.
+//   In:  r3 action {+0 kind, +4 player, +12, +16 where they look, +20, +24 where they go, +44, +48 the triggers, +56, +57 weapons,
+//        +58
+//        grenades, +60 zoom, +64 what they use, +68 which object, +76 what they aim at}
 //   Out: r3 = 1 or 0
 // (name unconfirmed)
-H3_REPLACE_INT(820A33D8, sound_source_valid, {
-    uint32_t source = ctx.r3.u32;
+H3_REPLACE_INT(820A33D8, player_action_is_valid, {
+    uint32_t action = ctx.r3.u32;
     // The original would read from address 0 here: let it
-    if (source == 0)
+    if (action == 0)
         return std::nullopt;  // the original reads through null
-    int32_t kind = int32_t(Load32(source));
-    uint32_t player = Load8(source + 4), event = Load16(source + 64);
+    int32_t kind = int32_t(Load32(action));
+    uint32_t player = Load8(action + 4), event = Load16(action + 64);
     // Kind 1 is for one of the 16 players, kind 0 for nobody (255)
     if ((kind != 0 && kind != 1) || (kind == 1 ? player >= 16 : player != 255))
         return 0;
     // Six numbers have to be real numbers
     for (uint32_t offset : { 16u, 12u, 44u, 48u, 20u, 24u })
-        if (!Finite(source + offset))
+        if (!Finite(action + offset))
             return 0;
-    if (!Within(Real(source + 44), 0.0, 1.0) || !Within(Real(source + 20), -1.0, 1.0) || !Within(Real(source + 24), -1.0, 1.0))
+    if (!Within(Real(action + 44), 0.0, 1.0) || !Within(Real(action + 20), -1.0, 1.0) || !Within(Real(action + 24), -1.0, 1.0))
         return 0;
-    // Players at this console are 0 to 3, or -1. The two can't be the same
-    int32_t first = Byte(source + 56), second = Byte(source + 57);
+    // Which two of the four weapons are in the hands, or -1. That can't be the same one
+    int32_t first = Byte(action + 56), second = Byte(action + 57);
     if (!PlayerOrNone(first) || !PlayerOrNone(second) || (first != -1 && first == second))
         return 0;
-    if (!PlayerOrNone(Short(source + 58)) || !PlayerOrNone(Short(source + 60)) || (Load16(source + 52) & 0xC000) != 0)
+    if (!PlayerOrNone(Short(action + 58)) || !PlayerOrNone(Short(action + 60)) || (Load16(action + 52) & 0xC000) != 0)
         return 0;
-    if (!SoundScalesValid(source + 76))
+    if (!AimAssistIsValid(action + 76))
         return 0;
-    // 11 kinds of event, and any but the first needs something to go with it
-    return event < 11 && (event == 0 || Load32(source + 68) != kNone) ? 1u : 0u;
+    // 11 kinds of things to use, and any but the first (nothing) needs an object
+    return event < 11 && (event == 0 || Load32(action + 68) != kNone) ? 1u : 0u;
 })

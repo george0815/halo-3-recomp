@@ -83,7 +83,7 @@ namespace
 //        +12 its size, +16 to +24 numbers, +36 distance}
 //   Out: r3 is what the original leaves there
 // (name unconfirmed)
-H3_REPLACE_STORES(8213BE80, function_curves_evaluate, {
+H3_REPLACE_STORES(8213BE80, x3daudio_calculate_distance_effects, {
     if (ppc::FlushModeOn())
         return std::nullopt;
     uint32_t owner = ctx.r3.u32, definition = ctx.r4.u32, flags = ctx.r5.u32, state = ctx.r6.u32;
@@ -261,7 +261,7 @@ H3_REPLACE_STORES(8213BE80, function_curves_evaluate, {
 //        speeds}
 //   Out: r3 is what the original leaves there
 // (name unconfirmed)
-H3_REPLACE_STORES(8213CF20, function_state_project_ratios, {
+H3_REPLACE_STORES(8213CF20, x3daudio_calculate_doppler, {
     if (ppc::FlushModeOn())
         return std::nullopt;
     uint32_t limits = ctx.r3.u32, a = ctx.r4.u32, b = ctx.r5.u32, state = ctx.r6.u32;

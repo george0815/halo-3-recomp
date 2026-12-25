@@ -9,6 +9,7 @@
 #include "guest_call.h"
 #include "objects/object_reads.h"
 #include "replace.h"
+#include "types/behavior_names.h"
 
 #include <cmath>
 #include <cstdint>
@@ -17,7 +18,7 @@
 #include <optional>
 
 PPC_EXTERN_FUNC(sub_82080608);  // system_milliseconds
-PPC_EXTERN_FUNC(sub_820807A0);  // game_globals_option_304_active
+PPC_EXTERN_FUNC(sub_820807A0);  // game_is_playback
 PPC_EXTERN_FUNC(sub_82084740);  // data_iterator_next
 PPC_EXTERN_FUNC(sub_82087C20);  // record_flags_predicate
 PPC_EXTERN_FUNC(sub_8208A3C0);  // ustrncpy
@@ -53,7 +54,7 @@ PPC_EXTERN_FUNC(sub_823559C8);  // unit_has_active_stimulus
 PPC_EXTERN_FUNC(sub_8238B4E8);
 PPC_EXTERN_FUNC(sub_8238B5D8);
 PPC_EXTERN_FUNC(sub_8239D880);
-PPC_EXTERN_FUNC(sub_8239F290);  // session_state_flag_get
+PPC_EXTERN_FUNC(sub_8239F290);  // simulation_world_flag_get
 PPC_EXTERN_FUNC(sub_823A0350);
 PPC_EXTERN_FUNC(sub_823A1600);  // session_is_running
 PPC_EXTERN_FUNC(sub_823A1660);
@@ -84,6 +85,7 @@ PPC_EXTERN_FUNC(sub_8258F5B0);  // wcsncmp
 
 namespace
 {
+    namespace behaviors = h3::native::behaviors;  // the numbers of what AI characters do
     namespace objects = h3::native::objects;
     namespace ppc = h3::native::cseries::ppc;
     namespace tls = h3::native::game::tls;
@@ -151,11 +153,12 @@ namespace
     }
 }
 
-// Whether an actor should jump out of the way, because its enemy is near and it looks away.
-//   In:  r3 actor {+940 where it looks, +1196 its target}; r4 where to put details
-//   Out: r3 = 66 (the behavior), or NONE
-// (name unconfirmed)
-H3_REPLACE_INT(8253CA48, actor_choose_evade, {
+// Whether an actor in a vehicle takes cover, because an enemy who is near sees the vehicle's weak rear.
+//   In:  r3 actor {+940 where it looks, +1196 its target}; r4 the state of the cover behavior {+12 and +13 how, +16 which
+//        impulse it comes from}
+//   Out: r3 = 66 (self_preservation, which leads to cover), or NONE
+// (name from the game's own list of behaviors: "exposed_rear_cover_impulse")
+H3_REPLACE_INT(8253CA48, impulse_exposed_rear_cover, {
     ppc::FlushModeOff flushModeOff(ctx);
     uint32_t out = ctx.r4.u32, actor = Actor(ctx, ctx.r3.u32), target = Load32(actor + 1196);
     if (target == kNone || True(Call(ctx, base, sub_823559C8, Load32(actor + 20))))
@@ -176,11 +179,11 @@ H3_REPLACE_INT(8253CA48, actor_choose_evade, {
     dot = Single(Real(actor + 940) * Real(known + 40) + dot);
     if (!(dot < Real(0x8273A1C0)))
         return kNone;
-    // Fill in what it does: play animation 113
+    // Yes. Note why: because of this impulse, number 113
     Store8(out + 12, 4);
     Store8(out + 13, 8);
-    Store16(out + 16, 113);
-    return 66;
+    Store16(out + 16, behaviors::kExposedRearCoverImpulse);
+    return behaviors::kSelfPreservation;
 })
 
 // Gives back the entry for two bodies that could touch. The entry is in the lists of both.

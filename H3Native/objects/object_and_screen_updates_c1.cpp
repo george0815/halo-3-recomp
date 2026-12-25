@@ -20,7 +20,7 @@ PPC_EXTERN_FUNC(sub_820FE330);  // havok_body_get_object
 PPC_EXTERN_FUNC(sub_82105E70);
 PPC_EXTERN_FUNC(sub_821B9F00);
 PPC_EXTERN_FUNC(sub_82288C88);  // sound_layer_set
-PPC_EXTERN_FUNC(sub_822FA260);  // animation_channel_state_reset
+PPC_EXTERN_FUNC(sub_822FA260);  // sound_channel_state_reset
 PPC_EXTERN_FUNC(sub_8233D7F8);
 PPC_EXTERN_FUNC(sub_823A1660);
 PPC_EXTERN_FUNC(sub_824470D0);

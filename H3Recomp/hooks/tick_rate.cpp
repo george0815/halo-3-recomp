@@ -438,7 +438,7 @@ namespace
     {
         g_groupFadesWait = false;
         constexpr uint32_t kSoundGlobals = 0x827D1F10;
-        constexpr uint32_t kLastUpdate = 164, kRunningTime = 168, kStartFade = 616;
+        constexpr uint32_t kLastUpdate = 164, kRunningTime = 168, kStepSeconds = 608, kStartFade = 616;
         uint32_t sound = GuestRef<uint32_t>(kSoundGlobals);
         if (!sound)
             return;
@@ -457,6 +457,10 @@ namespace
         {
             GuestRef<uint32_t>(sound + kRunningTime) = 0;
             GuestRef<float>(sound + kStartFade) = 0.0f;
+            // The length of the last step, too: the first update may use it
+            // again before it has measured a new one, and that would be the
+            // menu's (when no update ran during the load)
+            GuestRef<float>(sound + kStepSeconds) = 0.0f;
         }
     }
 }

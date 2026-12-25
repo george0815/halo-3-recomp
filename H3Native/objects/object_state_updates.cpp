@@ -10,12 +10,15 @@
 #include "guest_call.h"
 #include "objects/object_reads.h"
 #include "replace.h"
+#include "types/motor_names.h"
 
 #include <cmath>
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
 #include <optional>
+
+namespace motor_states = h3::native::motor_states;
 
 PPC_EXTERN_FUNC(sub_82081358);
 PPC_EXTERN_FUNC(sub_82081428);
@@ -130,8 +133,8 @@ namespace
 
     constexpr uint32_t kScenario = 0x827CFF08;  // the level's definition (the "scenario")
     constexpr uint32_t kProps = 144, kPropSize = 196, kPropRefs = 104, kPropRefSize = 60;
-    constexpr uint32_t kTransitionOffsets = 0x8279D458;  // the three kinds of animation states, 300 bytes for each: +52 where in the data
-    constexpr uint32_t kTransitionBase = 0x8273DDF4;  // which place each kind of state uses
+    constexpr uint32_t kTransitionOffsets = 0x8279D458;  // the three mixing boards, 300 bytes each; see types/mixing_boards.h
+    constexpr uint32_t kTransitionBase = 0x8273DDF4;  // how big an entry of each kind on a mixing board is
     constexpr uint32_t kBspsInUse = 0x828A1ECC;  // which parts of the level are loaded: a bit for each
 
     void Store8(uint32_t address, uint32_t value) { h3::GuestRef<uint8_t>(address) = uint8_t(value); }
@@ -158,11 +161,11 @@ namespace
     constexpr uint32_t kUnitPerHalfword = 0x82000B34;  // 1 / 65535
 }
 
-// Sets a flag in an object's animation state.
+// The usual animation of a vehicle is over: it may be replaced by another one now.
 //   In:  r3 object
 //   Out: r3 = 0
-// (name unconfirmed; we don't know yet what the flag means)
-H3_REPLACE_INT(8238ED38, object_animation_set_flag, {
+// (the game's own name for it, except for the last word; see types/motor_names.h)
+H3_REPLACE_INT(8238ED38, motor_task_vehicle_default_ended, {
     Call(ctx, base, sub_820ED108, AnimationState(Data(ctx, ctx.r3.u32)), 1u);
     return 0;
 })
@@ -181,11 +184,11 @@ H3_REPLACE_INT(822FA988, animation_channel_set_fraction, {
     return Call(ctx, base, sub_820EDAF8, channel);
 })
 
-// Ends a behavior in which an actor moves in a certain way: puts the values for its body back to 0.
-//   In:  r3 actor; r4 the behavior's values {+46 whether it has begun}
-//   Out: r3 = -1, or -2 when there was nothing to do
-// (name unconfirmed)
-H3_REPLACE_INT(825473C8, actor_stop_aiming, {
+// Whether an actor that got stuck somewhere goes on with getting out of there. When it is over, its body stops moving.
+//   In:  r3 actor; r4 the behavior's state {+46 it is over}
+//   Out: r3 = -2 (go on) or -1 (over: another behavior is chosen)
+// (name from the game's own list of behaviors: "cure_isolation")
+H3_REPLACE_INT(825473C8, behavior_cure_isolation_check, {
     if (Load8(ctx.r4.u32 + 46) == 0)
         return uint32_t(-2);
     ctx.f1.f64 = ctx.f2.f64 = Real(kZero);
@@ -193,25 +196,25 @@ H3_REPLACE_INT(825473C8, actor_stop_aiming, {
     return kNone;
 })
 
-// Gives a biped that is in the air (state 1) a speed.
-//   In:  r3 biped; r4 flags, or 0; r5 how many; r6 speed
+// During a long jump, the whole body is turned: turns the first bone by that (+72 of the motor's part), and so all others.
+//   In:  r3 biped; r4 which bones, one bit each, or 0 for all; r5 how many; r6 the bones (32 bytes each, the turning first)
 //   Out: r3 is what the last function left, or the biped
 // (name unconfirmed)
-H3_REPLACE_INT(8238E860, biped_apply_ground_velocity, {
-    uint32_t biped = ctx.r3.u32, flags = ctx.r4.u32, vector = ctx.r6.u32, data = Data(ctx, biped);
-    // It has no body in the physics, or isn't in the air, or the flag says no
-    if (Load32(data + 160) == kNone || Load8(data + 1218) != 1 || ctx.r5.s32 <= 0 || (flags != 0 && (Load32(flags) & 1) == 0))
+H3_REPLACE_INT(8238E860, motor_leap_move_bones, {
+    uint32_t biped = ctx.r3.u32, which = ctx.r4.u32, bones = ctx.r6.u32, data = Data(ctx, biped);
+    // It has no body in the physics, or isn't in the air, or the first bone isn't wanted
+    if (Load32(data + 160) == kNone || Load8(data + 1218) != 1 || ctx.r5.s32 <= 0 || (which != 0 && (Load32(which) & 1) == 0))
         return biped;
-    return Call(ctx, base, sub_8219D0C8, data + uint32_t(Short(data + 358)) + 72, vector, vector);
+    return Call(ctx, base, sub_8219D0C8, data + uint32_t(Short(data + 358)) + 72, bones, bones);
 })
 
-// Has an actor stand or crouch again as it wants to, once it has calmed down.
-//   In:  r3 actor
+// Has a flood creature change back into its usual form, once the fight is over.
+//   In:  r3 actor {+1162 its usual form, +1168 the one that it wants now, +1178 how it fights}
 //   Out: r3 = -1
-// (name unconfirmed)
-H3_REPLACE_INT(8250C3B0, actor_return_to_stance, {
+// (name from the game's own list of behaviors: "pureform_default_impulse")
+H3_REPLACE_INT(8250C3B0, impulse_pureform_default, {
     uint32_t actor = ctx.r3.u32, data = TlsElement(ctx, tls::kActors, actor, kActorSize);
-    // It isn't in a fight, and has another stance than it wants
+    // It isn't in a fight, isn't changing already, and doesn't want that form yet
     if (Short(data + 1178) <= 3 && Load8(data + 1164) == 0 && Short(data + 1168) != Short(data + 1162))
         Call(ctx, base, sub_8250B430, actor, Short(data + 1162), 0u, 0u, 1u);
     return kNone;
@@ -313,15 +316,15 @@ H3_REPLACE_INT(820D5218, object_lists_collect_garbage, {
     return kNone;
 })
 
-// Marks which bones an animation moves.
-//   In:  r3 channel; r4 where to put them, one bit each
-//   Out: r3 is what the last function left, or the channel
+// Marks which bones a face moves.
+//   In:  r3 the face (an entry of the mixing board); r4 where to put them, one bit each
+//   Out: r3 is what the last function left, or the face
 // (name unconfirmed)
-H3_REPLACE_INT(822FE450, animation_channel_mark_events, {
+H3_REPLACE_INT(822FE450, animation_channel_mark_bones, {
     uint32_t channel = ctx.r3.u32, out = ctx.r4.u32;
     if (!ChannelIsValid(channel))
         return channel;
-    // Flag 8: it is mixed with a second animation, and that one counts
+    // Flag 8: only the mouth moves, not the whole face. There is another animation for that
     uint32_t animation = Load32(channel + ((Load8(channel + 91) & 8) != 0 ? 24 : 20));
     if ((animation & 0x8000) != 0)
         return channel;
@@ -399,15 +402,15 @@ H3_REPLACE_INT(824E6F98, bitmap_element_load, {
     return Load32(bitmap + 100) + uint32_t(index) * 48;
 })
 
-// Turns one of a biped's bones while an animation turns it around, so that the feet stay where they are.
-//   In:  r3 biped; r4 which bones, one bit each, or 0 for all; r5 how many; r6 the bones (32 bytes each)
-//   Out: r3 is what sub_82360C08<giant_get_buckle_animation> left, or the biped
-// (name unconfirmed; it may be only for giants)
-H3_REPLACE_INT(8235FCB0, biped_turn_node_matrix, {
+// Turns one of a giant's bones while its knees give way, so that it doesn't jump at once from one direction to the other.
+//   In:  r3 giant; r4 which bones, one bit each, or 0 for all; r5 how many; r6 the bones (32 bytes each)
+//   Out: r3 is what sub_82360C08<giant_get_buckle_animation> left, or the giant
+// (named after its place in the game's table of what objects consist of; see types/object_parts.md)
+H3_REPLACE_INT(8235FCB0, giant_move_bones, {
     uint32_t biped = ctx.r3.u32, bits = ctx.r4.u32, matrices = ctx.r6.u32, data = Data(ctx, biped);
     int32_t count = ctx.r5.s32;
-    // Not in state 11, and only if it is wanted
-    if (Load32(data + uint32_t(Short(data + 358))) == 11 || (Load32(data + 13756) >> 1 & 1) == 0)
+    // Not while it plays an animation that was asked for, and only if it is wanted
+    if (Load32(data + uint32_t(Short(data + 358))) == motor_states::kCustomAnimation || (Load32(data + 13756) >> 1 & 1) == 0)
         return biped;
     uint32_t state = AnimationState(data), wanted = Call(ctx, base, sub_82360C08, biped);
     int32_t node = int32_t(Load32(data + 13804));
@@ -421,23 +424,24 @@ H3_REPLACE_INT(8235FCB0, biped_turn_node_matrix, {
     // Can't be right: let the original function handle it
     if (mode > 2)
         return std::nullopt;
-    // A table says where the turning angle is in this kind of state
+    // The weight "buckle" (6) of its mixing board: how far the knees have given way
     uint32_t offset = Load32(kTransitionOffsets + mode * 300 + 20) + Load32(kTransitionBase) * 6;
     GuestFrame buffer(ctx, base, 64);
-    uint32_t angle = buffer.Address(0), turn = buffer.Address(16), matrix = matrices + uint32_t(node) * 32;
-    // Angles are kept in 16 bits. Make a real number of it (in f1): how far between "not turned" and the full turn
-    Store16(angle, Load16(state + offset + 176));
-    Call(ctx, base, sub_820E6368, angle);
+    uint32_t weight = buffer.Address(0), turn = buffer.Address(16), matrix = matrices + uint32_t(node) * 32;
+    // Weights are kept in 16 bits. Make a real number of it (in f1): how far between "not turned" and the full turn
+    Store16(weight, Load16(state + offset + 176));
+    Call(ctx, base, sub_820E6368, weight);
     Call(ctx, base, sub_8210FCB0, 0x8203AAA8u, data + 13740, 0u, turn);  // 24 bytes: a turn and a place that change nothing
     // Turn the bone by that
     return Call(ctx, base, sub_820FE1F0, matrix, turn, matrix);
 })
 
-// Has an actor crouch, or stand up, when it is under heavy fire and sees an enemy: by how far away the enemy is.
+// Has a flood creature that sneaks change its form when it is under heavy fire: into one that hits (1) when the enemy is near,
+// and into one that shoots (0) when it is far away.
 //   In:  r3 actor {+100 the first thing it knows, +1012 how much it is under fire}
 //   Out: r3 = -1
-// (name unconfirmed)
-H3_REPLACE_INT(82572058, actor_crouch_for_target, {
+// (name from the game's own list of behaviors: "stealth_damage_morph")
+H3_REPLACE_INT(82572058, impulse_stealth_damage_morph, {
     uint32_t actor = ctx.r3.u32, data = TlsElement(ctx, tls::kActors, actor, kActorSize);
     uint32_t style = Call(ctx, base, sub_82518ED8, Load32(data + 92));
     // Is it under enough fire?
@@ -456,7 +460,7 @@ H3_REPLACE_INT(82572058, actor_crouch_for_target, {
             continue;
         // Nearer than its character says?
         uint32_t near = Real(reference + 52) > Real(style + 176) ? 0 : 1;
-        // Could it shoot from that stance?
+        // May it take that form?
         if ((Call(ctx, base, sub_8250B6E8, actor, 0u, near) & 0xFF) != 0)
             Call(ctx, base, sub_8250B430, actor, near, 1u, 0u, 0u);
         break;
@@ -464,25 +468,25 @@ H3_REPLACE_INT(82572058, actor_crouch_for_target, {
     return kNone;
 })
 
-// Turns a unit's body to where it aims.
-//   In:  r3 unit {+1688 whether it aims, +1692 direction}
-//   Out: r3 is what the last function left, or the unit
+// Moves something that hangs on a character (its "pendulum") on by one tick: it swings to where it was worked out before.
+//   In:  r3 biped {+1688 whether it swings, +1692 the direction}
+//   Out: r3 is what the last function left, or the biped
 // (name unconfirmed)
-H3_REPLACE_INT(820E6260, unit_aim_animation_update, {
+H3_REPLACE_INT(820E6260, biped_update_pendulum, {
     uint32_t unit = ctx.r3.u32, data = Data(ctx, unit), state = AnimationState(data), mode = Load32(state + 116);
     // Can't be right: let the original function handle it
     if (mode > 2)
         return std::nullopt;
-    // A table says where the channel for aiming is in this kind of state
+    // The entry "pendulum" (4) of the aims on its mixing board
     uint32_t channel = state + Load32(kTransitionOffsets + mode * 300 + 44) + (Load32(kTransitionBase + 12) + 44) * 4;
     if (!ChannelIsValid(channel))
         return unit;
     GuestFrame buffer(ctx, base, 16);
     uint32_t angles = buffer.Address(0);
-    // Straight ahead...
+    // It hangs straight down...
     Store32(angles, Load32(0x8203AA90));  // (0, 0, 0)
     Store32(angles + 4, Load32(0x8203AA94));
-    // ... or where it aims, as two angles: to the side, and up
+    // ... or it swings: the direction as two angles, to the side and up
     if (Real(data + 1688) > Real(kZero))
         Call(ctx, base, sub_820C1A90, angles, data + 1692);
     ctx.f1.f64 = Real(angles);
@@ -804,8 +808,8 @@ H3_REPLACE_INT(820ED798, animation_channel_start_playing, {
 // Has an actor in a vehicle go back to its place after an attack, and shoot if a target is well ahead.
 //   In:  r3 actor {+904 vehicle}; r4 {+36 whether it keeps going}
 //   Out: r3 is what the last function left, or an address on the original's stack
-// (name unconfirmed)
-H3_REPLACE_INT(825407D0, actor_vehicle_turn_back, {
+// (name from the game's own list of behaviors: "vehicle_fight")
+H3_REPLACE_INT(825407D0, behavior_vehicle_fight_act, {
     ppc::FlushModeOff flushModeOff(ctx);
     uint32_t frame = ctx.r1.u32 - 176;  // the original's
     uint32_t actor = ctx.r3.u32, data = TlsElement(ctx, tls::kActors, actor, kActorSize);
@@ -846,10 +850,10 @@ H3_REPLACE_INT(825407D0, actor_vehicle_turn_back, {
     return ahead > Real(0x8202215C) ? Call(ctx, base, sub_82504C30, actor, 1u) : result;  // 0.95
 })
 
-// Makes a unit forget an object that is about to be deleted, wherever it remembers it.
+// An object is about to be deleted. A unit forgets it, wherever it remembers it.
 //   In:  r3 unit; r4 object
 //   Out: r3 is what the last function left
-// (name unconfirmed)
+// (named after its place in the game's table of what objects consist of; see types/object_parts.md)
 H3_REPLACE_INT(82110D00, unit_forget_object, {
     uint32_t unit = ctx.r3.u32, object = ctx.r4.u32, data = Data(ctx, unit), result = unit;
     // Puts NONE in a place if the object is there

@@ -53,20 +53,20 @@ namespace
     }
 }
 
-// Sets an actor's number at +1572 to 136: a kind of dialogue or animation. What it is isn't known.
+// Has an actor sleep: gives it the posture (+1572) 136.
 //   In:  r3 actor
 //   Out: r3 as it came
-// (name unconfirmed)
-H3_REPLACE_STORES(825482B0, actor_word_1572_set_136, {
+// (name from the game's own list of behaviors: "fall_sleep")
+H3_REPLACE_STORES(825482B0, behavior_fall_sleep_act, {
     stores.Store32(Actor(ctx, ctx.r3.u32) + 1572, 136);
     return ctx.r3.u32;
 })
 
-// Notes the present tick in an actor's field at +724.
+// Ends a leap at the enemy: notes when that was (+724).
 //   In:  r3 actor
 //   Out: r3 as it came
-// (name unconfirmed)
-H3_REPLACE_STORES(8252E270, actor_stamp_time_724, {
+// (name from the game's own list of behaviors: "melee_leaping_charge")
+H3_REPLACE_STORES(8252E270, behavior_melee_leaping_charge_end, {
     stores.Store32(Actor(ctx, ctx.r3.u32) + 724, Load32(objects::TlsSlot(ctx, tls::kGameTimeGlobals) + 12));
     return ctx.r3.u32;
 })
@@ -80,15 +80,16 @@ H3_REPLACE_STORES(8252D500, actor_stamp_time_720, {
     return ctx.r3.u32;
 })
 
-// Counts down how often a behavior may still try. There is one count for two kinds of trying.
-//   In:  r3 actor {+1828 which kind}; r4 record {+36 whom it is about, +40 and +42 the counts}
-//   Out: r3 = -2 (go on), or -1 when none are left
-// (name unconfirmed)
-H3_REPLACE_STORES(825386D8, actor_attempts_count_down, {
+// Whether an actor goes on shooting at a dead enemy. There is one count for shooting and one for the way there.
+//   In:  r3 actor {+1828 how it stands with its way}; r4 the behavior's state {+36 the dead one, +40 and +42 the counts}
+//   Out: r3 = -2 (go on) or -1 (over: another behavior is chosen)
+// (name from the game's own list of behaviors: "shoot_corpse")
+H3_REPLACE_STORES(825386D8, behavior_shoot_corpse_check, {
     uint32_t state = ctx.r4.u32;
-    // Nothing to count
+    // It is about nobody any more: stop at once, without counting
     if (Load32(state + 36) == kNone)
-        return uint32_t(-2);
+        return uint32_t(-1);
+    // 2 is one kind of trying, with a count of its own; all others share the second one
     uint32_t counter = state + (Load16(Actor(ctx, ctx.r3.u32) + 1828) == 2 ? 40 : 42);
     int16_t left = int16_t(Load16(counter) - 1);
     stores.Store16(counter, uint16_t(left));
@@ -124,11 +125,11 @@ H3_REPLACE_STORES(8253A2B8, actor_target_release, {
     return ctx.r3.u32;
 })
 
-// Clears two flags of an actor. What they mean isn't known.
+// Ends the search for a lost enemy: the actor isn't searching (+831) and isn't following it with the others (+820) any more.
 //   In:  r3 actor
 //   Out: r3 as it came
-// (name unconfirmed)
-H3_REPLACE_STORES(8253B338, actor_bytes_831_820_clear, {
+// (name from the game's own list of behaviors: "search")
+H3_REPLACE_STORES(8253B338, behavior_search_end, {
     uint32_t actor = Actor(ctx, ctx.r3.u32);
     stores.Store8(actor + 831, 0);
     stores.Store8(actor + 820, 0);
@@ -167,11 +168,11 @@ H3_REPLACE_STORES(8253D888, actor_firing_mode_4_start, {
     return ctx.r3.u32;
 })
 
-// Starts a behavior: clears three numbers of its record.
-//   In:  r4 record
+// Begins to get out of a place where the actor is stuck.
+//   In:  r4 the behavior's state: three numbers are cleared
 //   Out: r3 = 1
-// (name unconfirmed)
-H3_REPLACE_STORES(82547430, behavior_state_numbers_reset, {
+// (name from the game's own list of behaviors: "cure_isolation")
+H3_REPLACE_STORES(82547430, behavior_cure_isolation_begin, {
     stores.Store32(ctx.r4.u32 + 40, FloatRegisterBits(Load32(kRealZero)));
     stores.Store32(ctx.r4.u32 + 36, 0);
     stores.Store16(ctx.r4.u32 + 44, 0);

@@ -15,7 +15,7 @@
 #include <cmath>
 #include <cstdint>
 
-PPC_EXTERN_FUNC(sub_820807A0);  // game_globals_option_304_active
+PPC_EXTERN_FUNC(sub_820807A0);  // game_is_playback
 PPC_EXTERN_FUNC(sub_82084740);  // data_iterator_next
 PPC_EXTERN_FUNC(sub_8209C9F8);  // teams_are_enemies
 PPC_EXTERN_FUNC(sub_820AC7C0);  // datum_try_and_get
@@ -39,28 +39,28 @@ namespace
     using h3::native::GuestFunction;
 }
 
-// Tells which of a player's saved identities still match who is signed in now.
-// Compares up to three 8-byte ids, each only when the player has it (+360 bits).
-//   In:  r3 player record {+360 which ids, +372 the ids}; r4 out bits
-//   Out: a bit in *r4 for each id that doesn't match; r3 = 1 when all match
+// Checks whether the files that a map shares with others (mainmenu.map, shared.map and campaign.map) are the versions that it was
+// made for.
+//   In:  r3 the map's header {+360 one bit for each file that it needs, +372 three dates, 8 bytes each}; r4 where to put the bits
+//   Out: a bit in *r4 for each file that doesn't fit; r3 = 1 when all fit
 // (name unconfirmed)
-H3_REPLACE_INT(821F55F0, player_controllers_changed, {
-    constexpr uint32_t kControllers = 0x829AE8C0;  // which controller belongs to which player
-    uint32_t player = ctx.r3.u32, out = ctx.r4.u32, same = 1;
+H3_REPLACE_INT(821F55F0, map_shared_files_match, {
+    constexpr uint32_t kFiles = 0x829AE8C0;  // the open map files, 12304 bytes each {.., +36 its path, .., +372 its dates}
+    uint32_t map = ctx.r3.u32, out = ctx.r4.u32, same = 1;
     GuestFrame frame(ctx, base, 64);
     // Start with no differences
     Store32(out, 0);
     for (uint32_t i = 0; i < 3; ++i)
     {
-        // The player doesn't have this id
-        if ((Load8(player + 360) & (1u << i)) == 0)
+        // The map doesn't need this file
+        if ((Load8(map + 360) & (1u << i)) == 0)
             continue;
-        // The place of the id in the table (12304 bytes each)
+        // The file in the table
         uint32_t slot = (i < 1 ? 0u : i == 1 ? 1u : 2u) * 12304;
         bool matches = false;
-        // Is that place in use, and does it have the same id? (0 means equal)
-        if (Load8(kControllers + 36 + slot) != 0)
-            matches = Call(ctx, base, sub_8259EB68, slot + kControllers + 372, i * 8 + player + 372) == 0;
+        // Is it there, and does it have the same date? (0 means equal)
+        if (Load8(kFiles + 36 + slot) != 0)
+            matches = Call(ctx, base, sub_8259EB68, slot + kFiles + 372, i * 8 + map + 372) == 0;
         // Turn on its bit
         if (!matches)
         {
@@ -364,6 +364,7 @@ H3_REPLACE_INT(8220C1A8, player_update_target_lock, {
 // (name unconfirmed)
 H3_REPLACE_INT(823FE040, player_profile_get_flags, {
     uint32_t out = ctx.r3.u32, profile = 0x827ADCD0 + ctx.r4.u32 * 1592;
+    // Begin with no flag at all, and read the word that holds most of the profile's bits
     Store16(out, 0);
     uint32_t word = Load32(profile + 8);
     // Turn on one flag

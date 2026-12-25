@@ -27,7 +27,7 @@ PPC_EXTERN_FUNC(sub_820FC8C8);  // object_add_to_clusters
 PPC_EXTERN_FUNC(sub_820FC958);  // object_cluster_payload_set
 PPC_EXTERN_FUNC(sub_8210AE98);
 PPC_EXTERN_FUNC(sub_8212F300);  // output_user_find_state_entry
-PPC_EXTERN_FUNC(sub_82147618);  // D3D_Kick
+PPC_EXTERN_FUNC(sub_82147618);  // device_begin_command_part
 PPC_EXTERN_FUNC(sub_821929C8);
 PPC_EXTERN_FUNC(sub_82193660);  // device_write_depth_state
 PPC_EXTERN_FUNC(sub_821B9F00);
@@ -163,11 +163,11 @@ H3_REPLACE_INT(8210AE10, matrix_from_point_and_axes, {
     return result;
 })
 
-// Moves a matrix from an object's space into the world, by the first bone of the object at +364.
+// For drawing: moves the matrix of a piece of scenery along with the first bone of the object that it is attached to (+364).
 //   In:  r3 object; r4 the matrix, which is changed
 //   Out: r3 is what the multiplication left, or as it came without such an object
-// (name unconfirmed)
-H3_REPLACE_INT(8210ED60, object_multiply_by_parent_node, {
+// (named after its place in the game's table of what objects consist of; see types/object_parts.md)
+H3_REPLACE_INT(8210ED60, scenery_move_matrices, {
     uint32_t matrix = ctx.r4.u32, parent = Load32(Data(ctx, ctx.r3.u32) + 364);
     if (parent == kNone)
         return ctx.r3.u32;
@@ -179,11 +179,12 @@ H3_REPLACE_INT(8210ED60, object_multiply_by_parent_node, {
     return Call(ctx, base, sub_8209D1A0, data + uint32_t(Short(data + 316)), matrix, matrix);
 })
 
-// The same with the object that a biped's own part names at +44.
+// For drawing: moves the matrix of a unit that is attached to another object along with that (the one that its own part names at
+// +44).
 //   In:  r3 object; r4 the matrix, which is changed
 //   Out: r3 is what the multiplication left, or as it came without such an object
-// (name unconfirmed)
-H3_REPLACE_INT(82109A48, object_multiply_by_attached_node, {
+// (named after its place in the game's table of what objects consist of; see types/object_parts.md)
+H3_REPLACE_INT(82109A48, unit_move_matrices, {
     uint32_t matrix = ctx.r4.u32, data = Data(ctx, ctx.r3.u32), other = Load32(data + uint32_t(Short(data + 1018)) + 44);
     if (other == kNone)
         return ctx.r3.u32;

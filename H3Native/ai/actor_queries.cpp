@@ -19,11 +19,16 @@
 #include "objects/object_reads.h"
 #include "replace.h"
 #include "tags/tag_cache.h"
+#include "types/behavior_names.h"
+#include "types/string_names.h"
 
 #include <cmath>
 
+namespace names = h3::native::names;  // the game's own names for parts, animations and values
+
 namespace
 {
+    namespace behaviors = h3::native::behaviors;  // the numbers of what AI characters do
     namespace host = h3::native::tags::host;
     namespace objects = h3::native::objects;
     namespace tls = h3::native::game::tls;
@@ -58,7 +63,7 @@ namespace
     constexpr uint32_t kObjectType = 154;          // s8
     constexpr uint32_t kUnitParentSeat = 582;      // s16
     constexpr uint32_t kSeatBoarding = 1u << 11;   // unit seat Flags: Boarding Seat
-    constexpr uint32_t kAiTypeName143 = 143;       // string id (name unknown)
+    constexpr uint32_t kBubbleShieldName = names::kBubbleshield;
 
     // The obje part of the definition in this slot, or nullptr.
     const host::object_struct_definition* ObjectPart(uint32_t definition)
@@ -72,8 +77,8 @@ namespace
 // Whether the actor's target is a thing that can be shot to pieces, and still has some health.
 //   In:  r3 actor {+1196 its target, +1208 the target's object}
 //   Out: r3 = 3 (yes) or 0
-// (name unconfirmed)
-H3_REPLACE_INT(82542338, actor_target_is_destroyable, {
+// (name from the game's own list of behaviors: "destroy_cover")
+H3_REPLACE_INT(82542338, behavior_destroy_cover_wants, {
     uint32_t actor = objects::DataArrayElement(ctx, tls::kActors, ctx.r3.u32, kActorBytes);
     if (objects::Load32(actor + kActorCover) == kNone)
         return 0u;
@@ -122,7 +127,7 @@ H3_REPLACE_INT(820C21D8, actor_unit_has_equipment_with_ai_type, {
             {
                 if (properties.count <= 0)
                     return std::nullopt;
-                if (properties[0].ai_type_name == kAiTypeName143)
+                if (properties[0].ai_type_name == kBubbleShieldName)
                     return 1u;
             }
         }
@@ -798,6 +803,7 @@ H3_REPLACE_INT(820CB738, actor_get_squad_leader_relation, {
 H3_REPLACE_INT(820CB690, actor_get_squad_role_value, {
     uint32_t actorIndex = ctx.r3.u32;
     uint32_t actor = objects::DataArrayElement(ctx, tls::kActors, actorIndex, kActorBytes);
+    // 2 = it has the same rank as the leader, 3 = it is the leader
     uint32_t relation = uint32_t(int32_t(int16_t(uint16_t(h3::native::Call(ctx, base, sub_820CB738, actorIndex)))));
     if (relation >= 2)
         return 4u;
@@ -850,11 +856,11 @@ H3_REPLACE_INT(820CB910, actor_get_target_morph_form, {
     return h3::native::Call(ctx, base, sub_820C8898, actorIndex);
 })
 
-// Whether a flood creature that sneaks has decided to become something else.
+// Whether a flood creature that sneaks goes on with becoming something else.
 //   In:  r3 actor {+1168 into what, or -1}
-//   Out: r3 = -2 (yes) or NONE
-// (name unconfirmed)
-H3_REPLACE_INT(82571C08, actor_get_stealth_morph_state, {
+//   Out: r3 = -2 (go on) or -1 (over: another behavior is chosen)
+// (name from the game's own list of behaviors: "stealth_morph")
+H3_REPLACE_INT(82571C08, behavior_stealth_morph_check, {
     uint32_t actor = objects::DataArrayElement(ctx, tls::kActors, ctx.r3.u32, kActorBytes);
     if (!ActorCanMorph(actor))
         return kNone;
@@ -863,11 +869,11 @@ H3_REPLACE_INT(82571C08, actor_get_stealth_morph_state, {
     return objects::Load16(actor + 1168) == 0xFFFF ? kNone : 0xFFFFFFFEu;
 })
 
-// Whether a swarm is large enough to attack together.
-//   In:  r3 actor {+24 its swarm}
-//   Out: r3 = 3 (yes) or 0
-// (name unconfirmed)
-H3_REPLACE_INT(82570680, actor_swarm_threshold_reached, {
+// Whether a swarm (many small creatures that one actor leads) wants to scatter: it does if it is large enough.
+//   In:  r3 actor {+24 its swarm, +816 bit 20 it has to}
+//   Out: r3 = 3 or 0
+// (name from the game's own list of behaviors: "scatter")
+H3_REPLACE_INT(82570680, behavior_scatter_wants, {
     constexpr uint32_t kTlsSwarms = 292;
     uint32_t actorIndex = ctx.r3.u32;
     uint32_t swarm = h3::native::Call(ctx, base, sub_82518F20, actorIndex);
@@ -907,22 +913,22 @@ H3_REPLACE_FLOAT(825016D0, actor_get_gravity_scale, {
 PPC_EXTERN_FUNC(sub_820E8BF0);  // object_animation_graph_has_mode
 PPC_EXTERN_FUNC(sub_820B36B8);  // pathfinding_sector_reference_valid
 
-// Gives which set of animations an object uses: 139 while a certain value is above 0 and it has that set, else 138.
-//   In:  r3 object {+252 the value; perhaps its shield}
+// Gives which set of animations a character uses: "armored" while its shield is up and it has that set, else "combat".
+//   In:  r3 object {+252 its shield}
 //   Out: r3 = the set's name, a string id
 // (name unconfirmed)
-H3_REPLACE_INT(82356178, object_get_animation_mode_139_or_138, {
+H3_REPLACE_INT(82356178, unit_get_combat_or_armored_mode, {
     uint32_t object = ctx.r3.u32;
-    if ((h3::native::Call(ctx, base, sub_820E8BF0, object, 139u) & 0xFF) == 0)
-        return 138u;
-    return objects::LoadFloat(objects::ObjectData(ctx, object) + 252) > objects::LoadFloat(kRealZero) ? 139u : 138u;
+    if ((h3::native::Call(ctx, base, sub_820E8BF0, object, names::kArmored) & 0xFF) == 0)
+        return names::kCombat;
+    return objects::LoadFloat(objects::ObjectData(ctx, object) + 252) > objects::LoadFloat(kRealZero) ? names::kArmored : names::kCombat;
 })
 
-// Whether an actor has a place to go to that can be reached on foot.
+// Whether a scarab that got stuck wants to get out of there, and has a place on the walkable ground for that.
 //   In:  r3 actor {+1120 which sector of the walkable ground, +1140 whether it has one}
-//   Out: r3 = 3 (yes) or 0
-// (name unconfirmed)
-H3_REPLACE_INT(825740A8, actor_get_sector_state, {
+//   Out: r3 = 3 or 0
+// (name from the game's own list of behaviors: "scarab_cure_isolation")
+H3_REPLACE_INT(825740A8, behavior_scarab_cure_isolation_wants, {
     uint32_t actor = objects::DataArrayElement(ctx, tls::kActors, ctx.r3.u32, kActorBytes);
     if (objects::Load8(actor + 1140) == 0)
         return 0u;
@@ -1012,7 +1018,7 @@ H3_REPLACE_FLOAT(820AE250, object_get_scariness, {
         if (objects::Load8(actor + 834) != 0)
             scariness = sum(objects::LoadFloat(ai + 380), scariness);
         // Or it is doing behavior 18
-        if (int16_t(uint16_t(h3::native::Call(ctx, base, sub_820AE5E0, actorIndex, 18u))) != -1)
+        if (int16_t(uint16_t(h3::native::Call(ctx, base, sub_820AE5E0, actorIndex, behaviors::kKamikazeBehavior))) != -1)
             scariness = sum(objects::LoadFloat(ai + 384), scariness);
     }
     if (ai == 0 || objects::Load32(object + 380) == kNone)
@@ -1037,11 +1043,11 @@ H3_REPLACE_FLOAT(820AE250, object_get_scariness, {
     return float(sum(objects::LoadFloat(ai + 388), scariness));
 })
 
-// Whether a flood creature should change into another form now.
+// Whether a flood creature that shoots wants to pull itself together, so that shots hurt it less ("turtle").
 //   In:  r3 actor {+816 bit 19 it has to, +1012 how much it is under fire, +1172 ticks to wait, +1196 its target}
 //   Out: r3 = 3 (yes) or 0
-// (name unconfirmed)
-H3_REPLACE_INT(825733E0, actor_morph_trigger_state, {
+// (name from the game's own list of behaviors: "ranged_turtle")
+H3_REPLACE_INT(825733E0, behavior_ranged_turtle_wants, {
     constexpr uint32_t kRealPoint2 = 0x8203385C;  // 0.2
     constexpr uint32_t kRealHalf = 0x82022DC0;  // 0.5
     constexpr uint32_t kRealOne = 0x820221FC;     // kRealHalf - 3012
@@ -1070,7 +1076,7 @@ H3_REPLACE_INT(825733E0, actor_morph_trigger_state, {
     }
     if (state == 0)
         return 0u;
-    // The enemy is too near: it couldn't defend itself while it changes
+    // The enemy is too near: it couldn't defend itself then
     uint32_t cover = objects::Load32(actor + kActorCover);
     if (cover == kNone)
         return state;
@@ -1081,7 +1087,8 @@ H3_REPLACE_INT(825733E0, actor_morph_trigger_state, {
 
 PPC_EXTERN_FUNC(sub_820C82C0);  // actor_slot_iterator_next: actor's tracked-prop iterator: next (writes its iterator only); entry or 0
 
-// Whether an actor that has lost sight of its enemy should wait and shoot at the place, before it searches there.
+// Whether an actor that has lost sight of its enemy should wait and shoot at the place, before it searches there
+// (behavior 46, presearch).
 //   In:  r3 actor {+832, +834 it does something else, +1196 its target}
 //   Out: r3 = 3 (yes) or 0
 // (name unconfirmed)
@@ -1113,14 +1120,14 @@ H3_REPLACE_INT(820CB250, actor_cover_prop_search_state, {
         return 0u;
     if (objects::Load16(state + 2) == 6)
         return 3u;
-    // Or does another actor nearby already do that, for the same enemy? Set up a cursor over its behaviors number
-    // 46, on the stack
+    // Or has it joined others who already do that, for the same enemy? Go through the orders that it shares with others,
+    // for behavior 46
     uint32_t target = objects::Load32(reference + 16);
     h3::native::GuestFrame frame(ctx, base, 16);
     uint32_t iterator = frame.Address(0);
     h3::GuestRef<uint32_t>(iterator) = actorIndex;
     h3::GuestRef<uint16_t>(iterator + 4) = uint16_t(0xFFFF);
-    h3::GuestRef<uint16_t>(iterator + 6) = uint16_t(46);
+    h3::GuestRef<uint16_t>(iterator + 6) = uint16_t(behaviors::kPresearch);
     h3::GuestRef<uint8_t>(iterator + 8) = uint8_t(0);
     // Go from one to the next, until one is about the same target
     for (int step = 0; step < 65536; step++)

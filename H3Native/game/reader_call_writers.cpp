@@ -306,11 +306,11 @@ H3_REPLACE_STORES(821F7A30, counted_sound_use_add, {
     return handle;
 })
 
-// Sets for an actor in a vehicle how far away its target has to be before it does something.
-//   In:  r3 actor; r4 state {+36 the distance}
+// Begins a charge with a vehicle: works out how close the actor has to come to its target before it rams it.
+//   In:  r3 actor; r4 the behavior's state {+36 the distance}
 //   Out: r3 = 1, or 0 without a target
-// (name unconfirmed)
-H3_REPLACE_STORES(82530010, actor_vehicle_target_range_set, {
+// (name from the game's own list of behaviors: "vehicle_charge")
+H3_REPLACE_STORES(82530010, behavior_vehicle_charge_begin, {
     if (ppc::FlushModeOn())
         return std::nullopt;
     StoreOverlay memory(stores);

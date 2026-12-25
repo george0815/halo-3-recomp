@@ -1352,12 +1352,13 @@ H3_REPLACE_STORES(8209AED0, vector3d_up_perpendicular, {
     return out;
 })
 
-// Finds the place on a line (or the single point) that is closest to a view's position.
-//   In:  r3 line {+2 kind: 0 point, 1 and 2 line, +12 start, +24 its rotation, +56 its length}; r4 which record
-//        (80 bytes each, at *0x827D1F10; the position is at +224)
+// Finds the place on a line (or the single point) that is closest to somebody who listens: a long thing, such as a river, sounds
+// from its nearest place.
+//   In:  r3 where the sound comes from {+2 kind: 0 point, 1 and 2 line, +12 start, +24 its rotation, +56 its length}; r4 which
+//        listener (80 bytes each, at *0x827D1F10; the position is at +224)
 //   Out: r5 the place; r3 = r3, or for a line an address on the original's stack
-// (name unconfirmed: "view" is a guess)
-H3_REPLACE_STORES(8213B830, segment_closest_point_to_record, {
+// (name after what it does)
+H3_REPLACE_STORES(8213B830, sound_get_closest_place_to_listener, {
     constexpr uint32_t kRecords = 0x827D1F10;  // the sound system: the listeners (80 bytes each) and its time
     constexpr uint32_t kRealThousandth = 0x8203AA78;  // 0.001
     uint32_t segment = ctx.r3.u32, index = ctx.r4.u32, out = ctx.r5.u32;
@@ -1382,17 +1383,17 @@ H3_REPLACE_STORES(8213B830, segment_closest_point_to_record, {
         return std::nullopt;
     double length = Real(segment + 56);
     double ux = Real(stack, matrix + 24), uy = Real(stack, matrix + 28), uz = Real(stack, matrix + 32);
-    // Records are 80 bytes (index * 5 * 16)
-    uint32_t record = (index * 5) * 16 + objects::Load32(kRecords);
+    // The listener: 80 bytes each (index * 5 * 16)
+    uint32_t listener = (index * 5) * 16 + objects::Load32(kRecords);
     double zero = Real(kRealZero);
     double t = zero;
     // How far along the line the closest place is, from 0 to 1. A line without a length stays at 0
     if (!(length < Real(kRealThousandth)))
     {
-        // From the start of the line to the point. How much of that goes along the line?
-        double dx = Single(Real(record + 224) - Real(segment + 12));
-        double dz = Single(Real(record + 232) - Real(segment + 20));
-        double dy = Single(Real(record + 228) - Real(segment + 16));
+        // From the start of the line to the listener. How much of that goes along the line?
+        double dx = Single(Real(listener + 224) - Real(segment + 12));
+        double dz = Single(Real(listener + 232) - Real(segment + 20));
+        double dy = Single(Real(listener + 228) - Real(segment + 16));
         dz = Single(uz * dz);
         double dot = Single(ux * dx + dz);
         dot = Single(uy * dy + dot);

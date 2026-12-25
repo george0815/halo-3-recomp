@@ -114,6 +114,7 @@ H3_REPLACE_STORES(82103118, object_iterator_next, {
         }
         header += 16;
     }
+    // Remember where to go on, and what was found
     stores.Store32(iterator + 16, uint32_t(index));
     stores.Store32(iterator, found);
     return found != 0 ? 1u : 0u;
@@ -208,6 +209,7 @@ H3_REPLACE_STORES(820A94D0, object_get_root_location, {
         root = object;
         object = Load32(Data(ctx, object) + 16);
     }
+    // Each object knows its own area: two numbers of 16 bits
     uint32_t at = Data(ctx, root) + 28;
     StoreOverlay memory(stores);
     memory.Store16(out, memory.Load16(at));
@@ -400,12 +402,11 @@ H3_REPLACE_STORES(821084B8, object_get_scaled_timer_seconds, {
     return 1;
 })
 
-// Whether something about an object has gone on for at least 0.18 seconds, and it is attached to nothing: a biped
-// that is in the air, perhaps.
+// Whether a dead character is in the air: for at least 0.18 seconds, and attached to nothing.
 //   In:  r3 object {+358 where its record is}
 //   Out: r3 = 1 or 0
 // (name unconfirmed)
-H3_REPLACE_INT(82389EA0, biped_airborne_long_enough, {
+H3_REPLACE_INT(82389EA0, motor_dead_is_airborne, {
     uint32_t data = Data(ctx, ctx.r3.u32);
     if ((Load32(data + 172) >> 9) & 1)
         return 0;
@@ -848,11 +849,11 @@ namespace
     }
 }
 
-// Whether an object is in one of the areas in a set. Only for objects with a certain flag.
+// Whether a piece of scenery is in one of the areas in a set. Only for objects with a certain flag.
 //   In:  r3 object {+352 flag 4}; r4 the set, one bit for each area; r5 where to put 1
 //   Out: r3 = 1 or 0
-// (name unconfirmed)
-H3_REPLACE_STORES(823614C8, object_cluster_in_mask, {
+// (named after its place in the game's table of what objects consist of; see types/object_parts.md)
+H3_REPLACE_STORES(823614C8, scenery_is_in_clusters, {
     uint32_t object = ctx.r3.u32, mask = ctx.r4.u32, sp = ctx.r1.u32, frame = sp - 128;
     StoreOverlay memory(stores);
     // The original leaves its registers on the stack; so do we
@@ -900,11 +901,11 @@ H3_REPLACE_STORES(823614C8, object_cluster_in_mask, {
     }
 })
 
-// The same for all objects.
+// The same for a sound that the level's maker has placed: every one.
 //   In:  r3 object; r4 the set, one bit for each area; r5 where to put 1
 //   Out: r3 = 1 or 0
-// (name unconfirmed)
-H3_REPLACE_STORES(825779A8, object_cluster_in_mask_any, {
+// (named after its place in the game's table of what objects consist of; see types/object_parts.md)
+H3_REPLACE_STORES(825779A8, sound_scenery_is_in_clusters, {
     uint32_t mask = ctx.r4.u32, sp = ctx.r1.u32, frame = sp - 112;
     StoreOverlay memory(stores);
     // The original leaves its registers on the stack; so do we

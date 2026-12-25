@@ -31,6 +31,7 @@ namespace
 // (name unconfirmed)
 H3_REPLACE_INT(820A9548, vehicle_get_physics_type, {
     uint32_t definition = h3::native::objects::ObjectDefinition(ctx, ctx.r3.u32);
+    // Our own copy of its tag. Without it the original decides
     const host::vehicle* vehicle = h3::native::tags::TagPartBySlot<host::vehicle>(definition & 0xFFFF, kVehicleGroup);
     if (!vehicle)
         return std::nullopt;

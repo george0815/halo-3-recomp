@@ -102,9 +102,9 @@ H3_REPLACE_INT(824FD728, tls_set_576, {
     return Call(ctx, base, sub_82286FB0, value);
 })
 
-// Switches the byte at 0x8280856F on.
-// (name unconfirmed: what it is for isn't known)
-H3_REPLACE_INT(8239F790, flag_8280856F_set, {
+// Notes for the simulation that the game is over: from now on nothing more is sent to the other consoles about the players.
+// (name unconfirmed)
+H3_REPLACE_INT(8239F790, simulation_note_game_ended, {
     Store8(0x8280856F, 1);
     return ctx.r3.u32;
 })

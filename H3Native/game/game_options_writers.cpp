@@ -130,20 +130,20 @@ namespace
     }
 }
 
-// Sets the trait at +2 (a number from -3 up). See SetOptionS8 above.
+// Sets with which first weapon a player begins, in the rules for a player's weapons (a number from -3 up). See SetOptionS8 above.
 //   In:  r3 traits; r4 the number; r5 1 to force it
 //   Out: r3 as it came
 // (name unconfirmed)
-H3_REPLACE_STORES(82266410, trait_byte_2_set, {
+H3_REPLACE_STORES(82266410, weapon_traits_set_first_weapon, {
     SetOptionS8(stores, ctx.r3.u32 + 2, ctx.r4.u32, (ctx.r5.u32 & 0xFF) != 0);
     return ctx.r3.u32;
 })
 
-// The same for the trait at +3.
+// The same for the second weapon.
 //   In:  r3 traits; r4 the number; r5 1 to force it
 //   Out: r3 as it came
 // (name unconfirmed)
-H3_REPLACE_STORES(822664D8, trait_byte_3_set, {
+H3_REPLACE_STORES(822664D8, weapon_traits_set_second_weapon, {
     SetOptionS8(stores, ctx.r3.u32 + 3, ctx.r4.u32, (ctx.r5.u32 & 0xFF) != 0);
     return ctx.r3.u32;
 })

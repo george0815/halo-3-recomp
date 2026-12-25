@@ -386,10 +386,12 @@ H3_REPLACE_STORES(824562C0, gradient_table_build, {
 H3_REPLACE_STORES(8244D370, texture_camera_set_field_of_view, {
     if (ppc::FlushModeOn())
         return std::nullopt;
+    // Slot 164 keeps the camera for such pictures. +24 = 0: what was worked out from the old angle is no longer right
     uint32_t globals = objects::TlsSlot(ctx, 164);
     double degrees = ctx.f1.f64;
     double clamped = Real(kRealOne);
     stores.Store32(globals + 24, 0);
+    // Not less than 1 degree, and not more than 179.9
     if (degrees > clamped)
     {
         clamped = Real(kMaximumAngle);

@@ -14,7 +14,7 @@
 // [effectpush] / [effectnew] logs, hooks/effect_log.cpp).
 //
 // Film determinism (H3_LOCKSTEP + H3_AUDIO_LOCKSTEP): before draining, the
-// main thread waits (up to 10 s) until the render thread has finished the
+// main thread waits (up to 60 s) until the render thread has finished the
 // frames handed to it: none waiting in its ring (the slot sub_821A8500
 // polls) and none claimed. So each tick drains exactly the requests of the
 // frames before it.
@@ -98,10 +98,12 @@ namespace
         static const bool log = h3::EnvFlag("H3_LOG_EFFECT_STARTS");
         bool bodyCheckLogged = false;
         // A slow frame (loaded machine, new pipelines) can take over 100 ms;
-        // giving up on it would bring the race back (the longest seen: 1.3 s).
-        // Wait until the drawing is done, but not longer than ten seconds
+        // giving up on it would bring the race back. The first level after a new
+        // build compiles all its shaders at once: that took over 20 s, and with a
+        // limit of 10 s the first pictures of a film came out one tick late.
+        // Wait until the drawing is done, but not longer than a minute
         auto start = std::chrono::steady_clock::now();
-        auto end = start + std::chrono::seconds(10);
+        auto end = start + std::chrono::seconds(60);
         bool done = false;
         // For the log: once per call, note when only "waiting" was over but the drawing wasn't
         while (std::chrono::steady_clock::now() < end)

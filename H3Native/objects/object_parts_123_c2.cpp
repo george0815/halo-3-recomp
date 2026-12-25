@@ -15,7 +15,7 @@
 #include <cstring>
 #include <optional>
 
-PPC_EXTERN_FUNC(sub_820807A0);  // game_globals_option_304_active
+PPC_EXTERN_FUNC(sub_820807A0);  // game_is_playback
 PPC_EXTERN_FUNC(sub_82084740);  // data_iterator_next
 PPC_EXTERN_FUNC(sub_82089910);
 PPC_EXTERN_FUNC(sub_8208A4C8);
@@ -179,7 +179,12 @@ H3_REPLACE_INT(820E3120, object_header_block_allocate, {
     Store16(block, bytes);
     // The list begins where the data ended before, moved up to an address that can be divided by the alignment
     Store16(block + 2, (before + mask) & ~mask);
+    // Fill the new part with 0. In film tests, H3Recomp/hooks/memset.cpp also clears the few unused bytes after it, and
+    // it knows this call by its return address: so set the one that the original has here
+    const uint64_t returnAddress = ctx.lr;
+    ctx.lr = 0x820E321C;
     Call(ctx, base, sub_8258E5C0, Load32(header + 12) + before, 0u, more);
+    ctx.lr = returnAddress;
     return 1;
 })
 
@@ -498,7 +503,7 @@ H3_REPLACE_INT(8210FDD0, sound_source_update_place, {
 
 // Repeats up to five things again and again, with a pause that is different each time (dust that falls from a
 // cave's roof...).
-//   In:  nothing (120 bytes for each, +4 how many times are left, +6 ticks to wait, +112 and +116 least and most
+//   In:  nothing (120 bytes for each, +4 ticks until it ends, +6 ticks to wait, +112 and +116 least and most
 //        seconds)
 //   Out: r3 is what the last function left, or as it came
 // (name unconfirmed)
@@ -512,10 +517,10 @@ H3_REPLACE_INT(820AD6A0, ambient_effects_update, {
             continue;
         // One tick less to wait
         Store16(effect + 6, Load16(effect + 6) - 1);
-        if (Short(effect + 6) > 0)
-            continue;
-        result = Call(ctx, base, sub_82527FE8, i);
+        // The pause is over: do it once more
+        if (Short(effect + 6) <= 0)
         {
+            result = Call(ctx, base, sub_82527FE8, i);
             ppc::FlushModeOff flushModeOff(ctx);
             // Choose the next pause: a random number between the two, in ticks
             double least = Real(effect + 112), range = Single(Real(effect + 116) - least);
@@ -523,8 +528,9 @@ H3_REPLACE_INT(820AD6A0, ambient_effects_update, {
             double seconds = Single(random * range + least), ticks = double(Short(objects::TlsSlot(ctx, 188) + 4));
             Store16(effect + 6, uint32_t(objects::TruncateToInt32(Single(seconds * ticks + Real(0x82022DC0)))));  // 0.5
         }
+        // The time until it ends goes down every tick, also while it waits
         Store16(effect + 4, Load16(effect + 4) - 1);
-        // That was the last time
+        // The time is up: stop it
         if (Short(effect + 4) <= 0)
             result = Call(ctx, base, sub_825281E0, i);
     }

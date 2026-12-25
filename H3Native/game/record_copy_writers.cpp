@@ -103,14 +103,18 @@ H3_REPLACE_STORES(823B2D08, record_block_set, {
 //   Out: r3 is what the original leaves there
 // (name unconfirmed)
 H3_REPLACE_STORES(823CA380, session_peer_address_set, {
+    // The list has 280 bytes for each console, and its address is at +40 of that
     uint64_t keyRegister = ctx.r4.u64 * 280 + ctx.r3.u64 + 40;
     uint32_t table = ctx.r3.u32, key = uint32_t(keyRegister), source = ctx.r5.u32;
+    // What the original leaves on its stack
     stores.Store32(ctx.r1.u32 - 8, uint32_t(ctx.lr));
     stores.Store64(ctx.r1.u32 - 16, ctx.r31.u64);
     uint32_t sp = PushFrame(stores, ctx, 96);
     StoreOverlay memory(stores);
+    // It is the same: nothing to do
     if (BytesEqual(memory, key, source, 36))
         return key;
+    // Write the new address
     if (!Memcpy(memory, sp, keyRegister, source, 36))
         return std::nullopt;
     // Count how often the list was changed

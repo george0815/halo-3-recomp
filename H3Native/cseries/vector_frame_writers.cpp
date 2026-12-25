@@ -68,8 +68,7 @@ namespace
     }
 }
 
-// Turns one direction so that it is at right angles to another. An object's "up" must always be at right angles to
-// its
+// Turns one direction so that it is at right angles to another. An object's "up" must always be at right angles to its
 // "forward", and rounding makes that a bit wrong in time.
 //   In:  r3 forward; r4 up, is changed
 //   Out: f1 = how long it was before it was made 1 long (0 when both were the same direction)

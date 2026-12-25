@@ -32,6 +32,10 @@ namespace h3::hooks
     // tools/films/run_film.sh): replays of a film match word for word.
     bool FilmDeterminism();
 
+    // How many maps have been loaded since the program started, the main menu
+    // included (hooks/level_reset.cpp); readable from any thread.
+    uint32_t LevelLoads();
+
     // The main thread's game tick as of its last frame (0 before game time
     // exists), readable from any thread; for logs (H3_LOG_READS).
     uint32_t CurrentGameTick();

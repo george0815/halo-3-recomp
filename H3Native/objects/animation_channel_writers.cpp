@@ -82,11 +82,11 @@ H3_REPLACE_STORES(820E2180, animation_channel_frame_cursor_new, {
     return int32_t(sum) > 0 ? 1u : 0u;
 })
 
-// Sets the state of something that plays back to the beginning.
-//   In:  r3 state {+0 and +2 flags, +16 what plays, +20 time}; r4 what plays, or NONE
+// Sets the state of a sound channel back to the beginning.
+//   In:  r3 state {+0 and +2 flags, +16 the sound, +20 time}; r4 the sound, or NONE
 //   Out: r3 as it came
 // (name unconfirmed)
-H3_REPLACE_STORES(822FA260, animation_channel_state_reset, {
+H3_REPLACE_STORES(822FA260, sound_channel_state_reset, {
     uint32_t state = ctx.r3.u32, handle = ctx.r4.u32;
     StoreOverlay memory(stores);
     memory.Store32(state + 16, handle);

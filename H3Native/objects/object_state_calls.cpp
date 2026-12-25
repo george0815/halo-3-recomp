@@ -11,10 +11,13 @@
 #include "native_helpers.h"
 #include "objects/object_reads.h"
 #include "replace.h"
+#include "types/string_names.h"
 
 #include <climits>
 #include <cmath>
 #include <cstdint>
+
+namespace names = h3::native::names;  // the game's own names for parts, animations and values
 
 PPC_EXTERN_FUNC(sub_82081358);
 PPC_EXTERN_FUNC(sub_82081428);
@@ -177,12 +180,13 @@ H3_REPLACE_INT(8234B318, weapon_set_rounds, {
     return Call(ctx, base, sub_820E2C20, handle);
 })
 
-// Notes the time and starts one of two animations on an object.
+// A new piece of equipment: notes the time, and starts its first animation.
 //   In:  r3 object handle
-//   Out: +372 = now, +376 = NONE (or now, when the tag's +436 is 0), +384 and +396 reset; animation 12 when its timer
-//        has run out (sub_820EBA28 gives 0), else 659, if the object has animations; r3 = 1
-// (name unconfirmed)
-H3_REPLACE_INT(8235A1F8, object_start_timed_animation, {
+//   Out: +372 = now, +376 = NONE (or now, when the tag's +436 is 0), +384 and +396 reset; animation 12 ("idle") when its timer has
+//        run out
+//        (sub_820EBA28 gives 0), else 659, if the object has animations; r3 = 1
+// (named after its place in the game's table of what objects consist of; see types/object_parts.md)
+H3_REPLACE_INT(8235A1F8, equipment_new, {
     uint32_t handle = ctx.r3.u32;
     GuestFrame frame(ctx, base, 16);
     uint32_t now = Load32(objects::TlsSlot(ctx, 188) + 12);
@@ -197,16 +201,16 @@ H3_REPLACE_INT(8235A1F8, object_start_timed_animation, {
     Store32(object + 396, kNone);
     Store32(object + 392, c);
     Call(ctx, base, sub_820EBA28, handle);
-    // Which animation? 12 when the timer has run out
-    uint32_t kind = ctx.f1.f64 == Real(kZero) ? 12u : 659u;
+    // Which animation? The usual one if there is no time left, otherwise the one for giving something off
+    uint32_t kind = ctx.f1.f64 == Real(kZero) ? names::kIdle : names::kEmitting;
     object = ObjectOf(ctx, handle);
     // Objects without animations are done here (65535 is the 16-bit "none")
     uint32_t offset = Load16(object + 336);
     if (offset == 65535)
         return 1;
     uint32_t shifted = uint32_t(int32_t(int16_t(offset)));
-    // 226 means "any" for three parts of the animation's name
-    Call(ctx, base, sub_8228FF10, shifted + object, 226u, 226u, 226u, kind, 130u, 31u, shifted);
+    // For how it stands and what it holds now
+    Call(ctx, base, sub_8228FF10, shifted + object, names::kCurrent, names::kCurrent, names::kCurrent, kind, 130u, 31u, shifted);
     return 1;
 })
 
@@ -240,7 +244,7 @@ H3_REPLACE_INT(82354A18, object_set_forward, {
     }
     // Make its length 1. Straight up or down there is nothing left of it: keep the old one
     uint32_t r3 = Call(ctx, base, sub_8209B308, result);
-    if (ctx.f1.f64 <= Real(kZero))
+    if (!(ctx.f1.f64 > Real(kZero)))
         return r3;
     Copy(object + 96, result, 12);
     return r3;
@@ -360,7 +364,7 @@ H3_REPLACE_INT(8233D6B8, object_clamp_push_direction, {
     along = Single(uz * Real(velocity + 8) + along);
     // What may still be added. Not less than 0: a push never slows it down
     double left = Single(reach - along);
-    if (!(length <= left))
+    if (length > left)
         length = left;
     if (!(length > zero))
         length = zero;
@@ -550,7 +554,7 @@ H3_REPLACE_INT(82509510, object_list_set_ai_disregard, {
 // Tells whether a unit can play an animation, itself or through a fallback.
 // Asks sub_82355460 first, then the unit's own animations.
 //   In:  r3 unit handle; r4 animation name; r5 which variant; r6 where to say a fallback is needed, or 0
-//   Out: r3 = 1 when it can; *r6 = 1 when only animation 138 will do
+//   Out: r3 = 1 when it can; *r6 = 1 when only the animation of the mode "combat" will do
 // (name unconfirmed)
 H3_REPLACE_INT(82355538, unit_animation_available, {
     uint32_t handle = ctx.r3.u32, marker = ctx.r4.u32, extra = ctx.r5.u32, out = ctx.r6.u32;
@@ -558,7 +562,7 @@ H3_REPLACE_INT(82355538, unit_animation_available, {
     if (out != 0)
         Store8(out, 0);
     // The simple question first
-    if (True(Call(ctx, base, sub_82355460, handle, marker, 226u, 226u, extra)))
+    if (True(Call(ctx, base, sub_82355460, handle, marker, names::kCurrent, names::kCurrent, extra)))
         return 1;
     // The unit's animation channel is somewhere in its data; +336 says where
     auto Block = [&]() {
@@ -566,15 +570,15 @@ H3_REPLACE_INT(82355538, unit_animation_available, {
         return object + uint32_t(int32_t(int16_t(Load16(object + 336))));
     };
     // Does it have the animation itself?
-    if (True(Call(ctx, base, sub_8228EFF0, Block(), marker, 226u, 226u, extra, 0u)))
+    if (True(Call(ctx, base, sub_8228EFF0, Block(), marker, names::kCurrent, names::kCurrent, extra, 0u)))
         return 1;
     // The caller doesn't want a fallback
     if (out == 0)
         return 0;
-    // Animation 138 for the way it stands and holds its weapon now?
+    // The animation of the mode "combat", with the weapon that it holds now?
     uint32_t block = Block(), found = frame.Address(16);
     Store32(frame.Address(4), 0);
-    Call(ctx, base, sub_821214B0, found, objects::RawTagAddress(Load32(block + 124)), 138u, Load32(block + 136),
+    Call(ctx, base, sub_821214B0, found, objects::RawTagAddress(Load32(block + 124)), names::kCombat, Load32(block + 136),
         Load32(block + 140), extra, 0u, 0u);
     // A negative number means that it wasn't found
     if (int16_t(Load16(found + 2)) >= 0)
@@ -582,8 +586,8 @@ H3_REPLACE_INT(82355538, unit_animation_available, {
         Store8(out, 1);
         return 1;
     }
-    // Or animation 138 in any way?
-    if (!True(Call(ctx, base, sub_8228EFF0, Block(), 138u, 226u, 226u, extra, 0u)))
+    // Or that of "combat" with whatever it holds?
+    if (!True(Call(ctx, base, sub_8228EFF0, Block(), names::kCombat, names::kCurrent, names::kCurrent, extra, 0u)))
         return 0;
     Store8(out, 1);
     return 1;
@@ -626,7 +630,7 @@ H3_REPLACE_INT(8233D538, object_region_get_point, {
         uint32_t tag = objects::RawTagAddress(Load32(ObjectOf(ctx, parent)));
         uint32_t model = Load32(tag + 64);
         if (model == kNone)
-            return r3;
+            return kNone;
         index = int32_t(Call(ctx, base, sub_82262F60, model, name));
         r3 = Call(ctx, base, sub_8209F748, parent, b, c, d, a);
         if (index < 0 || index >= int32_t(Load32(b)))
@@ -759,9 +763,10 @@ H3_REPLACE_INT(82367558, antenna_new, {
     return handle;
 })
 
-// Takes an object out of its flock, and makes every flock's leader stop following it.
+// Takes an object out of its flock, and makes everyone in every flock who followed it stop doing so.
+// The game calls this when a small Flood creature disappears.
 //   In:  r3 object handle
-//   Out: any entry that pointed at the object (+32 of a flock's data) = NONE
+//   Out: +32 (who it follows) = NONE for each flock member that pointed at the object
 // (name unconfirmed)
 H3_REPLACE_INT(8255DE38, flock_forget_object, {
     uint32_t handle = ctx.r3.u32, r3 = handle;
@@ -791,18 +796,23 @@ H3_REPLACE_INT(8255DE38, flock_forget_object, {
         Store32(copy, index);
         if (r3 == 0)
             return r3;
-        // +8 is the object that leads the flock
+        // Go through the flock: +8 is its first member, and each member knows the next one (+4 of its data)
         uint32_t entry = Load32(objects::TlsSlot(ctx, 308) + 68) + (index & 0xFFFF) * 76;
-        uint32_t target = Load32(entry + 8);
-        if (target == kNone)
-            continue;
-        uint32_t other = ObjectOf(ctx, target);
-        if (Load32(other + 368) != 1)
-            continue;
-        // Does the leader follow our object?
-        uint32_t block = other + uint32_t(int32_t(int16_t(Load16(other + 374))));
-        if (block != 0 && Load32(block + 32) == handle)
-            Store32(block + 32, kNone);
+        uint32_t member = Load32(entry + 8);
+        while (member != kNone)
+        {
+            uint32_t other = ObjectOf(ctx, member);
+            // Only a member of a flock (1) has this data; without it the chain ends here
+            if (Load32(other + 368) != 1)
+                break;
+            uint32_t block = other + uint32_t(int32_t(int16_t(Load16(other + 374))));
+            if (block == 0)
+                break;
+            // Does it follow our object? Then it has nobody to follow any more
+            if (Load32(block + 32) == handle)
+                Store32(block + 32, kNone);
+            member = Load32(block + 4);
+        }
     }
     return r3;
 })
@@ -843,6 +853,7 @@ H3_REPLACE_INT(82264CD0, map_variant_set_vehicle_set, {
             Store16(object + 32, 0xFFFF);
             return result;
         }
+        // Not in multiplayer, or the map's own set: take it without a question
         Store16(object + 34, variant);
         return result;
     }
@@ -887,7 +898,7 @@ H3_REPLACE_INT(823625F8, object_aim_eye_nodes, {
     if (state == 0)
         return result;
     // Marker 157 says which way its face points
-    result = Call(ctx, base, sub_820FCF30, object, 157u, frame.Address(0), 1u, 0u);
+    result = Call(ctx, base, sub_820FCF30, object, names::kHead, frame.Address(0), 1u, 0u);
     if (int16_t(result) <= 0)
         return result;
     // Turn both eyes. -1 means that the model doesn't have that node
@@ -900,11 +911,11 @@ H3_REPLACE_INT(823625F8, object_aim_eye_nodes, {
     return result;
 })
 
-// Slows an object down sideways, without changing how it falls or rises.
-//   In:  r3 object handle; only for objects that aren't attached to another
+// Slows a Hornet (a vehicle of the kind "vtol") down over the ground, without changing how it falls or rises.
+//   In:  r3 the vehicle; only while it isn't attached to another object
 //   Out: its velocity; the part lost each tick is the tag's drag times the object's +684, at most all of it
 // (name unconfirmed)
-H3_REPLACE_INT(82376C58, object_apply_horizontal_drag, {
+H3_REPLACE_INT(82376C58, vtol_apply_sideways_drag, {
     uint32_t object = ctx.r3.u32;
     GuestFrame frame(ctx, base, 112);
     uint32_t data = Data(ctx, object);
@@ -928,7 +939,7 @@ H3_REPLACE_INT(82376C58, object_apply_horizontal_drag, {
     // How much is lost in this tick, from nothing (0) to everything (1)
     double p = Single(Single(size * scale) * global);
     double clamp;
-    if (!(p <= zero) && Single(Single(global * scale) * size) >= one)
+    if (p > zero && Single(Single(global * scale) * size) >= one)
         clamp = one;
     else
         clamp = p <= zero ? zero : p;
@@ -943,22 +954,22 @@ H3_REPLACE_INT(82376C58, object_apply_horizontal_drag, {
     return Call(ctx, base, sub_820E2B70, object, frame.Address(32), center);
 })
 
-// Handles a unit's custom animation reaching its key moment, and passes a waiting request on.
-//   In:  r3 object handle; r4 the animation channel that reports it; ignored when it isn't the object's (+354)
+// The usual animation of a creature (an infection form) is over. If it was waiting for that to do something, it does it now.
+//   In:  r3 object handle; r4 the slot that reports it; ignored when it isn't the object's first (+354)
 //   Out: r3 = 1 when a request (+364 bit 1) was waiting
-// (name unconfirmed: what animation 80 and the request are isn't known)
-H3_REPLACE_INT(823973C8, object_attachment_check_marker, {
+// (the game's own name for it, except for the last word; see types/motor_names.h)
+H3_REPLACE_INT(823973C8, motor_task_creature_default_ended, {
     uint32_t object = ctx.r3.u32, attachment = ctx.r4.u32;
     GuestFrame frame(ctx, base, 16);
     uint32_t data = Data(ctx, object);
-    // Another channel's event: not for us
+    // Another slot: not for us
     if (data + uint32_t(Short(data + 354)) != attachment)
         return 0;
     // Is an animation playing at all? (+17 on, +0 a real graph, +10 a real animation)
     uint32_t part = data + uint32_t(Short(data + 336));
     if (Load8(part + 17) == 0 || Load32(part) == kNone || Load16(part + 10) >= 32768)
         return 0;
-    // Note that animation 80 has got there
+    // It was "landing_dead": note that it lies there
     if (Load32(part + 144) == 80)
     {
         Store16(data + 364, Load16(data + 364) | 8);

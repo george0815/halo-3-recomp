@@ -369,24 +369,24 @@ H3_REPLACE_FLOAT(8236E968, biped_crouch_step_get, {
     return float(step);
 })
 
-// Gives in which of four directions a biped wants to move, for choosing an animation.
-//   In:  r3 biped {+496 to the side, +500 forward}
-//   Out: r3 = 0 to 3
-// (name unconfirmed)
-H3_REPLACE_INT(82373F00, biped_turn_direction_get, {
+// Chooses the trick that the driver of an alien fighter (a Banshee) wants, by where the stick is pushed.
+//   In:  r3 vehicle {+392 what the driver presses, +496 forward, +500 to the side, +1096 bit 8 it may do tricks}
+//   Out: r3 = 0 none, 1 and 2 a roll to one side or the other, 3 a loop
+// (name after what it does; the kind of vehicle is known from vehicle_step, 0x820F1B88, and from its tag)
+H3_REPLACE_INT(82373F00, fighter_choose_trick, {
     ppc::FlushModeOff flushModeOff(ctx);
     uint32_t data = Data(ctx, ctx.r3.u32);
-    // It can't now
+    // It can't do tricks now, or the driver doesn't want one
     if ((Load16(data + 1096) & 8) == 0 || (Load32(data + 392) & 0x800) != 0)
         return 0;
     double across = Real(data + 496), along = Real(data + 500);
-    // It hardly wants to move at all
+    // The stick has to be pushed nearly as far as it goes: 0.75 forward or back, 0.7 to the side
     if (!(std::fabs(across) > Real(0x82022B14)) && !(std::fabs(along) > Real(0x820226CC)))
         return 0;
-    constexpr uint32_t kAngles = 0x820587AC;  // a table of angles
+    constexpr uint32_t kAngles = 0x820587AC;  // {355, 5, 216, 144 and 720 degrees, .., 360}
     ctx.f1.f64 = along;
     ctx.f2.f64 = across;
-    // The angle of the direction. Turn it by an eighth of a circle, and bring it back between 0 and a full circle
+    // The angle of the stick: 0 is forward. Add two full circles, and take what is left after dividing by one: 0 to 360
     Call(ctx, base, sub_82081228);
     ctx.f1.f64 = Single(Single(ctx.f1.f64) + Real(kAngles + 16));
     // A full circle, as a number of 64 bits
@@ -394,7 +394,7 @@ H3_REPLACE_INT(82373F00, biped_turn_direction_get, {
     std::memcpy(&ctx.f2.f64, &turn, sizeof(turn));
     Call(ctx, base, sub_82143A28);
     double angle = Single(ctx.f1.f64), limit = Real(kAngles + 12);
-    // Which quarter is it in?
+    // Back: a loop. Forward: nothing. Else a roll to one side or the other
     if (!(angle < limit) && !(angle > Real(kAngles + 8)))
         return 3;
     if (angle < Real(kAngles + 4) || angle > Real(kAngles))

@@ -47,6 +47,11 @@ if (H3_RECORD_CALLS)
     target_compile_options(H3RecompLib PRIVATE "SHELL:${H3_FORCE_INCLUDE}${CMAKE_CURRENT_SOURCE_DIR}/debug/record_calls.h")
 endif()
 
+option(H3_LOG_LOADS "Report what the game's functions read from memory, for H3Recomp --fuzz-calls (slow; testing only)" OFF)
+if (H3_LOG_LOADS)
+    target_compile_options(H3RecompLib PRIVATE "SHELL:${H3_FORCE_INCLUDE}${CMAKE_CURRENT_SOURCE_DIR}/debug/log_loads.h")
+endif()
+
 # --- DLLs the game loads with XexLoadImage ----------------------------------
 #
 # Each one is recompiled separately into modules/<name>/ (tools/recompile.sh)

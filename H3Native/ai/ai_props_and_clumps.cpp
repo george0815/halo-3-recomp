@@ -11,6 +11,7 @@
 #include "native_helpers.h"
 #include "objects/object_reads.h"
 #include "replace.h"
+#include "types/behavior_names.h"
 
 #include <climits>
 #include <cmath>
@@ -27,6 +28,7 @@ PPC_EXTERN_FUNC(sub_82557400);  // actor_clump_delete_prop
 
 namespace
 {
+    namespace behaviors = h3::native::behaviors;  // the numbers of what AI characters do
     using namespace h3::native::helpers;
     namespace objects = h3::native::objects;
     namespace ppc = h3::native::cseries::ppc;
@@ -72,18 +74,15 @@ H3_REPLACE_INT(8250D160, ai_task_chain_add_actor, {
     return prop;
 })
 
-// Picks what an actor does about a target it shares with a behaviour's record.
-// Only when the actor's prop reference (+1196) is the record's (+48), the record is active (+52 above 0) and
-// actor +1178 is under 9.
-//   In:  r3 actor handle; r4 record
-//   Out: r3 = 27 when the prop reference's +52 is under 0.8 r3 = -2 when the target moves slower than 1, its tracking
-//        entry has +64 under 0.31, and the prop reference's +52 is at most 15; else r3 = -1 unless it answers -2, the
-//        tracking entry's +64 becomes 1
-// (name unconfirmed: "seat" is a leftover guess)
-H3_REPLACE_INT(8253D600, actor_prop_seat_state, {
+// What a surprised actor does next: it hits the enemy who came so near, or goes on being surprised.
+//   In:  r3 actor {+1178 how it fights, +1196 target}; r4 the behavior's state {+48 who surprised it, +52 above 0 while it lasts}
+//   Out: r3 = 27 (melee_charge) when the enemy is nearer than 0.8; -2 (go on) when the enemy is slow, and not too far away;
+//        else -1 (over). Unless it goes on, it notes in what it remembers of the target that this has happened (+64 = 1)
+// (name from the game's own list of behaviors: "surprise")
+H3_REPLACE_INT(8253D600, behavior_surprise_check, {
     uint32_t vehicle = ctx.r4.u32;
     uint32_t result = kNone;
-    // The record isn't active
+    // The surprise is over
     if (int32_t(Load32(vehicle + 52)) <= 0)
         return result;
     uint32_t actor = Load32(objects::TlsSlot(ctx, 92) + 68) + (ctx.r3.u32 & 0xFFFF) * 2700;
@@ -101,11 +100,10 @@ H3_REPLACE_INT(8253D600, actor_prop_seat_state, {
         if (entry != 0)
             seat = entry + 116;
     }
-    // +52 is how far away the target is. (Written this way round so that "not a number" does the same as in the
-    // original)
+    // +52 is how far away the target is
     double one = Real(kOne);
-    if (!(Real(propRef + 52) >= Real(0x82022510)))  // - 1708: 0.8
-        result = 27;
+    if (Real(propRef + 52) < Real(0x82022510))  // - 1708: 0.8
+        result = behaviors::kMeleeCharge;
     else
     {
         // Get three numbers about the target's outermost object, and with Pythagoras how large they are together
@@ -118,7 +116,7 @@ H3_REPLACE_INT(8253D600, actor_prop_seat_state, {
         double sum = Single(z * z + Single(y * y + Single(x * x)));
         double distance = Single(std::sqrt(sum));
         // All three have to be small enough for -2
-        if (!(distance >= one) && !(Real(seat + 64) >= Real(0x820008CC)) && !(Real(propRef + 52) > Real(0x82022BBC)))
+        if (distance < one && Real(seat + 64) < Real(0x820008CC) && !(Real(propRef + 52) > Real(0x82022BBC)))
             result = 0xFFFFFFFE;
     }
     // Nothing is remembered: nothing to note

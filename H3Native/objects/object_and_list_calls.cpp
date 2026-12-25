@@ -9,12 +9,15 @@
 #include "guest_call.h"
 #include "objects/object_reads.h"
 #include "replace.h"
+#include "types/string_names.h"
 
 #include <cmath>
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
 #include <optional>
+
+namespace names = h3::native::names;  // the game's own names for parts, animations and values
 
 PPC_EXTERN_FUNC(sub_82081E90);  // map_get_load_state
 PPC_EXTERN_FUNC(sub_82085528);  // datum_delete
@@ -60,7 +63,7 @@ PPC_EXTERN_FUNC(sub_8233E1A0);
 PPC_EXTERN_FUNC(sub_823556B0);  // unit_get_weapon_flags
 PPC_EXTERN_FUNC(sub_823557A8);  // unit_stimulus_is_active
 PPC_EXTERN_FUNC(sub_823559C8);  // unit_has_active_stimulus
-PPC_EXTERN_FUNC(sub_8236D598);  // object_get_physics_motion_class
+PPC_EXTERN_FUNC(sub_8236D598);  // motor_get_usual_state
 PPC_EXTERN_FUNC(sub_823A1600);  // session_is_running
 PPC_EXTERN_FUNC(sub_823D2188);
 PPC_EXTERN_FUNC(sub_823F7AE0);
@@ -333,11 +336,12 @@ H3_REPLACE_INT(822AE5B0, cache_entry_unlink, {
 })
 
 // Moves a particle system on: each of its emitters makes new particles.
-//   In:  r3 system; r5 view; r6 state (the inputs for the effect's numbers); f1 seconds that have passed
+//   In:  r3 system; r5 1 to fix a trail's last point, 0 to let it move along; r6 state (the inputs for the effect's numbers);
+//        f1 seconds that have passed
 //   Out: r3 is what the last call left
 // (name unconfirmed)
 H3_REPLACE_INT(822B5090, particle_system_emitters_update, {
-    uint32_t system = ctx.r3.u32, view = ctx.r5.u32, state = ctx.r6.u32, result = system;
+    uint32_t system = ctx.r3.u32, isFixed = ctx.r5.u32, state = ctx.r6.u32, result = system;
     double delta = ctx.f1.f64;
     GuestFrame frame(ctx, base, 64);  // the callees leave stack addresses in r3
     // The inputs still belong to another system: work out again what depends on that
@@ -353,7 +357,7 @@ H3_REPLACE_INT(822B5090, particle_system_emitters_update, {
     {
         uint32_t emitter = TlsElement(ctx, 528, handle, 76);
         ctx.f1.f64 = delta;
-        result = Call(ctx, base, sub_822B5B08, emitter, 0u, view, state);
+        result = Call(ctx, base, sub_822B5B08, emitter, 0u, isFixed, state);
         handle = Load32(emitter + 4);
     }
     return result;
@@ -450,20 +454,21 @@ H3_REPLACE_INT(8248BDF8, widget_has_focus, {
     return Call(ctx, base, sub_8248BE98, focused, list != 0 ? list : widget);
 })
 
-// Whether an actor reacts to something it has noticed.
-//   In:  r3 actor {+20 unit, +60 whether it may react, +1168 what it has noticed}
-//   Out: r3 = 3 (it does) or 0
-// (name unconfirmed)
-H3_REPLACE_INT(82573028, actor_stimulus_react, {
+// Whether a flood creature that shoots wants to become something else.
+// The three forms are 0 (shoots), 1 (tank) and 2 (sneaks). Changing into 2 begins right here.
+//   In:  r3 actor {+20 unit, +60 it is time to decide, +1166 passed on, +1168 into which form, or -1}
+//   Out: r3 = 3 or 0
+// (name from the game's own list of behaviors: "ranged_morph")
+H3_REPLACE_INT(82573028, behavior_ranged_morph_wants, {
     uint32_t handle = ctx.r3.u32, actor = TlsElement(ctx, 92, handle, 2700);
-    uint32_t kind = uint32_t(Short(actor + 1168));
-    // It has noticed nothing, or its body is still reacting to something else
-    if (kind == kNone || True(Call(ctx, base, sub_823559C8, Load32(actor + 20))))
+    uint32_t form = uint32_t(Short(actor + 1168));
+    // It doesn't want to change, or its body is busy with something else
+    if (form == kNone || True(Call(ctx, base, sub_823559C8, Load32(actor + 20))))
         return 0;
-    if (kind < 2)
+    if (form < 2)
         return Load8(actor + 60) != 0 ? 3u : 0u;
-    // Kind 2 isn't a behavior: only pass it on
-    if (kind == 2)
+    // Into one that sneaks: this needs no behavior of its own
+    if (form == 2)
         Call(ctx, base, sub_8250B490, handle, 2u, uint32_t(Load8(actor + 1166)), 1u);
     return 0;
 })
@@ -490,11 +495,11 @@ H3_REPLACE_INT(82290EE0, matrix_apply_scenario_camera_point, {
     return Call(ctx, base, sub_8209D1A0, rotation, matrix, matrix);
 })
 
-// Goes on with a unit's flinching, from the second time on.
+// Is the animation over that a unit was told to play? Then it goes back to its usual state, one tick later.
 //   In:  r3 unit
-//   Out: r3 is what sub_8236D598<object_get_physics_motion_class> answers, or NONE
+//   Out: r3 the state that follows, or NONE: it goes on
 // (name unconfirmed)
-H3_REPLACE_INT(82391EE0, unit_flinch_next, {
+H3_REPLACE_INT(82391EE0, motor_custom_animation_choose_next, {
     uint32_t unit = ctx.r3.u32, data = Data(ctx, unit);
     uint32_t state = data + uint32_t(Short(data + 358));
     // A biped first lets go of what it holds
@@ -503,10 +508,10 @@ H3_REPLACE_INT(82391EE0, unit_flinch_next, {
         GuestFrame frame(ctx, base, 64);
         Call(ctx, base, sub_8210B210, unit, 0u, 0u, 0u, 0u, frame.Address(0));
     }
-    // It isn't flinching
+    // It isn't over
     if (Load8(state + 8) == 0)
         return kNone;
-    // Count the times
+    // Wait for one more tick
     int32_t times = int16_t(Load16(state + 10) + 1);
     Store16(state + 10, uint32_t(times));
     return times > 1 ? Call(ctx, base, sub_8236D598, unit) : kNone;
@@ -556,7 +561,7 @@ H3_REPLACE_INT(8228EB20, animation_get_marker, {
     uint32_t state = ctx.r3.u32, out = ctx.r4.u32, mode = ctx.r5.u32, name = ctx.r6.u32;
     const uint32_t rest[] = {ctx.r7.u32, ctx.r8.u32, ctx.r9.u32, ctx.r10.u32};
     // 226 is "any": use the present mode
-    if (mode == 226)
+    if (mode == names::kCurrent)
         mode = Load32(state + 132);
     GuestFrame frame(ctx, base, 96);
     uint32_t chosen = frame.Address(0), channel = frame.Address(16);
@@ -602,27 +607,27 @@ H3_REPLACE_INT(822FC828, nodes_compose, {
     return result;
 })
 
-// Puts a listener (the place from where a player hears) back to its start.
-//   In:  r3 listener (592 bytes)
+// Puts back to the start what is known about the light that falls on an object (see object_get_render_state).
+//   In:  r3 the light's state (592 bytes): {+0 the object, .., +28 the light itself, 504 bytes, .., +532 rooms of the map}
 //   Out: r3 is what the copy left
 // (name unconfirmed)
-H3_REPLACE_INT(8244A218, sound_listener_reset, {
-    uint32_t listener = ctx.r3.u32;
-    Call(ctx, base, sub_8258E5C0, listener, 0u, 592u);
-    // Belongs to nobody
-    Store32(listener, kNone);
-    Store32(listener + 8, kNone);
-    // Default settings from the game's data
-    uint32_t result = Call(ctx, base, sub_8258E090, listener + 28, 0x82744270u, 504u);  // how bright usually
+H3_REPLACE_INT(8244A218, object_light_state_reset, {
+    uint32_t light = ctx.r3.u32;
+    Call(ctx, base, sub_8258E5C0, light, 0u, 592u);
+    // Belongs to no object yet
+    Store32(light, kNone);
+    Store32(light + 8, kNone);
+    // The usual light, until it is known better
+    uint32_t result = Call(ctx, base, sub_8258E090, light + 28, 0x82744270u, 504u);  // how bright usually
     double level = Real(0x82000AA8);  // -0.0
-    StoreFloat(listener + 16, level);
-    StoreFloat(listener + 20, level);
-    StoreFloat(listener + 24, Real(0x82032938));  // -1.0
-    Store32(listener + 548, kNone);
-    StoreFloat(listener + 544, Real(0x820221FC));  // 1.0
+    StoreFloat(light + 16, level);
+    StoreFloat(light + 20, level);
+    StoreFloat(light + 24, Real(0x82032938));  // -1.0
+    Store32(light + 548, kNone);
+    StoreFloat(light + 544, Real(0x820221FC));  // 1.0
     // Six numbers of 16 bits: "none"
     for (uint32_t i = 532; i < 544; i += 2)
-        Store16(listener + i, kNone);
+        Store16(light + i, kNone);
     return result;
 })
 

@@ -9,11 +9,14 @@
 #include "guest_call.h"
 #include "objects/object_reads.h"
 #include "replace.h"
+#include "types/motor_names.h"
 
 #include <cmath>
 #include <cstdint>
 #include <cstring>
 #include <optional>
+
+namespace motor_tasks = h3::native::motor_tasks;
 
 PPC_EXTERN_FUNC(sub_82080668);  // game_time_paused
 PPC_EXTERN_FUNC(sub_82080800);
@@ -51,11 +54,11 @@ PPC_EXTERN_FUNC(sub_8213D038);
 PPC_EXTERN_FUNC(sub_821BB850);  // object_update_fixed_state
 PPC_EXTERN_FUNC(sub_821BBFC8);  // object_definition_can_create_havok_component
 PPC_EXTERN_FUNC(sub_821BE128);
-PPC_EXTERN_FUNC(sub_821F39B8);  // sound_system_is_paused
-PPC_EXTERN_FUNC(sub_821F4460);  // scenario_path_get_campaign
-PPC_EXTERN_FUNC(sub_821F44C8);  // scenario_path_get_map
-PPC_EXTERN_FUNC(sub_821F46E8);  // sound_bank_find
-PPC_EXTERN_FUNC(sub_821F56E0);  // named_slot_find
+PPC_EXTERN_FUNC(sub_821F39B8);  // map_copy_is_off
+PPC_EXTERN_FUNC(sub_821F4460);  // map_get_importance_of_copy
+PPC_EXTERN_FUNC(sub_821F44C8);  // map_get_importance_of_waiting
+PPC_EXTERN_FUNC(sub_821F46E8);  // map_copy_failure_find
+PPC_EXTERN_FUNC(sub_821F56E0);  // map_file_find
 PPC_EXTERN_FUNC(sub_821F5CA8);
 PPC_EXTERN_FUNC(sub_82250618);  // physics_body_record_new
 PPC_EXTERN_FUNC(sub_82250708);
@@ -338,13 +341,13 @@ H3_REPLACE_INT(821BB850, object_update_fixed_state, {
     if ((objects::ShiftBit(Load8(Header(ctx, object) + 3)) & 1) == 0)
         return result;
     GuestFrame frame(ctx, base, 128);
-    // Fill in an action of kind 5 on the stack
-    uint32_t action = frame.Address(0);
-    Store8(action, 1);
-    Store8(action + 1, 0);
-    Store32(action + 8, kNone);
-    Store32(action + 4, 5);
-    return Call(ctx, base, sub_8233E620, object, action);
+    // Its body has to work out its pose for lying still again. Fill in the wish for that on the stack
+    uint32_t wish = frame.Address(0);
+    Store8(wish, 1);
+    Store8(wish + 1, 0);
+    Store32(wish + 8, kNone);
+    Store32(wish + 4, motor_tasks::kBipedRelaxationPoseRebuild);
+    return Call(ctx, base, sub_8233E620, object, wish);
 })
 
 // Lets the four controllers vibrate as the game has worked out, or stops them.
@@ -463,7 +466,7 @@ H3_REPLACE_FLOAT(8209EE90, collision_test_object_reference, {
     GuestFrame frame(ctx, base, 48);
     // And with these flags?
     ctx.r3.u64 = flags;
-    sub_8209EFA0(ctx, base);
+    Call(ctx, base, sub_8209EFA0);
     if ((ctx.r3.u32 & Load16(reference + 6)) != 0)
         return objects::LoadFloat(test + 52);
     // Does the line hit the ball around it?
@@ -482,7 +485,7 @@ H3_REPLACE_FLOAT(8209EE90, collision_test_object_reference, {
     ctx.r8.u64 = Load32(test + 24);
     ctx.r9.u64 = Load32(test + 28);
     ctx.r10.u64 = Load32(test + 32);
-    sub_8209F170(ctx, base);
+    Call(ctx, base, sub_8209F170);
     // Not hit: what was found before stays
     if (!True(ctx.r3.u32))
         return objects::LoadFloat(test + 52);

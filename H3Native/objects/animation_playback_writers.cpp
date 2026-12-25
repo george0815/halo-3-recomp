@@ -202,7 +202,9 @@ H3_REPLACE_STORES(820E97A8, animation_overlay_get, {
     ppc::FlushModeOff flushModeOff(ctx);
     StoreOverlay memory(stores);
     uint32_t out = ctx.r3.u32, state = ctx.r4.u32, index = ctx.r5.u32, weight = ctx.r6.u32, overlay = state + 32 + index * 4;
+    // What the original leaves on its stack
     PushFrame(memory, ctx, 28, 128);
+    // The weight is kept as a whole number of 16 bits. Below 0 means that it doesn't count: then it is 0
     if (weight != 0)
     {
         uint32_t bits = memory.Load32(kRealZero);
@@ -216,6 +218,7 @@ H3_REPLACE_STORES(820E97A8, animation_overlay_get, {
         }
         memory.Store32(weight, bits);
     }
+    // The animation itself: two halves of 16 bits
     memory.Store16(out, memory.Load16(overlay));
     memory.Store16(out + 2, memory.Load16(overlay + 2));
     return out;
@@ -322,15 +325,19 @@ H3_REPLACE_STORES(822FAA68, animation_state_pivot_get, {
 H3_REPLACE_STORES(821215C8, object_animation_find_current, {
     StoreOverlay memory(stores);
     uint32_t out = ctx.r3.u32, object = ctx.r4.u32;
+    // The weapon's class, the weapon, and what the object does
     const uint32_t wanted[3] = { ctx.r5.u32, ctx.r6.u32, ctx.r7.u32 };
+    // Room for the answer, and for the words for which it is found (nobody needs those here)
     PushFrame(memory, ctx, 30, 176);
     GuestFrame buffer(ctx, base, 96);
     uint32_t handle = buffer.Address(16);
     // The function has more arguments than registers; the rest go over the stack
     h3::GuestRef<uint32_t>(buffer.Address(4)) = handle;
     h3::GuestRef<uint32_t>(handle) = kNone;
+    // Look it up in the animations of the object's model
     bool found = (Call(ctx, base, sub_820E84A8, object, memory.Load32(object + 132), wanted[0], wanted[1], wanted[2], 0u,
                       buffer.Address(48), buffer.Address(32)) & 0xFF) != 0;
+    // Not found: both halves are -1
     uint32_t value = found ? objects::Load32(handle) : kNone;
     memory.Store16(out, uint16_t(value >> 16));
     memory.Store16(out + 2, uint16_t(value));

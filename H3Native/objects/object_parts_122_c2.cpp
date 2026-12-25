@@ -9,11 +9,14 @@
 #include "guest_call.h"
 #include "objects/object_reads.h"
 #include "replace.h"
+#include "types/string_names.h"
 
 #include <cmath>
 #include <cstdint>
 #include <cstring>
 #include <optional>
+
+namespace names = h3::native::names;  // the game's own names for parts, animations and values
 
 PPC_EXTERN_FUNC(sub_820817B0);
 PPC_EXTERN_FUNC(sub_820846A8);
@@ -159,8 +162,8 @@ H3_REPLACE_INT(8209EFA0, unit_control_flags_pack, {
 // Lets an actor choose what to do next: what a script commands, or what its own list of behaviors says.
 //   In:  r3 actor {+1352 to +1357 the present ones, +2692 command script}; r4 kind; r5 where to put details
 //   Out: r3 = the behavior, or -1
-// (name unconfirmed)
-H3_REPLACE_INT(820B6570, actor_choose_behavior, {
+// (name from the game's own list of behaviors: "activity")
+H3_REPLACE_INT(820B6570, behavior_activity_decide, {
     uint32_t handle = ctx.r3.u32, kind = ctx.r4.u32, out = ctx.r5.u32, actor = Actor(ctx, handle);
     // Fill in what is known
     Store8(out + 12, 5);
@@ -257,11 +260,11 @@ H3_REPLACE_INT(820845A8, content_list_find_part, {
     return result;
 })
 
-// Lets an object's animation go on by one tick.
+// Each tick of a piece of scenery: lets its animation go on.
 //   In:  r3 object
 //   Out: r3 = 1 when something moves, else 0
-// (name unconfirmed)
-H3_REPLACE_INT(820EC248, object_animation_update, {
+// (named after its place in the game's table of what objects consist of; see types/object_parts.md)
+H3_REPLACE_INT(820EC248, scenery_update, {
     uint32_t object = ctx.r3.u32, data = Data(ctx, object), result = 0, block = Load16(data + 336);
     // It has animations
     if (block != 0xFFFF)
@@ -383,6 +386,8 @@ H3_REPLACE_INT(8208A590, user_request_start, {
 // (name unconfirmed)
 H3_REPLACE_INT(820B70F0, actor_task_evaluate, {
     uint32_t actor = ctx.r3.u32, clump = ctx.r4.u32, out = ctx.r5.u32, context = ctx.r6.u32, result = actor;
+    // As much of the stack as the original takes (144 bytes): something that is called reads there before it writes
+    GuestFrame frame(ctx, base, 64);
     // It can command three things at once (moving, looking...), a swarm only one
     uint32_t tasks = TlsElement(ctx, 148, clump, 392) + 36, count = Load32(Actor(ctx, actor) + 24) == kNone ? 3 : 1;
     Store32(0x8289785C, out);
@@ -460,7 +465,7 @@ H3_REPLACE_INT(820FD160, sound_play_impulse, {
     ctx.r7.u64 = scale;
     ctx.r9.s64 = -1;
     ctx.r10.u64 = 0;
-    sub_821FCB08(ctx, base);
+    Call(ctx, base, sub_821FCB08);
     return ctx.r3.u32;
 })
 
@@ -475,10 +480,10 @@ H3_REPLACE_INT(820ED628, object_start_overlay_animation, {
     uint32_t animations = data + uint32_t(Short(data + 336)), model = objects::RawTagAddress(Load32(objects::RawTagAddress(Load32(data)) + 64));
     uint32_t graph = objects::RawTagAddress(Load32(model + 12));
     GuestFrame frame(ctx, base, 64);
-    // Find it by its name (226 is "any" mode and weapon), and keep it
+    // Find it by its name (for how it stands and what it holds now), and keep it
     if (True(ctx.r8.u32))
     {
-        result = Call(ctx, base, sub_8228E7A8, frame.Address(0), animations, 226u, 226u, 124u);
+        result = Call(ctx, base, sub_8228E7A8, frame.Address(0), animations, names::kCurrent, names::kCurrent, names::kSteering);
         Store16(state + 20, Load16(result));
         Store16(state + 22, Load16(result + 2));
     }
@@ -505,10 +510,10 @@ H3_REPLACE_INT(820B8070, object_get_aim_point, {
     // A biped, vehicle or giant (bits 0, 1 and 12): its body
     if ((type & 0x1003) != 0)
         return Call(ctx, base, sub_820ADF48, object, out);
-    // A creature (bit 11): the marker with the name 177
+    // A creature (bit 11): the marker "body"
     if ((type & 0x800) != 0)
     {
-        uint32_t result = Call(ctx, base, sub_820FCF30, object, 177u, frame.Address(0), 1u, 0u);
+        uint32_t result = Call(ctx, base, sub_820FCF30, object, names::kBody, frame.Address(0), 1u, 0u);
         Copy(out, frame.Address(96), 12);
         return result;
     }
@@ -798,12 +803,14 @@ H3_REPLACE_INT(82122958, sound_play_three_at_point, {
     return played;
 })
 
-// Starts one of an object's four extra animations.
-//   In:  r3 object; r4 which one; r5 which of them belong together, one bit each; r6 channels; r7 graph; r8 name
-//   Out: r3 = the slot's address (28 bytes)
+// Writes down what a unit does from now on, in one of its four slots. Whatever used the same parts of the body has to stop.
+//   In:  r3 unit; r4 which slot; r5 the slots that play an animation together, one bit each; r6 which channels (parts of the
+//        body);
+//        r7 the task; r8 the action
+//   Out: r3 = the slot {+0 task, +4 action, +8 state of the motor, +12, +24 channels, +26 in use}
 // (name unconfirmed)
-H3_REPLACE_INT(820DD7A8, object_set_function_slot, {
-    uint32_t object = ctx.r3.u32, index = ctx.r4.u32, bits = ctx.r5.u32, flags = ctx.r6.u32, datum = ctx.r7.u32, value = ctx.r8.u32;
+H3_REPLACE_INT(820DD7A8, motor_slot_begin, {
+    uint32_t object = ctx.r3.u32, index = ctx.r4.u32, bits = ctx.r5.u32, flags = ctx.r6.u32, task = ctx.r7.u32, action = ctx.r8.u32;
     uint32_t data = Data(ctx, object), slots = data + uint32_t(Short(data + 354)), owner = data + uint32_t(Short(data + 358));
     for (uint32_t i = 0; i < 4; ++i)
     {
@@ -813,14 +820,14 @@ H3_REPLACE_INT(820DD7A8, object_set_function_slot, {
             Call(ctx, base, sub_820DD8D8, object, slot, (bits & (1u << i)) == 0 ? 1u : 0u);
     }
     uint32_t slot = slots + index * 28, on = Load32(owner);
-    Store32(slot, datum);
-    Store32(slot + 4, value);
+    Store32(slot, task);
+    Store32(slot + 4, action);
     Store32(slot + 8, on);
-    // It plays now, unless there is nothing to play
+    // It is in use now, unless there is no task
     Store8(slot + 26, 1);
     Store16(slot + 24, flags);
     Store8(slot + 12, 0);
-    if (datum == kNone || on == kNone)
+    if (task == kNone || on == kNone)
         Store8(slot + 26, 0);
     return slot;
 })
