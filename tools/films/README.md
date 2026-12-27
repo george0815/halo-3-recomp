@@ -35,7 +35,10 @@ fails at that tick.
   alone.
 - `run_library.sh <out dir> [--native]`: every film in
   `private/films/library.txt` against its reference (and with
-  `H3_CHECK_NATIVE`): the regression test for a changed build.
+  `H3_CHECK_NATIVE`): the regression test for a changed build. The
+  reference is `<name>.rawhash.txt`, which covers the whole game state (or
+  the older `<name>.hash.txt` with its mask, if there is no such file),
+  and the pictures in `private/films/pictures/<name>/`.
 - `record_calls.sh <out dir> [--only <films>] [--points n]` and
   `replay_calls.sh <out dir> [<replacements>]`: the fast check for
   decompiled functions (below, "Checking replacements by recorded calls").

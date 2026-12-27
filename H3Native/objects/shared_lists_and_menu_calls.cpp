@@ -139,9 +139,17 @@ namespace
         GuestFrame frame(ctx, base, 48);
         const uint32_t place = frame.Address(0), target = widget + 212;
         Call(ctx, base, sub_8248B808, Call(ctx, base, sub_82482A48, widget + 16), place);
+        // The look comes from two places: first the shared tag, if the entry names one, and then the entry itself.
+        // The last value says whether an empty rectangle means "not given". That is only so when the tag has already
+        // given one: without a tag, the entry's own rectangle always counts, or the part would have no place at all
+        // (that is how the warning icons on The Ark's terminal went missing).
+        uint32_t emptyIsNone = 0;
         if (const uint32_t tag = Load32(entry + 12); tag != kNone)
+        {
             Call(ctx, base, apply, TagData(tag), target, place, 0u);
-        Call(ctx, base, apply, entry + 16, target, place, 1u);
+            emptyIsNone = 1;
+        }
+        Call(ctx, base, apply, entry + 16, target, place, emptyIsNone);
     }
 }
 

@@ -154,21 +154,23 @@ H3_REPLACE_INT(82081500, noted_events_write, {
     return Call(ctx, base, sub_8219F408, holds);
 })
 
-// Goes on with loading, and with the picture that is loaded first.
-//   In:  r3 state: +0x8B564 that picture {which, or -1, +4 it is there, +8 how much was read}
-//   Out: r3 is what the called function leaves, or that picture
+// Once a frame: collects the reads that are finished, and the page (of a texture, for example) that a worker thread
+// has unpacked. The game waits for this one page before it asks for the next.
+//   In:  r3 state: +0x8B564 the worker's job {its number, or -1, +4 we have seen that it is done, +8 the worker is done}
+//   Out: r3 is what the called function leaves, or that job
 // (name unconfirmed)
 H3_REPLACE_INT(82084D28, loading_update, {
-    const uint32_t state = ctx.r3.u32, picture = state + 0x8B564;
-    // Go on with all files first
+    const uint32_t state = ctx.r3.u32, job = state + 0x8B564;
+    // Collect the finished reads first
     Call(ctx, base, sub_82084DD0, 0x8275DEB0u, 0u);
-    // Some of the picture has been read by now? Then it is there
-    if (Load8(picture + 4) == 0 && Load32(picture) != kNone && Load32(picture + 8) != 0)
-        Store8(picture + 4, 1);
-    // No picture is wanted, or it isn't there yet
-    if (Load32(picture) == kNone || Load8(picture + 4) == 0)
-        return picture;
-    return Call(ctx, base, sub_82084FA8, picture, state + 0x8B31C);
+    // Has the worker finished its page since the last frame?
+    if (Load8(job + 4) == 0 && Load32(job) != kNone && Load32(job + 8) != 0)
+        Store8(job + 4, 1);
+    // There is no job, or it isn't done yet
+    if (Load32(job) == kNone || Load8(job + 4) == 0)
+        return job;
+    // Close it, and mark the page as loaded or failed
+    return Call(ctx, base, sub_82084FA8, job, state + 0x8B31C);
 })
 
 // Takes a thing out of what keeps all models.

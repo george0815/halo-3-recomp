@@ -172,18 +172,22 @@ cd "$OUT"
 # The film is over when the game tick stops advancing for STALL_SECONDS
 # after the level started (Theater holds the last moment): stop then rather
 # than at --seconds. The level has started when the tick counter drops (the
-# menus count too); if that hasn't happened by LEVEL_DEADLINE the START FILM
-# press was lost (it sometimes is, however long the wait before it): try
-# again, up to ATTEMPTS times.
+# menus count too); if that hasn't happened LEVEL_DEADLINE seconds after the
+# START FILM press, the press was lost (it sometimes is, however long the wait
+# before it): try again, up to ATTEMPTS times.
 # Not shorter: a shader compile can hold the tick 20 s or more mid-film
 # (Floodgate, tick 1376, the watchdog's "stuck entering critical section"
 # with the render thread in rasterizer_wait_for_fence). A deep frame
 # capture (H3_CAPTURE_DEEP) holds it for minutes: raise it with
 # H3_FILM_STALL_SECONDS.
 STALL_SECONDS=${H3_FILM_STALL_SECONDS:-60}
-# Menus run at ~60 frames per second: a longer --start-wait moves the press
-# (and the level) later.
-LEVEL_DEADLINE=$(( 150 + START_WAIT / 60 ))
+# Counted from the press, not from the start of the game: how fast the menus
+# run differs a lot (60 frames per second, or 20 with every native function
+# on), and a fixed time once ended runs seconds after their press.
+LEVEL_DEADLINE=120
+# The menus' tick counter goes up by one per frame, so the press has been made
+# once it passes the press's frame ("frame" is one step past it by now).
+PRESS_FRAME=$frame
 ATTEMPTS=3
 EXPECT_TICKS=600
 for ((attempt = 1; attempt <= ATTEMPTS; attempt++)); do
@@ -196,7 +200,7 @@ for ((attempt = 1; attempt <= ATTEMPTS; attempt++)); do
     pid=$!
     # Never leave the game running if this script stops early.
     trap 'kill "$pid" 2>/dev/null || true' EXIT
-    last_tick="" stalled=0 elapsed=0 in_level=0 lost=0 checked=0
+    last_tick="" stalled=0 elapsed=0 in_level=0 lost=0 checked=0 pressed_at=""
     while kill -0 "$pid" 2>/dev/null; do
         available=$(awk '/MemAvailable/ {print $2}' /proc/meminfo)
         if (( available < MIN_AVAILABLE_KB )); then
@@ -225,8 +229,11 @@ for ((attempt = 1; attempt <= ATTEMPTS; attempt++)); do
                 break
             fi
         fi
-        if (( !in_level && elapsed >= LEVEL_DEADLINE )); then
-            echo "attempt $attempt: no level after ${LEVEL_DEADLINE} s (START FILM press lost?): retrying" >&2
+        if [[ -z "$pressed_at" && -n "$tick" ]] && (( !in_level && tick >= PRESS_FRAME )); then
+            pressed_at=$elapsed
+        fi
+        if [[ -n "$pressed_at" ]] && (( !in_level && elapsed - pressed_at >= LEVEL_DEADLINE )); then
+            echo "attempt $attempt: no level ${LEVEL_DEADLINE} s after the START FILM press (press lost?): retrying" >&2
             lost=1
             kill "$pid"
             break

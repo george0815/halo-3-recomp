@@ -42,8 +42,10 @@ replay.
 
 ## Pictures
 
-Rendering isn't in the game state, so it's checked by eye: screenshots at
-the same film moment (`H3_SNAPSHOT_LEVEL`), GPU captures (F9/F10, per draw)
+Rendering isn't in the game state, so the library also saves pictures at
+fixed moments of each film and compares them with the reference pictures
+(`tools/films/compare_frames.py`). That finds a change, not whether the
+picture was right to begin with. For that there are GPU captures (F9/F10, per draw)
 and comparisons with the same frame in [Xenia](https://github.com/xenia-project/xenia).
 
 The details are in `tools/films/README.md` in the repository.

@@ -34,6 +34,17 @@
 // 0x8274B8A0). The game's own loop calls it on each round, and so does this.
 // [reswait] lines report waits that ran out.
 //
+// Pictures (textures) come from the disk too, in pages: first a blurry
+// version, then sharper ones. sub_820850D0 does one step of this for each
+// frame. Only one page can be on its way: it is read, then a worker thread
+// unpacks it, and the main thread looks once a frame (sub_82084D28) whether
+// that is done. When the worker is a moment too late, that frame can't ask
+// for the next page. On 2026-12-26 this happened in 1 or 2 of 200 frames
+// with the original functions and in 31 with the native ones, so a wall
+// turned sharp ten ticks later and the saved pictures differed. With
+// H3_RESOURCE_WAIT the step (at sub_820852B0) first waits for the worker.
+// The disk itself is never late: our reads are finished at once.
+//
 // (Until 2026-12-22 this had 1 and 0 the wrong way round, and waited 2 s for
 // each load that was already done: 5 ticks in 50 s.)
 #include <ppc_recomp_shared.h>
@@ -122,3 +133,100 @@ PPC_FUNC(sub_820FAA18)
     ctx = again;
     ctx.r3.u64 = again.r3.u32 | (first & 12);
 }
+
+// H3_LOG_RESOURCES (testing): how the loading of pictures and other large data goes on. The game does one
+// step of it for each frame it makes, also on the loading screen, and not for each tick. So two runs only
+// load the same way when they make the same frames.
+namespace
+{
+    bool LogResources()
+    {
+        static const bool on = h3::EnvFlag("H3_LOG_RESOURCES");
+        return on;
+    }
+    // Writes down where the loader (r3 of sub_820852B0) stands: the page it wants, how far that page is, and all
+    // reads in the list with the system's answer and the game's own state for each
+    void LogLoader(const char* when, uint32_t loader)
+    {
+        const uint32_t pages = h3::GuestRef<uint32_t>(loader), list = h3::GuestRef<uint32_t>(loader + 24);
+        const uint32_t page = h3::GuestRef<uint32_t>(loader + 76);
+        const uint32_t entry = uint32_t(h3::GuestRef<uint32_t>(pages + 68)) + (page & 0xFFFF) * 20;
+        fprintf(stderr, "[loader] %s page %08X state %d wanted %d end %u reads %u of %u queue %u:", when, page,
+                page == kNone ? -1 : int(h3::GuestRef<uint8_t>(entry + 3)), page == kNone ? -1 : int(h3::GuestRef<uint16_t>(entry + 6)),
+                uint32_t(h3::GuestRef<uint8_t>(loader + 84)), uint32_t(h3::GuestRef<uint32_t>(list + 60)),
+                uint32_t(h3::GuestRef<uint32_t>(list + 32)), uint32_t(h3::GuestRef<uint32_t>(0x8275DEB0 + 392)));
+        const uint32_t places = h3::GuestRef<uint32_t>(list + 32), size = h3::GuestRef<uint32_t>(list + 36);
+        const uint32_t data = h3::GuestRef<uint32_t>(list + 68);
+        for (uint32_t i = 0; i < places; ++i)
+            if (const uint32_t read = data + i * size; h3::GuestRef<uint16_t>(read) != 0)
+                fprintf(stderr, " {%08X answer %u state %u}", uint32_t(h3::GuestRef<uint32_t>(read + 4)),
+                        uint32_t(h3::GuestRef<uint32_t>(read + 12)), uint32_t(h3::GuestRef<uint32_t>(read + 36)));
+        fprintf(stderr, "\n");
+    }
+
+    uint32_t g_steps = 0;       // steps since the last level load began
+    uint32_t g_levelLoads = 0;  // which level load that was
+}
+
+PPC_FUNC_IMPL(__imp__sub_820852B0);
+// Takes the finished pages out of the list of those on their way (see the top of the file). In film tests it first
+// waits until the worker thread has unpacked its page, at most 2 s.
+PPC_FUNC(sub_820852B0)
+{
+    // The worker's job, in what sub_82084D28 works on: +0 its number (none: no job), +4 the main thread has seen that
+    // it is done, +8 the worker says that it is done
+    constexpr uint32_t kJob = 0x8B564, kSeen = 4, kDone = 8;
+    if (const uint32_t state = h3::GuestRef<uint32_t>(kDiskUpdate); Wait() && state != 0)
+    {
+        const uint32_t job = state + kJob;
+        if (h3::GuestRef<uint32_t>(job) != kNone && h3::GuestRef<uint8_t>(job + kSeen) == 0)
+        {
+            using Clock = std::chrono::steady_clock;
+            const auto give_up = Clock::now() + std::chrono::seconds(2);
+            while (h3::GuestRef<uint32_t>(job + kDone) == 0 && Clock::now() < give_up)
+                std::this_thread::sleep_for(std::chrono::microseconds(100));
+            std::atomic_thread_fence(std::memory_order_acquire);
+            if (h3::GuestRef<uint32_t>(job + kDone) == 0)
+                fprintf(stderr, "[reswait] a page is still being unpacked after 2 s (tick %u)\n", h3::hooks::CurrentGameTick());
+            // The game has already looked in this frame, so let it look once more, with registers of its own
+            PPCContext update = ctx;
+            update.r3.u64 = state;
+            sub_82084D28(update, base);
+            ctx.fpscr = update.fpscr;
+        }
+    }
+    __imp__sub_820852B0(ctx, base);
+}
+
+PPC_FUNC_IMPL(__imp__sub_820850D0);
+// The step for one frame (r3 = what keeps all large data): counts it.
+PPC_FUNC(sub_820850D0)
+{
+    if (LogResources())
+    {
+        // A new level: count from 0 again
+        if (const uint32_t loads = h3::hooks::LevelLoads(); loads != g_levelLoads)
+        {
+            g_levelLoads = loads;
+            g_steps = 0;
+        }
+        g_steps++;
+        fprintf(stderr, "[resources] level %u step %u tick %u\n", g_levelLoads, g_steps, h3::hooks::CurrentGameTick());
+        LogLoader("before", ctx.r3.u32 + 8);
+    }
+    const uint32_t loader = ctx.r3.u32 + 8;
+    __imp__sub_820850D0(ctx, base);
+    if (LogResources())
+        LogLoader("after", loader);
+}
+
+PPC_FUNC_IMPL(__imp__sub_821414E0);
+// Asks for one page of large data from the disk (r4 = which one).
+PPC_FUNC(sub_821414E0)
+{
+    if (LogResources())
+        fprintf(stderr, "[resources] page %08X asked for in level %u step %u tick %u\n", ctx.r4.u32, g_levelLoads, g_steps,
+                h3::hooks::CurrentGameTick());
+    __imp__sub_821414E0(ctx, base);
+}
+

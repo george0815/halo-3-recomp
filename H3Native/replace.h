@@ -29,6 +29,7 @@
 
 #include <cstdio>
 #include <cstring>
+#include <memory>
 #include <optional>
 #include <string>
 #include <vector>
@@ -246,6 +247,42 @@ namespace h3::native
 
 namespace h3::native
 {
+    // A list that has room for its first entries in itself, and only asks the system for memory when there are more.
+    // Most functions store just a few values, and asking for memory at each call took more time than the rest
+    template <typename Entry, size_t kInside>
+    class ShortList
+    {
+    public:
+        ShortList() {}
+        ShortList(const ShortList&) = delete;
+        ShortList& operator=(const ShortList&) = delete;
+
+        void push_back(const Entry& entry)
+        {
+            // Full? Then move everything to a place that is twice as large
+            if (m_count == m_room)
+            {
+                std::unique_ptr<Entry[]> larger(new Entry[m_room * 2]);
+                memcpy(larger.get(), m_entries, m_count * sizeof(Entry));
+                m_more = std::move(larger);
+                m_entries = m_more.get();
+                m_room *= 2;
+            }
+            m_entries[m_count++] = entry;
+        }
+        size_t size() const { return m_count; }
+        const Entry& operator[](size_t index) const { return m_entries[index]; }
+        const Entry* begin() const { return m_entries; }
+        const Entry* end() const { return m_entries + m_count; }
+
+    private:
+        static_assert(std::is_trivially_copyable_v<Entry>);
+        Entry m_inside[kInside];  // not filled in: only the first m_count of them mean something
+        std::unique_ptr<Entry[]> m_more;
+        Entry* m_entries = m_inside;
+        size_t m_count = 0, m_room = kInside;
+    };
+
     // What a replacement wants to store in the game's memory. It isn't written at once but noted, so that the
     // check (H3_CHECK_NATIVE) can compare it with what the original has stored. So the memory stays as it was
     // while our version runs: whoever needs a new value again has to keep it, or use a StoreOverlay
@@ -368,7 +405,7 @@ namespace h3::native
             uint32_t address;
             std::vector<uint8_t> bytes;
         };
-        std::vector<Store> m_stores;
+        ShortList<Store, 16> m_stores;
         std::vector<Watched> m_watched;
     };
 

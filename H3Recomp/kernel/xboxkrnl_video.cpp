@@ -11,6 +11,7 @@
 
 #include "imports.h"
 #include "../gpu/command_processor.h"
+#include "../gpu/frame_capture.h"
 #include "../memory.h"
 
 #include <bit>
@@ -223,7 +224,8 @@ PPC_FUNC(__imp__VdInitializeScalerCommandBuffer)
 //
 // The second argument is the front buffer's texture fetch constant (6 dwords):
 // base address in dword 1 bits 12-31, width - 1 and height - 1 in dword 2
-// (13 bits each). The packet carries base, width and height (Xenia's VdSwap).
+// (13 bits each). The packet carries base, width and height (Xenia's VdSwap),
+// and the picture wanted of this frame, if any.
 PPC_FUNC(__imp__VdSwap)
 {
     uint32_t buffer = ctx.r3.u32;
@@ -238,5 +240,8 @@ PPC_FUNC(__imp__VdSwap)
         GuestRef<uint32_t>(buffer + 8) = (word2 & 0x1FFF) + 1;
         GuestRef<uint32_t>(buffer + 12) = ((word2 >> 13) & 0x1FFF) + 1;
     }
+    gpu::NoteFrameHandedOver();
+    // Whether this frame is to be saved as a picture (frame_capture.h)
+    GuestRef<uint32_t>(buffer + 16) = gpu::capture::TakeSnapshotForPacket();
     ctx.r3.u64 = 0;
 }

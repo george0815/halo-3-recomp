@@ -222,16 +222,18 @@ H3_REPLACE_INT(822AE850, physics_pair_release, {
 })
 
 // Gives the four colours of a player's armour. When it belongs to a team, the first two are the team's.
-//   In:  r3 object, or NONE; r5 the four colours that are chosen, a number each; r6 where to put them
+//   In:  r3 object, or NONE; r5 the three colours that are chosen, a number each; r6 where to put all four
 //   Out: r3 is what the last function left
 // (name unconfirmed)
 H3_REPLACE_INT(8239D920, object_get_change_colors, {
     uint32_t object = ctx.r3.u32, choices = ctx.r5.u32, out = ctx.r6.u32, color = 0;
     GuestFrame frame(ctx, base, 32);
-    // The game's globals have a list of colours
+    // The game's globals have a list of colours. Only the first three are chosen: the fourth is always the first colour
+    // of that list, whatever number the player has for it
     for (uint32_t i = 0; i < 4; ++i)
     {
-        color = Call(ctx, base, sub_82131C80, frame.Address(0), uint32_t(int32_t(int8_t(Load8(choices + i)))));
+        const uint32_t choice = i < 3 ? uint32_t(int32_t(int8_t(Load8(choices + i)))) : 0;
+        color = Call(ctx, base, sub_82131C80, frame.Address(0), choice);
         Copy12(out + i * 12, color);
     }
     for (uint32_t i = 0; i < 2 && object != kNone; ++i)

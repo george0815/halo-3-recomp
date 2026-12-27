@@ -144,6 +144,20 @@ namespace h3::gpu::renderer::internal
         };
         std::vector<Slot> g_freeSlots;
 
+        // Slots whose results came back in the same frame that made them.
+        // Later steps of that frame still read their record buffers
+        // (g_frameExports), so they may only be used again in the next
+        // frame. They once went straight to the free slots: when the
+        // graphics card was quick, a new dispatch wrote over records that
+        // were then copied into the particles once more, and now and then a
+        // splash or some dust looked different from run to run.
+        struct RestingSlot
+        {
+            Slot slot;
+            uint32_t frame;  // g_swaps when it was filled
+        };
+        std::vector<RestingSlot> g_restingSlots;
+
         // Dispatches recorded but not yet submitted, and submitted ones
         // waiting for their fence (oldest first).
         std::vector<Slot> g_unfenced;
@@ -566,10 +580,34 @@ void main()
             return 2 * uint64_t(slot.recordCapacity);
         }
 
+        // Back into the free list (definition below).
+        void RecycleSlot(Slot&& slot);
+
+        // Frees the resting slots of earlier frames: nothing reads their
+        // records any more.
+        void WakeRestingSlots()
+        {
+            size_t kept = 0;
+            for (size_t i = 0; i < g_restingSlots.size(); i++)
+            {
+                // Still the same frame? Then it has to wait longer
+                if (g_restingSlots[i].frame == g_swaps)
+                {
+                    if (kept != i)
+                        g_restingSlots[kept] = std::move(g_restingSlots[i]);
+                    kept++;
+                }
+                else
+                    RecycleSlot(std::move(g_restingSlots[i].slot));
+            }
+            g_restingSlots.resize(kept);
+        }
+
         // A slot holding at least recordBytes of records: the smallest free
         // one that fits, or a new one.
         Slot AcquireSlot(uint32_t recordBytes)
         {
+            WakeRestingSlots();
             // The smallest free one that is large enough
             size_t best = g_freeSlots.size();
             for (size_t i = 0; i < g_freeSlots.size(); i++)
@@ -1364,7 +1402,11 @@ void main()
             for (Slot& slot : batch.slots)
             {
                 CompleteSlot(slot);
-                RecycleSlot(std::move(slot));
+                // This frame may still read its records: then keep it aside until the next one
+                if (batch.frame == g_swaps)
+                    g_restingSlots.push_back({ std::move(slot), batch.frame });
+                else
+                    RecycleSlot(std::move(slot));
             }
             SDL_ReleaseGPUFence(g_device, batch.fence);
             g_completedSequence = batch.sequence;
@@ -1502,6 +1544,8 @@ void main()
                     waiting++, bytes += SlotBytes(slot);
             for (const Slot& slot : g_unfenced)
                 bytes += SlotBytes(slot);
+            for (const RestingSlot& resting : g_restingSlots)
+                bytes += SlotBytes(resting.slot);
             fprintf(stderr, "[render] memexport slots: %zu free, %zu waiting in %zu batches, %zu unsubmitted; %llu MB\n",
                 g_freeSlots.size(), waiting, g_batches.size(), g_unfenced.size(), (unsigned long long)(bytes >> 20));
         }

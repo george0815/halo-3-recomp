@@ -46,11 +46,17 @@ namespace h3::gpu
         void RequestCapture(bool deep = false);
         // A requested capture hasn't finished its frame yet (any thread).
         bool Busy();
-        // A plain screenshot of the next presented frame, saved as
+        // A plain screenshot of the next frame the game hands over, saved as
         // level_<tag>.png (debug/state_hash.cpp H3_SNAPSHOT_LEVEL; any
-        // thread). TakeSnapshotRequest returns and clears the pending tag
-        // (false: none).
+        // thread). The graphics side runs a frame or so behind the game, and
+        // not always by the same amount. So the request travels in the
+        // frame's own swap packet: VdSwap takes it (TakeSnapshotForPacket),
+        // and the command processor gives it back when it gets there
+        // (SnapshotFromPacket). TakeSnapshotRequest returns and clears the
+        // pending tag (false: none).
         void RequestSnapshot(uint32_t tag);
+        uint32_t TakeSnapshotForPacket();
+        void SnapshotFromPacket(uint32_t request);
         bool TakeSnapshotRequest(uint32_t& tag);
         // Whether the current hotkey capture is a deep one (F10): the
         // renderer also saves color target 0 after every draw.

@@ -12,6 +12,7 @@
 // H3Native/README.md explains how to read these functions; names are guesses.
 
 #include "cseries/data_array.h"
+#include "cseries/noted_bytes.h"
 #include "cseries/ppc_float.h"
 #include "objects/object_reads.h"
 #include "replace.h"
@@ -20,8 +21,6 @@
 #include <cstdint>
 #include <cstring>
 #include <initializer_list>
-#include <iterator>
-#include <map>
 #include <optional>
 
 namespace
@@ -38,21 +37,29 @@ namespace
     public:
         uint8_t Load8(uint32_t address) const
         {
-            auto found = m_bytes.find(address);
-            return found != m_bytes.end() ? found->second : objects::Load8(address);
+            uint8_t byte;
+            return m_bytes.Get(address, byte) ? byte : objects::Load8(address);
         }
         // A word or halfword none of whose bytes were stored is read whole (as StoreOverlay does: NONE pointers read
         // past 4 GB, not wrapped). Numbers are read as the game has them: the highest byte first. What was stored is
         // taken from our copy, the rest from the game's memory
         uint16_t Load16(uint32_t address) const
         {
-            if (!Stored(address, 2))
+            if (!m_bytes.Any(address, 2))
                 return objects::Load16(address);
             return uint16_t(Load8(address) << 8 | Load8(address + 1));
         }
         uint32_t Load32(uint32_t address) const
         {
-            if (!Stored(address, 4))
+            // The usual case, a whole word: one look is enough
+            if ((address & 3) == 0)
+            {
+                const h3::native::cseries::NotedBytes::Word* word = m_bytes.Find(address);
+                if (!word)
+                    return objects::Load32(address);
+                return word->mask == 0xFFFFFFFF ? word->value : (objects::Load32(address) & ~word->mask) | word->value;
+            }
+            if (!m_bytes.Any(address, 4))
                 return objects::Load32(address);
             return uint32_t(Load16(address)) << 16 | Load16(address + 2);
         }
@@ -66,9 +73,9 @@ namespace
         }
 
         // Stores go into our copy only
-        void Store8(uint32_t address, uint8_t value) { m_bytes[address] = value; }
-        void Store16(uint32_t address, uint16_t value) { Bytes(address, value, 2); }
-        void Store32(uint32_t address, uint32_t value) { Bytes(address, value, 4); }
+        void Store8(uint32_t address, uint8_t value) { m_bytes.NoteNumber(address, value, 1); }
+        void Store16(uint32_t address, uint16_t value) { m_bytes.NoteNumber(address, value, 2); }
+        void Store32(uint32_t address, uint32_t value) { m_bytes.NoteNumber(address, value, 4); }
         // Stores a register: 64 bits, the upper half first
         void Store64(uint32_t address, uint64_t value)
         {
@@ -80,41 +87,23 @@ namespace
         // elsewhere.
         void Flush(GuestStores& stores) const
         {
-            for (auto it = m_bytes.begin(); it != m_bytes.end();)
-            {
-                uint32_t address = it->first;
-                // Four bytes in a row that make up a word: hand them over as one
-                if ((address & 3) == 0 && m_bytes.count(address + 1) && m_bytes.count(address + 2) && m_bytes.count(address + 3))
+            m_bytes.ForEach([&](uint32_t address, const h3::native::cseries::NotedBytes::Word& word) {
+                // All four bytes of the word were stored: hand them over as one
+                if (word.mask == 0xFFFFFFFF)
                 {
-                    stores.Store32(address, Load32(address));
-                    std::advance(it, 4);
-                    continue;
+                    stores.Store32(address, word.value);
+                    return;
                 }
-                stores.Store8(address, it->second);
-                ++it;
-            }
+                // Else only those that were. The order doesn't matter, because no byte comes twice
+                for (uint32_t i = 0; i < 4; i++)
+                    if (const uint32_t shift = 24 - 8 * i; (word.mask >> shift & 0xFF) != 0)
+                        stores.Store8(address + i, uint8_t(word.value >> shift));
+            });
         }
 
     private:
-        // Whether any of these bytes was stored before
-        bool Stored(uint32_t address, uint32_t size) const
-        {
-            if (m_bytes.empty())
-                return false;
-            for (uint32_t i = 0; i < size; i++)
-                if (m_bytes.count(address + i))
-                    return true;
-            return false;
-        }
-        // Takes a number apart into bytes, the highest first, as the console does
-        void Bytes(uint32_t address, uint32_t value, uint32_t size)
-        {
-            for (uint32_t i = 0; i < size; i++)
-                m_bytes[address + i] = uint8_t(value >> (8 * (size - 1 - i)));
-        }
-
-        // What was stored so far: address and byte
-        std::map<uint32_t, uint8_t> m_bytes;
+        // What was stored so far
+        h3::native::cseries::NotedBytes m_bytes;
     };
 
     // At the end: writes the stores, when this version is the one that counts

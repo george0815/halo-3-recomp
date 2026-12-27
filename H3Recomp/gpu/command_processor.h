@@ -42,6 +42,13 @@ namespace h3::gpu
     // A type-3 packet header (VdSwap builds its packet with this).
     uint32_t MakePacketType3(uint32_t opcode, uint32_t payloadDwords);
 
+    // Film tests: waits until the command processor has reached the end of
+    // every frame that the game has handed over (VdSwap calls
+    // NoteFrameHandedOver for each). After that, what those frames measured
+    // is there, no matter how fast this computer is. Gives up after 2 seconds.
+    void NoteFrameHandedOver();
+    void WaitForFramesHandedOver();
+
     // The display controller's gamma ramp, which the console applies to the
     // front buffer at scanout (D3D programs it through the DC_LUT_*
     // registers in the command stream). Piecewise linear: 128 segments over

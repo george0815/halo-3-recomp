@@ -28,6 +28,7 @@
 
 #include "hooks/tick_rate.h"
 #include "config/env.h"
+#include "gpu/command_processor.h"
 #include "memory.h"
 
 #include <ppc_recomp_shared.h>
@@ -97,7 +98,10 @@ PPC_FUNC(sub_8216AE48)
 
 PPC_FUNC_IMPL(__imp__sub_8216B718);
 // Finds the brightness the graphics card measured (a texture of one pixel,
-// r3 = 42 + which of eight; *r5 = where its number is). Only for
+// r3 = 42 + which of eight; *r5 = where its number is). In film tests, first
+// waits for the frames that measured it: otherwise the game sometimes read an
+// older number in a level's first ticks, and the pictures were a tiny bit
+// brighter or darker for the next minute.
 // H3_LOG_EXPOSURE: writes the number down as the game sees it now, and looks
 // once more at the one from the last call. If that has changed since, the
 // game had read it before the graphics card was finished.
@@ -105,6 +109,8 @@ PPC_FUNC(sub_8216B718)
 {
     static const bool log = h3::EnvFlag("H3_LOG_EXPOSURE");
     const uint32_t which = ctx.r3.u32, result = ctx.r5.u32;
+    if (h3::hooks::FilmDeterminism())
+        h3::gpu::WaitForFramesHandedOver();
     __imp__sub_8216B718(ctx, base);
     if (!log)
         return;

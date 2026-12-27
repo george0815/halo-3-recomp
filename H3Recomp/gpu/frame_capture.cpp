@@ -29,8 +29,10 @@ namespace h3::gpu::capture
         std::atomic<bool> g_requestedDeep{ false };
         // A requested capture hasn't finished its frame yet (Busy).
         std::atomic<bool> g_busy{ false };
-        // RequestSnapshot's tag + 1 (0: no snapshot pending).
-        std::atomic<uint64_t> g_snapshotRequest{ 0 };
+        // RequestSnapshot's tag + 1, until the game hands over its next frame (0: none asked for).
+        std::atomic<uint32_t> g_snapshotAsked{ 0 };
+        // The same, once that frame has arrived at the command processor and is about to be shown.
+        std::atomic<uint32_t> g_snapshotRequest{ 0 };
         bool g_deep = false;  // the current hotkey capture is deep
         uint32_t g_hotkeyFrame = 0;
         std::string g_hotkeyDirectory;
@@ -363,18 +365,31 @@ namespace h3::gpu::capture
         g_requested = true;
     }
 
-    // Asks for a screenshot of the next presented frame (stored as tag + 1 so
+    // Asks for a screenshot of the next frame that the game hands over (stored as tag + 1 so
     // 0 can mean "none").
     void RequestSnapshot(uint32_t tag)
     {
-        g_snapshotRequest = uint64_t(tag) + 1;
+        g_snapshotAsked = tag + 1;
+    }
+
+    // VdSwap: the request that belongs to the frame being handed over, for its packet (0: none).
+    uint32_t TakeSnapshotForPacket()
+    {
+        return g_snapshotAsked.exchange(0);
+    }
+
+    // The command processor has reached that packet: the frame shown next is the one to save.
+    void SnapshotFromPacket(uint32_t request)
+    {
+        if (request != 0)
+            g_snapshotRequest = request;
     }
 
     // The presenting code: takes a pending screenshot request, if any.
     bool TakeSnapshotRequest(uint32_t& tag)
     {
-        uint64_t request = g_snapshotRequest.exchange(0);
-        tag = uint32_t(request - 1);
+        uint32_t request = g_snapshotRequest.exchange(0);
+        tag = request - 1;
         return request != 0;
     }
 

@@ -144,6 +144,8 @@ namespace h3::gpu
         std::atomic<uint32_t> g_ringDwords{ 0 };
         std::atomic<uint32_t> g_writeback{ 0 };  // guest address, 0 if disabled
         std::atomic<uint32_t> g_swapCounter{ 0 };
+        // Frames that the game has handed over with VdSwap; g_swapCounter follows it.
+        std::atomic<uint32_t> g_framesHandedOver{ 0 };
         std::atomic<uint32_t> g_interruptCallback{ 0 };
         std::atomic<uint32_t> g_interruptData{ 0 };
 
@@ -839,6 +841,7 @@ namespace h3::gpu
                 uint32_t frontbuffer = reader.Read();
                 uint32_t width = reader.Read();
                 uint32_t height = reader.Read();
+                capture::SnapshotFromPacket(reader.Read());
                 renderer::OnSwap(frontbuffer, width, height);
                 static uint32_t swaps = 0;
                 if (g_logWaits && ++swaps % kWaitReportInterval == 0)
@@ -1035,6 +1038,29 @@ namespace h3::gpu
         WriteRegister(kRegRbBcSpares, 0);
         WriteRegister(kRegVblankStatus, 1);
         WriteRegister(kRegD1ModeViewportSize, (kDisplayWidth << 16) | kDisplayHeight);
+    }
+
+    // VdSwap: one more frame is on its way.
+    void NoteFrameHandedOver()
+    {
+        ++g_framesHandedOver;
+    }
+
+    // Waits for the frames on their way (command_processor.h).
+    void WaitForFramesHandedOver()
+    {
+        const uint32_t wanted = g_framesHandedOver;
+        const auto start = std::chrono::steady_clock::now();
+        // The difference as a signed number stays right when the counters start again at 0
+        while (int32_t(wanted - g_swapCounter.load()) > 0)
+        {
+            if (std::chrono::steady_clock::now() - start > std::chrono::seconds(2))
+            {
+                fprintf(stderr, "[gpu] waited 2 s for frame %u, only %u are done\n", wanted, g_swapCounter.load());
+                return;
+            }
+            std::this_thread::sleep_for(std::chrono::microseconds(100));
+        }
     }
 
     // Type 3 packet header: bits 30-31 = 3, 16-29 = payload dwords - 1,

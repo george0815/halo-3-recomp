@@ -298,8 +298,9 @@ subsystems with the best references first.
       from disk and hold the sound groups' fades until the level starts,
       so the loading speed no longer matters. **All nine campaign films
       play the same with the replacements on and off** (2026-12-25:
-      683,259 ticks compared, no mask, 0 differ). To do: record the
-      reference checksums again from these runs, and more films per mission
+      683,259 ticks compared, no mask, 0 differ), and again on 2026-12-28
+      with pictures; the reference checksums are from those runs. To do:
+      more films per mission
 - [x] Function-level traces (2026-11-26): a recording build
       (`-DH3_RECORD_CALLS=ON`) saves guest memory at a few ticks per film
       and every function's distinct calls in those ticks
@@ -318,8 +319,14 @@ subsystems with the best references first.
       `tools/films/compare_frames.py` compares two runs' pictures at the
       same level times; film tests that take pictures compile shaders
       when they are needed, because draws left out while shaders compile
-      in the background changed the pictures (not yet confirmed to make
-      them identical). To do: a set of reference pictures
+      in the background changed the pictures. Reference pictures for all
+      ten films since 2026-12-28 (one every ten seconds of game time,
+      every second for Oddball); `run_library.sh` compares them. With the
+      replacements on and off 1,190 of 1,192 are identical, and two differ
+      by at most 3 of 255 in under 0.03% of the pixels. The pictures found
+      what the checksums can't: GPU particles that went wrong at random
+      (a buffer used again too early, `gpu/renderer/memexport.cpp`) and
+      two icons that a replacement had lost
 
 ### 6.2 Foundations (cseries and engine core)
 The library layer everything else uses; small, well-specified functions,

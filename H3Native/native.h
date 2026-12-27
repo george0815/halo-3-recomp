@@ -11,7 +11,6 @@
 #include <cstdio>
 #include <mutex>
 #include <string>
-#include <unordered_map>
 #include <vector>
 
 namespace h3::hooks
@@ -38,25 +37,35 @@ namespace h3::native
         return force;
     }
 
+    // What H3_ORIGINAL says, with a comma at both ends, or nothing. Read once, before the program really begins
+    inline const std::string g_originalNames = [] {
+        const char* value = EnvString("H3_ORIGINAL");
+        return value ? "," + std::string(value) + "," : std::string();
+    }();
+
     // Whether H3_ORIGINAL names this function (* means all, except KeptNativeUnderAll)
     inline bool UseOriginal(const char* name)
     {
         if (ForceOriginal())
             return true;
-        static const std::string list = [] {
-            const char* value = EnvString("H3_ORIGINAL");
-            return value ? "," + std::string(value) + "," : std::string();
-        }();
+        const std::string& list = g_originalNames;
         if (list.empty())
             return false;
-        // Ask only once for each name, and remember it: this is called very often. The names never move, so their
-        // address is enough to find them again
-        thread_local std::unordered_map<const char*, bool> decided;
-        auto found = decided.find(name);
-        if (found != decided.end())
-            return found->second;
+        // Look through the names only once for each function, and remember the answer: this is called very often. The
+        // names never move, so their address is enough to know them again. Each has one place in the table; when two
+        // share one, the later takes it over, and the other is looked up again next time
+        //
+        // All threads share the table. An entry is a single number, so no thread ever sees half of one: the name's
+        // address, with the answer in the highest bit, which addresses don't use
+        constexpr size_t kPlaces = 8192;
+        constexpr uint64_t kIsOriginal = 1ull << 63;
+        static std::atomic<uint64_t> decided[kPlaces];
+        const uint64_t address = reinterpret_cast<uintptr_t>(name);
+        std::atomic<uint64_t>& known = decided[(address * 0x9E3779B97F4A7C15ull >> 40) % kPlaces];
+        if (const uint64_t answer = known.load(std::memory_order_relaxed); (answer & ~kIsOriginal) == address)
+            return (answer & kIsOriginal) != 0;
         bool original = list == ",*," ? !KeptNativeUnderAll(name) : list.find("," + std::string(name) + ",") != std::string::npos;
-        decided.emplace(name, original);
+        known.store(address | (original ? kIsOriginal : 0), std::memory_order_relaxed);
         return original;
     }
 

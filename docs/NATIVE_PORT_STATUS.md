@@ -36,7 +36,8 @@ between porting batches: work in progress counts as rewritten.
    after any change that could touch the simulation ([Testing](testing.html)).
    Since 2026-12-18 the films replay deterministically: compared unmasked
    against raw-hash references (`<film>.rawhash.txt`). Film tests
-   wait for sounds that are still being read (`H3_RESOURCE_WAIT=1`) and
+   wait for sounds that are still being read and for textures that are
+   still being unpacked (`H3_RESOURCE_WAIT=1`), and
    hold the sound groups' fades until the level has started, so the
    host's speed doesn't matter. Since 2026-12-25 all nine campaign films
    play the same with the replacements on and off (683,259 ticks, no
@@ -44,8 +45,11 @@ between porting batches: work in progress counts as rewritten.
    tables, and those of particles and trails, are checked separately
    (`H3_STATE_HASH_TABLES`): checked on Tsavo and Oddball so far, where
    what differs are values that also change from run to run without the
-   replacements, and old values from the stack. Left in 6.1:
-   new references from these runs, and a set of reference pictures.
+   replacements, and old values from the stack. On 2026-12-28 all ten
+   films were played again with pictures: the game state is the same on
+   every tick, and so are 1,190 of 1,192 pictures (the other two differ by
+   at most 3 of 255 in a few pixels). Those runs are the references now, and
+   `run_library.sh` compares both.
 2. **Checking ports (6.1).** While porting, check against recorded calls:
    `tools/films/replay_calls.sh private/calls` (all replacements, about
    an hour per film, or much less for a few functions by name; recordings from
