@@ -4,360 +4,242 @@
 // together form a list: +168 is the next one. A squad's actors do as well: the first one is at the squad's +108, the next
 // one at the actor's +28. A "cell" (10 bytes) here is one of the parts of a level's fight, called objective.
 //
-// These versions keep what they want to change in "stores", and it is written at the end.
 // H3Native/README.md explains how to read these functions; names are guesses.
 
-#include "cseries/store_overlay.h"
+#include "ai/actor_wishes.h"
 #include "game/game_state_layout.h"
-#include "guest_call.h"
-#include "objects/object_reads.h"
+#include "objects/call_helpers.h"
 #include "replace.h"
+#include "types/behavior_names.h"
 #include "types/motor_names.h"
+#include "types/variables_ai.h"
 
 #include <cstdint>
-#include <optional>
 
-PPC_EXTERN_FUNC(sub_820AE510);  // actor_get_current_weapon
-PPC_EXTERN_FUNC(sub_820C0430);  // character_get_weapon_properties
+H3_GAME_FUNCTION(820AE510, actor_get_current_weapon);
+H3_GAME_FUNCTION(820C0430, character_get_weapon_properties);
+H3_GAME_FUNCTION(82512088, squad_iterator_next_with_value);
 
 namespace
 {
-    namespace objects = h3::native::objects;
-    namespace tls = h3::native::game::tls;
-    using h3::native::GuestStores;
-    using h3::native::Run;
-    using h3::native::cseries::StoreOverlay;
-    using objects::kNone;
+    using namespace h3::native;
+    using namespace h3::native::objects::call_helpers;
+    using namespace h3::native::ai::wishes;
+    using namespace h3::native::vars;
     using objects::Load16;
     using objects::Load32;
     using objects::Load8;
-    using objects::LoadS16;
+    using objects::TlsSlot;
+    namespace behaviors = h3::native::behaviors;  // the numbers of what AI characters do
+    namespace tls = h3::native::game::tls;
 
-    constexpr uint32_t kActorBytes = 2700;
-    constexpr uint32_t kActorUnit = 20;       // object datum
-    constexpr uint32_t kActorCharacter = 92;  // 'char' datum
     constexpr uint32_t kSquadBytes = 176;
-    constexpr uint32_t kSquadNext = 168;      // u16, 0xFFFF at the end
+    constexpr uint32_t kLast = 0xFFFF;  // no more squads
 
-    // A longer list can't be right (it may go round in a circle): then the original function handles it
-    constexpr uint32_t kMaxChain = 4096;
-
-    // The lower half of a handle is the number
-    uint32_t Actor(const PPCContext& ctx, uint32_t actor) { return objects::DataArrayElement(ctx, tls::kActors, actor, kActorBytes); }
-    // The lower half of a handle is the number
-    uint32_t Squad(const PPCContext& ctx, uint32_t squad) { return objects::DataArrayElement(ctx, tls::kSquads, squad, kSquadBytes); }
-
-    void Watch(GuestStores& stores, Run run, uint32_t address, uint32_t size)
+    // A squad's address {.., +98 its task, +102 the one it changes to, +108 its first actor, +168 the next squad, +170 it is about to change}
+    uint32_t Squad(const PPCContext& ctx, uint32_t squad)
     {
-        if (run == Run::Check && address >= 0x10000)
-            stores.Watch(address, size);
+        return TlsElement(ctx, tls::kSquads, squad, kSquadBytes);
     }
 
-    // The character's weapon properties for the actor's weapon (sub_820AE510 then sub_820C0430 with the actor's +92
-    // character and the weapon object's definition, as the originals call them): NONE when the actor has no weapon
-    // (the originals' r3 then), else the properties' guest address or 0.
-    uint32_t ActorWeaponProperties(PPCContext& ctx, uint8_t* base, uint32_t actorIndex)
+    // How the character of an actor uses the weapon that it holds {+0 flags: 1 it doesn't shoot in short bursts, 2 it crouches or stands still}.
+    // 0 when its definition says nothing about that weapon, NONE without a weapon
+    uint32_t WeaponProperties(PPCContext& ctx, uint8_t* base, uint32_t actorId)
     {
-        // What does it hold?
-        uint32_t weapon = h3::native::Call(ctx, base, sub_820AE510, actorIndex);
-        if (weapon == kNone)
-            return kNone;
-        uint32_t actor = Actor(ctx, actorIndex);
-        // A character's definition says for each weapon how it uses it
-        uint32_t definition = Load32(objects::ObjectData(ctx, weapon));
-        return h3::native::Call(ctx, base, sub_820C0430, Load32(actor + kActorCharacter), definition);
+        const uint32_t weapon = Call(ctx, base, actor_get_current_weapon, actorId);
+        return weapon != kNone ? Call(ctx, base, character_get_weapon_properties, Load32(Actor(ctx, actorId) + 92), Load32(Data(ctx, weapon)))
+                               : kNone;
     }
 }
 
 // Goes on to the next squad that has one of several tasks.
-//   In:  r3 cursor {+0 this one, +2 next one, +4 task, +6 a flag, +8 more tasks, one bit each}
+//   In:  r3 cursor {+0 this one, +2 next one, +4 task, +6 only the task that it has now counts, +8 more tasks, one bit each}
 //   Out: r3 = address of the squad, or 0 at the end
 // (name unconfirmed)
-H3_REPLACE_STORES(820AA268, squad_iterator_next, {
-    uint32_t iterator = ctx.r3.u32;
-    uint32_t next = Load16(iterator + 2);
-    Watch(stores, run, iterator, 4);
-    // The overlay lets us read back what we have just stored
-    StoreOverlay memory(stores);
+H3_REPLACE_INT(820AA268, squad_iterator_next, {
+    const uint32_t cursor = ctx.r3.u32;
     // Unless one is found
-    memory.Store16(iterator, 0xFFFF);
-    if (next == 0xFFFF)
-        return 0;
-    int32_t wanted = LoadS16(iterator + 4);
-    bool always98 = Load8(iterator + 6) != 0;
-    for (uint32_t steps = 0;; steps++)
+    Store16(cursor, kLast);
+    while (Load16(cursor + 2) != kLast)
     {
-        if (steps > kMaxChain)
-            return std::nullopt;
-        uint32_t squad = Squad(ctx, next);
         // Which task does it have? A squad that is about to change has two
-        int32_t value = LoadS16(squad + 98);
-        if (!always98 && Load8(squad + 170) != 0)
-            value = LoadS16(squad + 102);
-        // Is it the one wanted, or one of the others? ">> 5" picks the word (32 bits in each), & 31 the bit
-        bool match = value == wanted;
-        if (!match && value != -1)
-        {
-            uint32_t word = memory.Load32(iterator + uint32_t(((value >> 5) + 2) * 4));
-            match = (word & (1u << (uint32_t(value) & 31))) != 0;
-        }
-        // On to the next one
-        uint32_t following = Load16(squad + kSquadNext);
-        // This one fits: remember it and the one after it
-        if (match)
-        {
-            memory.Store16(iterator, uint16_t(next));
-            memory.Store16(iterator + 2, uint16_t(following));
+        const uint32_t next = Load16(cursor + 2), squad = Squad(ctx, next);
+        const bool changes = Load8(cursor + 6) == 0 && Load8(squad + 170) != 0;
+        const int32_t task = SignedShort(squad + (changes ? 102 : 98));
+        // Is it the one wanted, or one of the others (32 bits in a word)?
+        const bool fits =
+            task == int32_t(SignedShort(cursor + 4)) || (task != -1 && (Load32(cursor + 8 + uint32_t(task >> 5) * 4) >> (task & 31) & 1) != 0);
+        if (fits)
+            Store16(cursor, next);
+        Store16(cursor + 2, Load16(squad + 168));
+        if (fits)
             return squad;
-        }
-        memory.Store16(iterator + 2, uint16_t(following));
-        next = following;
-        if (next == 0xFFFF)
-            return 0;
     }
+    return 0;
 })
-
-namespace
-{
-    // On to the next squad with a certain value. (The code of squad_iterator_next_with_value.) No value for a
-    // list that is too long
-    std::optional<uint32_t> SquadIteratorNextWithValue(StoreOverlay& memory, const PPCContext& ctx, uint32_t iterator)
-    {
-        uint32_t next = memory.Load32(iterator + 12);
-        // Unless one is found
-        memory.Store32(iterator + 8, kNone);
-        if (next == kNone)
-            return 0u;
-        int32_t wanted = int16_t(memory.Load16(iterator + 18));
-        for (uint32_t steps = 0;; steps++)
-        {
-            if (steps > kMaxChain)
-                return std::nullopt;
-            // The original notes each one it looks at
-            uint32_t squad = Squad(ctx, next);
-            memory.Store32(iterator + 8, next);
-            uint32_t following = uint32_t(int32_t(int16_t(memory.Load16(squad + kSquadNext))));
-            memory.Store32(iterator + 12, following);
-            // Does it have this task?
-            if (int16_t(memory.Load16(squad + 98)) == wanted)
-                return squad;
-            memory.Store32(iterator + 8, kNone);
-            next = following;
-            if (next == kNone)
-                return 0u;
-        }
-    }
-}
 
 // Goes on to the next squad that has a task.
 //   In:  r3 cursor {+8 this one, +12 next one, +18 task}
 //   Out: r3 = address of the squad, or 0 at the end
 // (name unconfirmed)
-H3_REPLACE_STORES(82512088, squad_iterator_next_with_value, {
-    StoreOverlay memory(stores);
-    Watch(stores, run, ctx.r3.u32 + 8, 8);
-    return SquadIteratorNextWithValue(memory, ctx, ctx.r3.u32);
+H3_REPLACE_INT(82512088, squad_iterator_next_with_value, {
+    const uint32_t cursor = ctx.r3.u32;
+    Store32(cursor + 8, kNone);
+    while (Load32(cursor + 12) != kNone)
+    {
+        const uint32_t next = Load32(cursor + 12), squad = Squad(ctx, next);
+        Store32(cursor + 8, next);
+        Store32(cursor + 12, SignedShort(squad + 168));
+        if (Load16(squad + 98) == Load16(cursor + 18))
+            return squad;
+        // It has another one
+        Store32(cursor + 8, kNone);
+    }
+    return 0;
 })
 
 // Takes a squad out of a list.
-//   In:  r3 where the first one's number is; r4 squad
+//   In:  r3 where the first one's number is (2 bytes); r4 squad
 //   Out: r3 = 1, or 0 when it isn't in it
 // (name unconfirmed)
-H3_REPLACE_STORES(82510F20, squad_list_remove, {
-    uint32_t link = ctx.r3.u32;
-    int32_t wanted = int16_t(uint16_t(ctx.r4.u32));
-    for (uint32_t steps = 0;; steps++)
+H3_REPLACE_INT(82510F20, squad_list_remove, {
+    const uint32_t first = ctx.r3.u32, wanted = ctx.r4.u32;
+    // "link" is where the number of the next one stands
+    uint32_t link = first;
+    while (Load16(link) != kLast)
     {
-        if (steps > kMaxChain)
-            return std::nullopt;
-        // "link" is where the number of the next one stands
-        uint32_t index = Load16(link);
-        if (index == 0xFFFF)
-            return 0;
-        uint32_t squad = Squad(ctx, index);
-        // Found: let the one before point to the next
-        if (int32_t(int16_t(index)) == wanted)
+        const uint32_t squad = Load16(link), next = Squad(ctx, squad) + 168;
+        if (squad == (wanted & 0xFFFF))
         {
-            Watch(stores, run, link, 2);
-            stores.Store16(link, Load16(squad + kSquadNext));
+            // Found: let the one before point to the next
+            Store16(link, Load16(next));
             return 1;
         }
-        link = squad + kSquadNext;
+        link = next;
     }
+    return 0;
 })
 
 // Notes that an actor crouches or stands still when it fires, if its kind does that with this weapon.
 //   In:  r3 actor {+1628}
-//   Out: r3 is what the original leaves there
+//   Out: r3 is a leftover
 // (name unconfirmed)
-H3_REPLACE_STORES(820BF9A8, actor_update_steady_fire_flag, {
-    uint32_t actorIndex = ctx.r3.u32;
-    // How this kind of character uses the weapon that it holds
-    uint32_t properties = ActorWeaponProperties(ctx, base, actorIndex);
-    // It holds none, or there is nothing about it
-    if (properties == kNone || properties == 0)
-        return properties;
-    // Flag 2: it does
-    if (Load32(properties) & 2)
-        stores.Store8(Actor(ctx, actorIndex) + 1628, 1);
+H3_REPLACE_INT(820BF9A8, actor_update_steady_fire_flag, {
+    const uint32_t actorId = ctx.r3.u32;
+    constexpr uint32_t kStaysDown = 2;
+    GuestFrame frame(ctx, base, 16);
+    const uint32_t properties = WeaponProperties(ctx, base, actorId);
+    if (properties != kNone && properties != 0 && (Load32(properties) & kStaysDown) != 0)
+        Store8(Actor(ctx, actorId) + 1628, 1);
     return properties;
 })
 
 // Lets an actor aim at its target and shoot as it likes.
 //   In:  r3 actor
-//   Out: r3 is what the original leaves there
+//   Out: r3 is a leftover
 // (name from the game's own list of behaviors: "vehicle_charge")
-H3_REPLACE_STORES(82530508, behavior_vehicle_charge_act, {
-    uint32_t actorIndex = ctx.r3.u32;
-    uint32_t actor = Actor(ctx, actorIndex);
-    // Where it aims (kind 4 with a 2: at its target), and that it may shoot
-    stores.Store16(actor + 1512, 4);
-    stores.Store32(actor + 1516, 2);
-    stores.Store8(actor + 1567, 1);
-    stores.Store8(actor + 1636, 1);
+H3_REPLACE_INT(82530508, behavior_vehicle_charge_act, {
+    const uint32_t actorId = ctx.r3.u32;
+    constexpr uint32_t kNoBursts = 1;
+    GuestFrame frame(ctx, base, 16);
+    const uint32_t actor = Actor(ctx, actorId);
+    LookAt(actor, kAimsAndTurns, kEnemy);
+    Store8(actor + 1567, 1);
+    Store8(actor + 1636, 1);
     // Some characters don't shoot in short bursts with this weapon
-    uint32_t properties = ActorWeaponProperties(ctx, base, actorIndex);
-    if (properties == kNone || properties == 0)
-        return properties;
-    // (bit 0 of the weapon's properties turns that off)
-    stores.Store8(actor + 1636, uint8_t(~Load32(properties) & 1));
+    const uint32_t properties = WeaponProperties(ctx, base, actorId);
+    if (properties != kNone && properties != 0)
+        Store8(actor + 1636, (Load32(properties) & kNoBursts) == 0);
     return properties;
 })
 
 // Keeps a flood creature that sneaks from jumping aside while it stands still, and lets it wait a bit longer.
-//   In:  r3 actor {+2054 the counter}
+//   In:  r3 actor {+20 its body, +2054 the counter}
 //   Out: r3 = NONE
 // (name from the game's own list of behaviors: "stealth_active_camo_control")
-H3_REPLACE_STORES(82571FC0, impulse_stealth_active_camo_control, {
-    constexpr uint32_t kEvasionImpulse = 0x8272D6A0;  // where the description of evasion_impulse is (entry 70 of the table)
-    constexpr uint32_t kNoBehavior = 0x8272DFB4;  // "no behavior"
-    uint32_t actor = Actor(ctx, ctx.r3.u32);
-    uint32_t unit = objects::ObjectData(ctx, Load32(actor + kActorUnit));
-    // Is it on the ground, and not on a wall? Then the evasion impulse is off for now
-    if (Load32(unit + uint32_t(int32_t(LoadS16(unit + 358)))) == h3::native::motor_states::kGround)
-    {
-        uint32_t target = Load32(kEvasionImpulse) + 8;
-        Watch(stores, run, target, 4);
-        stores.Store32(target, Load32(kNoBehavior));
-    }
-    int32_t timer = LoadS16(actor + 2054);
+H3_REPLACE_INT(82571FC0, impulse_stealth_active_camo_control, {
+    const uint32_t actorId = ctx.r3.u32;
+    constexpr uint32_t kEntryBytes = 12;
+    const uint32_t actor = Actor(ctx, actorId), data = Data(ctx, Load32(actor + 20));
+    // Is it on the ground, and not on a wall? Then the evasion impulse is forbidden in this round
+    if (Load32(data + SignedShort(data + 358)) == motor_states::kGround)
+        Store32(Load32(kBehaviorTable + behaviors::kEvasionImpulse * kEntryBytes) + 8, Load32(kBehaviorRound));
     // From 1 to 9 go to 11 to 19
-    if (timer > 0 && timer < 10)
-        stores.Store16(actor + 2054, uint16_t(timer + 10));
+    const int32_t counter = SignedShort(actor + 2054);
+    if (counter > 0 && counter < 10)
+        Store16(actor + 2054, counter + 10);
     return kNone;
 })
 
 // Sets or clears a flag of an actor. It can't be set for one who drives certain vehicles.
-//   In:  r3 actor {+2616 flags}; r4 1 set, 0 clear
+//   In:  r3 actor {+825, +904 its vehicle, +2616 flags}; r4 1 set, 0 clear
 //   Out: r3 as it came
 // (name unconfirmed)
-H3_REPLACE_STORES(82504C30, actor_set_flag_2616_bit_11, {
-    uint32_t actor = Actor(ctx, ctx.r3.u32);
-    bool set = (ctx.r4.u32 & 0xFF) != 0;
-    if (set && Load8(actor + 825) == 0)
-    {
-        // Is it in a vehicle that forbids it?
-        uint32_t object = Load32(actor + 904);
-        if (object != kNone && Load8(objects::ObjectData(ctx, object) + 1099) != 0)
-            return ctx.r3.u32;
-    }
-    uint32_t flags = Load32(actor + 2616);
-    stores.Store32(actor + 2616, set ? (flags | 0x800) : (flags & ~0x800u));
-    return ctx.r3.u32;
+H3_REPLACE_INT(82504C30, actor_set_flag_2616_bit_11, {
+    const uint32_t actorId = ctx.r3.u32, isSet = ctx.r4.u32;
+    constexpr uint32_t kFlag = 0x800;
+    const uint32_t actor = Actor(ctx, actorId);
+    // Is it in a vehicle that forbids it? (What +825 means isn't known)
+    if (True(isSet) && Load8(actor + 825) == 0 && Load32(actor + 904) != kNone && Load8(Data(ctx, Load32(actor + 904)) + 1099) != 0)
+        return actorId;
+    const uint32_t flags = Load32(actor + 2616);
+    Store32(actor + 2616, True(isSet) ? flags | kFlag : flags & ~kFlag);
+    return actorId;
 })
-
-namespace
-{
-    constexpr uint32_t kSquadCells = 368;      // TLS 368: a data array of 10-byte elements (s16 +4: a squad list)
-    constexpr uint32_t kSquadFirstActor = 108; // squad: the first actor (NONE: none)
-    constexpr uint32_t kActorNextInSquad = 28; // actor: the next actor in the squad
-}
 
 // Begins to go through all actors that work on one task of an AI objective (or on a part of that task).
-//   In:  r3 objective; r4 task; r5 cursor {+0 this one, +4 next one, +8 squad, +12 next squad, +16 and +18 what is
-//        wanted,
-//        +20 at the end}
-//   Out: r3 is what the original leaves there
+//   In:  r3 objective; r4 task; r5 cursor {+0 this one, +4 next one, +8 squad, +12 next squad, +16 objective, +18 task, +20 at the end}
+//   Out: r3 is a leftover
 // (name unconfirmed)
-H3_REPLACE_STORES(820AA188, ai_task_actor_iterator_new, {
-    uint32_t iterator = ctx.r5.u32, sp = ctx.r1.u32;
-    StoreOverlay memory(stores);
-    // What the original function leaves on the stack
-    memory.Store32(sp - 8, uint32_t(ctx.lr));
-    memory.Store32(sp - 24, uint32_t(ctx.r30.u64 >> 32));
-    memory.Store32(sp - 20, ctx.r30.u32);
-    memory.Store32(sp - 16, uint32_t(ctx.r31.u64 >> 32));
-    memory.Store32(sp - 12, ctx.r31.u32);
-    memory.Store32(sp - 112, sp);
-    memory.Store8(iterator + 20, 0);
-    uint32_t tls = memory.Load32(ctx.r13.u32);
+H3_REPLACE_INT(820AA188, ai_task_actor_iterator_new, {
+    const uint32_t objective = ctx.r3.u32, task = ctx.r4.u32, cursor = ctx.r5.u32;
+    constexpr uint32_t kObjectiveBytes = 10;
+    GuestFrame frame(ctx, base, 32);
+    Store8(cursor + 20, 0);
     // The AI is off: nothing to go through
-    if (memory.Load8(memory.Load32(tls + tls::kAiGlobals) + 1) == 0)
+    if (Load8(TlsSlot(ctx, tls::kAiGlobals) + 1) == 0)
     {
-        memory.Store8(iterator + 20, 1);
-        return ctx.r3.u32;
+        Store8(cursor + 20, 1);
+        return objective;
     }
-    memory.Store16(iterator + 16, uint16_t(ctx.r3.u32));
-    memory.Store16(iterator + 18, uint16_t(ctx.r4.u32));
-    memory.Store32(iterator + 0, kNone);
-    memory.Store32(iterator + 8, kNone);
-    // The objective knows its first squad
-    uint32_t cell = memory.Load32(memory.Load32(tls + kSquadCells) + 68) + (ctx.r3.u32 & 0xFFFF) * 10;
-    memory.Store32(iterator + 12, uint32_t(int32_t(int16_t(memory.Load16(cell + 4)))));
-    std::optional<uint32_t> squad = SquadIteratorNextWithValue(memory, ctx, iterator);
-    if (!squad)
-        return std::nullopt;
-    if (*squad == 0)
-    {
-        memory.Store8(iterator + 20, 1);
-        return 0u;
-    }
-    // And the squad its first actor
-    memory.Store32(iterator + 4, memory.Load32(Squad(ctx, memory.Load32(iterator + 8)) + kSquadFirstActor));
-    return *squad;
+    Store16(cursor + 16, objective);
+    Store16(cursor + 18, task);
+    Store32(cursor, kNone);
+    Store32(cursor + 8, kNone);
+    // The objective knows its first squad, and the squad its first actor
+    Store32(cursor + 12, SignedShort(TlsElement(ctx, tls::kObjectives, objective, kObjectiveBytes) + 4));
+    const uint32_t squad = Call(ctx, base, squad_iterator_next_with_value, cursor);
+    if (squad == 0)
+        Store8(cursor + 20, 1);
+    else
+        Store32(cursor + 4, Load32(Squad(ctx, Load32(cursor + 8)) + 108));
+    return squad;
 })
 
-// Goes on to the next actor.
+// Goes on to the next actor that works on a task.
 //   In:  r3 cursor from ai_task_actor_iterator_new
 //   Out: r3 = address of the actor, or 0 at the end
 // (name unconfirmed)
-H3_REPLACE_STORES(820AA338, ai_task_actor_iterator_next, {
-    uint32_t iterator = ctx.r3.u32, sp = ctx.r1.u32;
-    StoreOverlay memory(stores);
-    // What the original function leaves on the stack
-    memory.Store32(sp - 8, uint32_t(ctx.lr));
-    memory.Store32(sp - 96, sp);
-    // At the end
-    if (memory.Load8(iterator + 20) != 0)
+H3_REPLACE_INT(820AA338, ai_task_actor_iterator_next, {
+    const uint32_t cursor = ctx.r3.u32;
+    GuestFrame frame(ctx, base, 16);
+    while (Load8(cursor + 20) == 0)
     {
-        memory.Store32(iterator + 0, kNone);
-        return 0u;
-    }
-    for (uint32_t steps = 0;; steps++)
-    {
-        if (steps > kMaxChain)
-            return std::nullopt;
-        uint32_t actorIndex = memory.Load32(iterator + 4);
-        // The next one of this squad
-        if (actorIndex != kNone)
+        // The next one of this squad {.., +28 the one after it}
+        const uint32_t actorId = Load32(cursor + 4);
+        if (actorId != kNone)
         {
-            memory.Store32(iterator + 0, actorIndex);
-            uint32_t actor = Actor(ctx, actorIndex);
-            memory.Store32(iterator + 4, memory.Load32(actor + kActorNextInSquad));
-            if (actor != 0)
-                return actor;
-            continue;
+            const uint32_t actor = Actor(ctx, actorId);
+            Store32(cursor, actorId);
+            Store32(cursor + 4, Load32(actor + 28));
+            return actor;
         }
         // No more actors in it: on to the next squad
-        std::optional<uint32_t> squad = SquadIteratorNextWithValue(memory, ctx, iterator);
-        if (!squad)
-            return std::nullopt;
-        if (*squad == 0)
-        {
-            memory.Store8(iterator + 20, 1);
-            memory.Store32(iterator + 0, kNone);
-            return 0u;
-        }
-        memory.Store32(iterator + 4, memory.Load32(Squad(ctx, memory.Load32(iterator + 8)) + kSquadFirstActor));
+        if (Call(ctx, base, squad_iterator_next_with_value, cursor) == 0)
+            Store8(cursor + 20, 1);
+        else
+            Store32(cursor + 4, Load32(Squad(ctx, Load32(cursor + 8)) + 108));
     }
+    Store32(cursor, kNone);
+    return 0;
 })

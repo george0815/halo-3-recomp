@@ -11,32 +11,34 @@
 #include "guest_call.h"
 #include "objects/object_reads.h"
 #include "replace.h"
+#include "types/variables_drawing.h"
+#include "types/variables_objects.h"
 
 #include <cmath>
 #include <cstdint>
 #include <cstdlib>
-#include <cstring>
-#include <optional>
+#include <initializer_list>
 
-PPC_EXTERN_FUNC(sub_82088CD0);  // player_mapping_get_appearance: a user's camera position, or 0
-PPC_EXTERN_FUNC(sub_820AE098);  // object_or_carrying_vehicle
-PPC_EXTERN_FUNC(sub_820CB738);  // actor_get_squad_leader_relation
-PPC_EXTERN_FUNC(sub_82261FA0);  // biped_is_crouched
-PPC_EXTERN_FUNC(sub_82325780);  // object_get_range_class
-PPC_EXTERN_FUNC(sub_82327B38);  // unit_seat_test_flag
-PPC_EXTERN_FUNC(sub_82564120);  // unit_current_weapon_is_scary
+H3_GAME_FUNCTION(82088CD0, player_mapping_get_appearance);
+H3_GAME_FUNCTION(820AE098, object_or_carrying_vehicle);
+H3_GAME_FUNCTION(820CB738, actor_get_squad_leader_relation);
+H3_GAME_FUNCTION(82261FA0, biped_is_crouched);
+H3_GAME_FUNCTION(82325780, object_get_range_class);
+H3_GAME_FUNCTION(82327B38, unit_seat_test_flag);
+H3_GAME_FUNCTION(82564120, unit_current_weapon_is_scary);
 
 namespace
 {
+    using namespace h3::native::vars;
     namespace objects = h3::native::objects;
-    namespace ppc = h3::native::cseries::ppc;
-    namespace tls = h3::native::game::tls;
-    using h3::native::Call;
-    using h3::native::GuestFrame;
     using objects::Load16;
     using objects::Load32;
     using objects::Load8;
     using objects::Single;
+    namespace ppc = h3::native::cseries::ppc;
+    namespace tls = h3::native::game::tls;
+    using h3::native::Call;
+    using h3::native::GuestFrame;
 
     constexpr uint32_t kNone = 0xFFFFFFFF;
 
@@ -69,7 +71,6 @@ namespace
     constexpr uint32_t kActorSize = 2700;
     constexpr uint32_t kOne = 0x820221FC;  // 1.0
     constexpr uint32_t kUnitKinds = 4099;
-    constexpr uint32_t kHierarchies = 0x828C425C;  // the physics bodies, 144 bytes each
 
     // The squared distance of two points, summed the original's way.
     double DistanceSquared(uint32_t a, uint32_t b)
@@ -96,7 +97,7 @@ namespace
 
     uint32_t HierarchyElement(uint32_t hierarchy)
     {
-        return Element(Load32(kHierarchies), hierarchy, 144);
+        return Element(Load32(kPhysicsBodies), hierarchy, 144);
     }
 }
 
@@ -127,14 +128,14 @@ H3_REPLACE_INT(82261E38, objects_may_touch, {
     uint32_t first = ctx.r3.u32, second = ctx.r4.u32;
     auto biped = [&](uint32_t object) { return (TypeBit(ctx, object) & 1) != 0; };
     // In two kinds of game players go through each other
-    uint32_t engine = Load8(objects::TlsSlot(ctx, 128) + 20);
+    uint32_t engine = Load8(objects::TlsSlot(ctx, tls::kGameGlobals) + 20);
     if ((engine == 4 || engine == 5) && biped(first) && biped(second))
         return 0;
     // A biped in state 6 is held by the physics engine as a whole (it is dead, for example)
     for (uint32_t object : {first, second})
         if (biped(object) && Load8(Data(ctx, object) + 1218) == 6)
             return 0;
-    return (Call(ctx, base, sub_82261FA0, second) & 0xFF) != 0 ? 0u : 1u;
+    return (Call(ctx, base, biped_is_crouched, second) & 0xFF) != 0 ? 0u : 1u;
 })
 
 // Gives how far the nearest point of a list is.
@@ -161,7 +162,7 @@ H3_REPLACE_INT(82233B10, effect_is_in_view, {
     if (tag == kNone || place == 0 || Load8(place + 24) == 255)
         return 1;
     // In a scene that is played (a cinematic): always
-    if (uint32_t globals = objects::TlsSlot(ctx, 184); globals != 0 && Load8(globals + 5) != 0)
+    if (uint32_t globals = objects::TlsSlot(ctx, tls::kCinematics); globals != 0 && Load8(globals + 5) != 0)
         return 1;
     uint32_t definition = objects::RawTagAddress(tag);
     // The definition gives two distances: nearer than the first always, farther than the second never
@@ -171,7 +172,7 @@ H3_REPLACE_INT(82233B10, effect_is_in_view, {
     // How far away is the nearest camera? There are four players at most
     for (uint32_t user = 0; user < 4; user++)
     {
-        uint32_t camera = Call(ctx, base, sub_82088CD0, user);
+        uint32_t camera = Call(ctx, base, player_mapping_get_appearance, user);
         if (camera == 0)
             continue;
         double x = Single(Real(place + 8) - Real(camera)), y = Single(Real(place + 12) - Real(camera + 4));
@@ -189,7 +190,7 @@ H3_REPLACE_INT(82233B10, effect_is_in_view, {
     // the bit
     int32_t bsp = int8_t(Load8(place + 24));
     uint32_t cluster = Load8(place + 25);
-    return Load32(0x8313CEC0 + (uint32_t(bsp * 8) + (cluster >> 5)) * 4) >> (cluster & 31) & 1;
+    return Load32(kVisibleClusters + (uint32_t(bsp * 8) + (cluster >> 5)) * 4) >> (cluster & 31) & 1;
 })
 
 // Whether a point is inside a surface of the level (a polygon with any number of corners).
@@ -214,7 +215,7 @@ H3_REPLACE_INT(822B35A0, collision_surface_contains, {
     uint32_t u = uint32_t(Short(kPlaneAxes + plane * 6)) * 4, v = uint32_t(Short(kPlaneAxes + plane * 6 + 2)) * 4;
     // Go round along the edges. Each edge has a surface on both sides, so it can go either way
     double x = Real(ctx.r9.u32), y = Real(ctx.r9.u32 + 4);
-    uint32_t first = Load16(surface + 2), current = first, steps = 0;
+    uint32_t first = Load16(surface + 2), current = first;
     do
     {
         uint32_t edge = Load32(bsp + 76) + current * 12, side = uint32_t(Short(edge + 10)) == index ? 1 : 0;
@@ -227,8 +228,6 @@ H3_REPLACE_INT(822B35A0, collision_surface_contains, {
         if (Single(Single(Real(to + v) - Real(from + v)) * dx - across) > Real(kZero))
             return 0;
         current = Load16(edge + (side + 2) * 2);
-        if (++steps > 4096)
-            return std::nullopt;
     } while (current != first);
     return 1;
 })
@@ -268,38 +267,38 @@ H3_REPLACE_INT(822490D8, impact_kind_get, {
     return 2;
 })
 
-// Gives how good a weapon would be for an actor now; it takes the best one.
-//   In:  r3 actor; r4 weapon; r5 barrel; r7 1 when it is in its hands; f1 how far away
-//   Out: f1
+// Gives how good a seat (of a vehicle, or at a gun) would be for an actor now; it takes the best one.
+//   In:  r3 the actor; r4 the vehicle; r5 which of its seats; r7 1 when the actor is there already; f1 how far away it is
+//   Out: f1 = the number
 // (name unconfirmed)
-H3_REPLACE_FLOAT(8251A838, actor_weapon_score_get, {
+H3_REPLACE_FLOAT(8251A838, actor_seat_score_get, {
     ppc::FlushModeOff flushModeOff(ctx);
-    uint32_t actor = ctx.r3.u32, weapon = ctx.r4.u32, barrel = ctx.r5.u32;
-    int32_t index = int16_t(uint16_t(barrel));
+    uint32_t actor = ctx.r3.u32, vehicle = ctx.r4.u32, seat = ctx.r5.u32;
+    int32_t index = int16_t(uint16_t(seat));
     bool atHand = (ctx.r7.u32 & 0xFF) != 0;
     double distance = ctx.f1.f64, score = Real(kZero), bonus = Real(0x82022BA4);
     uint32_t data = TlsElement(ctx, tls::kActors, actor, kActorSize);
-    uint32_t definition = objects::RawTagAddress(Load32(Data(ctx, weapon)));
+    uint32_t definition = objects::RawTagAddress(Load32(Data(ctx, vehicle)));
     // Too far to go there
     if (!atHand && distance > Real(0x8202AF7C))  // 30.0
         return float(score);
     // The one it uses now is better, or it would change all the time
-    if (Load32(data + 1364) == weapon && Short(data + 1374) == index)
+    if (Load32(data + 1364) == vehicle && Short(data + 1374) == index)
         score = bonus;
-    else if (Load32(data + 1360) == Call(ctx, base, sub_820AE098, weapon) && Short(data + 1376) >= 3)
+    else if (Load32(data + 1360) == Call(ctx, base, object_or_carrying_vehicle, vehicle) && Short(data + 1376) >= 3)
         return float(score);
     // Some are for those who follow a leader
-    if ((Call(ctx, base, sub_820CB738, actor) & 0xFFFF) == 3
-        && (Call(ctx, base, sub_82327B38, weapon, barrel, 21u) & 0xFF) != 0)
+    if ((Call(ctx, base, actor_get_squad_leader_relation, actor) & 0xFFFF) == 3
+        && (Call(ctx, base, unit_seat_test_flag, vehicle, seat, 21u) & 0xFF) != 0)
         score = Single(score + bonus);
     // The nearer the better
     if (atHand)
         score = Single(score + Real(kOne));
     else
         score = Single(Single(Real(0x82022850) / Single(distance + Real(kOne))) + score);
-    // What if it has a powerful weapon already? Then such a one is worth less, another more
+    // For somebody with a powerful weapon in their hands, the seats of the driver and the gunner count otherwise than the others.
     uint32_t unit = Load32(data + 20);
-    if (unit == kNone || (Call(ctx, base, sub_82564120, unit) & 0xFF) == 0)
+    if (unit == kNone || (Call(ctx, base, unit_current_weapon_is_scary, unit) & 0xFF) == 0)
         return float(score);
     uint32_t flags = Load32(Load32(definition + 676) + uint32_t(index * 228));
     return float(Single(score * Real((flags & 0xC) != 0 ? 0x82022DBC : 0x82024264)));
@@ -340,7 +339,7 @@ H3_REPLACE_FLOAT(82377118, arrival_acceleration_get, {
     ppc::FlushModeOff flushModeOff(ctx);
     constexpr uint32_t kSelect = 0x820585D0;  // {-1, 1}: the sign, by whether a number is below 0
     double current = ctx.f1.f64, f2 = ctx.f2.f64, least = ctx.f3.f64, most = ctx.f4.f64, rate = ctx.f5.f64;
-    double tick = Real(objects::TlsSlot(ctx, 188) + 8), zero = Real(kZero), half = Real(0x82022DC0);
+    double tick = Real(objects::TlsSlot(ctx, tls::kGameTimeGlobals) + 8), zero = Real(kZero), half = Real(0x82022DC0);
     // The speed with which it would be there in the next tick
     double wanted = Single(-(tick * f2 - Single(rate / tick)));
     // How long does it take to stop, and how far does it get?
@@ -399,7 +398,7 @@ H3_REPLACE_INT(82325898, damage_reaction_kind_get, {
     uint32_t kind = buffer.Address(0);
     h3::GuestRef<uint32_t>(kind) = 0;
     // How strong was it, for this character?
-    Call(ctx, base, sub_82325780, object, 0u, ctx.r5.u32, kind);
+    Call(ctx, base, object_get_range_class, object, 0u, ctx.r5.u32, kind);
     int32_t result = fixed ? 2 : int32_t(Load32(kind));
     // Players, and those who hold on to something, only flinch
     bool small = (!fixed && held) || (Load32(data + 372) & 0x20) != 0 || Load32(data + 380) != kNone;

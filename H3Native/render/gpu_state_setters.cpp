@@ -216,7 +216,8 @@ H3_REPLACE_INT(8216FA80, device_set_stencil_pass_operation, { return SetField(ct
 
 // What happens to the stencil value when only the depth test fails (RB_DEPTHCONTROL bits 17-19).
 // (name unconfirmed)
-H3_REPLACE_INT(8216FA58, device_set_stencil_depth_fail_operation, { return SetField(ctx.r3.u32, 10548, ctx.r4.u32, 17, 12, 14, 0x800ull, 0x20000ull); })
+H3_REPLACE_INT(8216FA58, device_set_stencil_depth_fail_operation,
+    { return SetField(ctx.r3.u32, 10548, ctx.r4.u32, 17, 12, 14, 0x800ull, 0x20000ull); })
 
 // The value the stencil test compares with (RB_STENCILREFMASK, lowest byte). In: r3 device; r4 0 to 255.
 // (name unconfirmed)
@@ -555,9 +556,12 @@ H3_REPLACE_INT(82167F00, device_set_bool_constants, {
     return device;
 })
 
-// Stores the word at +11812 and marks bit 19 of the first mask.
-// (name unconfirmed: which register it belongs to isn't known)
-H3_REPLACE_INT(8214D2D0, device_set_word_11812, {
+// Tells the graphics chip what the data of a corner of a triangle look like (the vertex declaration): stores it at +11812 and marks bit 19
+// of the first mask.
+//   In:  r3 device; r4 the declaration, or 0
+//   Out: r3 as it came
+// (name unconfirmed)
+H3_REPLACE_INT(8214D2D0, device_set_vertex_declaration, {
     Store32(ctx.r3.u32 + 11812, ctx.r4.u32);
     Dirty(ctx.r3.u32, 0x80000ull);
     return ctx.r3.u32;

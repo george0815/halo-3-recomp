@@ -6,6 +6,7 @@
 
 #ifdef H3_HAVE_TAG_LAYOUTS
 
+#include "game/game_state_layout.h"
 #include "objects/object_reads.h"
 #include "replace.h"
 #include "tags/tag_cache.h"
@@ -14,7 +15,7 @@ namespace
 {
     namespace host = h3::native::tags::host;
     namespace objects = h3::native::objects;
-    constexpr uint32_t kTlsPlayersGlobals = 124;
+    namespace tls = h3::native::game::tls;  // the list of each thread: where the parts of the game's state are
     constexpr uint32_t kPlayersGlobalsTerminalMask = 212;  // s16: a bit per terminal number - 1
     constexpr uint32_t kTerminalReals = 0x82024820;        // read-only real[7], one per terminal
 
@@ -38,7 +39,7 @@ H3_REPLACE_INT(82365E38, terminal_is_unread, {
     std::optional<int32_t> number = TerminalNumber(ctx, ctx.r3.u32);
     if (!number)
         return std::nullopt;
-    int32_t mask = objects::LoadS16(objects::TlsSlot(ctx, kTlsPlayersGlobals) + kPlayersGlobalsTerminalMask);
+    int32_t mask = objects::LoadS16(objects::TlsSlot(ctx, tls::kPlayersGlobals) + kPlayersGlobalsTerminalMask);
     // One bit for each terminal, beginning with number 1
     uint32_t bit = objects::ShiftBit(uint32_t(*number - 1));
     return (bit & uint32_t(mask)) == 0 ? 1u : 0u;

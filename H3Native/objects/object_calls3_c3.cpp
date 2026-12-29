@@ -11,54 +11,60 @@
 #include "objects/object_reads.h"
 #include "replace.h"
 #include "types/graphics_names.h"
+#include "types/simulation_kinds.h"
+#include "types/variables_drawing.h"
+#include "types/variables_menus.h"
 
 #include <cmath>
 #include <cstdint>
 #include <optional>
 
-PPC_EXTERN_FUNC(sub_820807A0);  // game_is_playback
-PPC_EXTERN_FUNC(sub_820980E8);  // masked_entry_next
-PPC_EXTERN_FUNC(sub_8209D1A0);
-PPC_EXTERN_FUNC(sub_820A24C8);
-PPC_EXTERN_FUNC(sub_820A25C0);
-PPC_EXTERN_FUNC(sub_820A8988);  // object_changed
-PPC_EXTERN_FUNC(sub_820AB8A0);  // hs_thread_return
-PPC_EXTERN_FUNC(sub_820AE098);  // object_or_carrying_vehicle
-PPC_EXTERN_FUNC(sub_820D84B0);
-PPC_EXTERN_FUNC(sub_820EFCB8);  // weapon_is_support_or_must_be_readied
-PPC_EXTERN_FUNC(sub_82101498);
-PPC_EXTERN_FUNC(sub_8210FB00);
-PPC_EXTERN_FUNC(sub_8210FC30);  // orientation_interpolate
-PPC_EXTERN_FUNC(sub_821105C0);  // light_get_shape
-PPC_EXTERN_FUNC(sub_821414E0);
-PPC_EXTERN_FUNC(sub_8215BEB0);
-PPC_EXTERN_FUNC(sub_82168258);
-PPC_EXTERN_FUNC(sub_8216D438);
-PPC_EXTERN_FUNC(sub_8223AEB0);  // effect_location_next
-PPC_EXTERN_FUNC(sub_8223AFA0);
-PPC_EXTERN_FUNC(sub_8224DAC0);
-PPC_EXTERN_FUNC(sub_82286E08);
-PPC_EXTERN_FUNC(sub_822B0C68);
-PPC_EXTERN_FUNC(sub_822B4450);  // effect_inputs_source_set
-PPC_EXTERN_FUNC(sub_822B5090);  // particle_system_emitters_update
-PPC_EXTERN_FUNC(sub_82334ED0);
-PPC_EXTERN_FUNC(sub_823B3608);  // session_get_membership
-PPC_EXTERN_FUNC(sub_823D7E70);
-PPC_EXTERN_FUNC(sub_8246B330);  // squad_start_error_get
-PPC_EXTERN_FUNC(sub_8246D040);  // controller_can_join
-PPC_EXTERN_FUNC(sub_8246DC18);  // session_variant_is_type_1
-PPC_EXTERN_FUNC(sub_8246DD68);  // squad_session_is_ready
-PPC_EXTERN_FUNC(sub_8249BA60);
-PPC_EXTERN_FUNC(sub_8249C6E8);
-PPC_EXTERN_FUNC(sub_8249CC80);
-PPC_EXTERN_FUNC(sub_8249CEC8);
-PPC_EXTERN_FUNC(sub_8249E000);
-PPC_EXTERN_FUNC(sub_8249ED78);
-PPC_EXTERN_FUNC(sub_82577AA8);  // corners_bounding_sphere
-PPC_EXTERN_FUNC(sub_8258E5C0);  // memset
+namespace simulation = h3::native::simulation;  // how this console works together with others
+
+H3_GAME_FUNCTION(820807A0, game_is_playback);
+H3_GAME_FUNCTION(820980E8, masked_entry_next);
+H3_GAME_FUNCTION(8209D1A0, matrix4x3_multiply);
+H3_GAME_FUNCTION(820A24C8, player_record_find_by_console);
+H3_GAME_FUNCTION(820A25C0, player_state_write);
+H3_GAME_FUNCTION(820A8988, object_changed);
+H3_GAME_FUNCTION(820AB8A0, hs_thread_return);
+H3_GAME_FUNCTION(820AE098, object_or_carrying_vehicle);
+H3_GAME_FUNCTION(820D84B0, unit_drop_weapon);
+H3_GAME_FUNCTION(820EFCB8, weapon_is_support_or_must_be_readied);
+H3_GAME_FUNCTION(82101498, weapon_get_slot_of_owner);
+H3_GAME_FUNCTION(8210FB00, eased_movement_get_part);
+H3_GAME_FUNCTION(8210FC30, orientation_interpolate);
+H3_GAME_FUNCTION(821105C0, light_get_shape);
+H3_GAME_FUNCTION(821414E0, stream_store_begin_reading);
+H3_GAME_FUNCTION(8215BEB0, object_note_colors);
+H3_GAME_FUNCTION(82168258, rasterizer_set_depth_mode);
+H3_GAME_FUNCTION(8216D438, device_choose_own_shader);
+H3_GAME_FUNCTION(8223AEB0, effect_location_next);
+H3_GAME_FUNCTION(8223AFA0, effect_get_node_matrix);
+H3_GAME_FUNCTION(8224DAC0, script_arguments_evaluate);
+H3_GAME_FUNCTION(82286E08, cache_delete_entry);
+H3_GAME_FUNCTION(822B0C68, view_list_add_chain);
+H3_GAME_FUNCTION(822B4450, effect_inputs_source_set);
+H3_GAME_FUNCTION(822B5090, particle_system_emitters_update);
+H3_GAME_FUNCTION(82334ED0, light_box_get_corners);
+H3_GAME_FUNCTION(823B3608, session_get_membership);
+H3_GAME_FUNCTION(823D7E70, simulation_view_send_actions);
+H3_GAME_FUNCTION(8246B330, squad_start_error_get);
+H3_GAME_FUNCTION(8246D040, controller_can_join);
+H3_GAME_FUNCTION(8246DC18, session_variant_is_type_1);
+H3_GAME_FUNCTION(8246DD68, squad_session_is_ready);
+H3_GAME_FUNCTION(8249BA60, display_get_anchor_matrix);
+H3_GAME_FUNCTION(8249C6E8, chud_piece_animate);
+H3_GAME_FUNCTION(8249CC80, chud_widget_prepare_render_data);
+H3_GAME_FUNCTION(8249CEC8, visor_part_prepare);
+H3_GAME_FUNCTION(8249E000, chud_text_get_rectangle);
+H3_GAME_FUNCTION(8249ED78, visor_piece_draw);
+H3_GAME_FUNCTION(82577AA8, corners_bounding_sphere);
+H3_GAME_FUNCTION(8258E5C0, memory_fill);  // memset
 
 namespace
 {
+    using namespace h3::native::vars;
     namespace entry_points = h3::native::entry_points;  // ways of drawing
     namespace shaders = h3::native::shaders;  // the game's own shaders
     namespace vertex_types = h3::native::vertex_types;  // what is known about each corner
@@ -124,16 +130,16 @@ namespace
 // (name unconfirmed)
 H3_REPLACE_INT(823AA930, unit_mark_parent_weapon_slot, {
     uint32_t unit = ctx.r3.u32;
-    // Only when a saved film or the like is played (kind 5)
-    if (Load8(objects::TlsSlot(ctx, 128) + 20) != 5)
+    // Only the host tells the others about it
+    if (Load8(objects::TlsSlot(ctx, tls::kGameGlobals) + 20) != simulation::kHost)
         return unit;
-    if (uint32_t playing = Call(ctx, base, sub_820807A0); (playing & 0xFF) != 0)
+    if (uint32_t playing = Call(ctx, base, game_is_playback); (playing & 0xFF) != 0)
         return playing;
     // The vehicle it drives or shoots from, if any
     uint32_t data = Data(ctx, unit), parent = Load8(data + 353) != 0 ? Load32(data + 364) : kNone;
-    uint32_t slot = Call(ctx, base, sub_82101498, unit);
+    uint32_t slot = Call(ctx, base, weapon_get_slot_of_owner, unit);
     // Each weapon has a bit of its own, from bit 22 on
-    return parent == kNone || slot > 3 ? slot : Call(ctx, base, sub_820A8988, parent, 1u << (slot + 22));
+    return parent == kNone || slot > 3 ? slot : Call(ctx, base, object_changed, parent, 1u << (slot + 22));
 })
 
 // Sends what the players at this console do to the other consoles.
@@ -144,15 +150,15 @@ H3_REPLACE_INT(823BCF48, simulation_send_player_actions, {
     uint32_t simulation = ctx.r3.u32, players = ctx.r4.u32, actions = ctx.r5.u32, time = ctx.r6.u32, result = simulation;
     uint32_t kind = Load32(simulation + 8);
     // Each player's on its own
-    if (kind != 2 && kind - 4 > 2)
+    if (!h3::native::simulation_world::RepeatsSteps(kind))
     {
         for (uint32_t i = 0; i < 4; i++)
-            if ((players >> i & 1) != 0 && (result = Call(ctx, base, sub_820A24C8, simulation, simulation + 13, i)) != 0)
-                result = Call(ctx, base, sub_820A25C0, result, actions + i * 116, time);
+            if ((players >> i & 1) != 0 && (result = Call(ctx, base, player_record_find_by_console, simulation, simulation + 13, i)) != 0)
+                result = Call(ctx, base, player_state_write, result, actions + i * 116, time);
         return result;
     }
     // In these kinds nobody else needs them
-    if (kind != 4)
+    if (kind != h3::native::simulation_world::kSynchronousClient)
         return simulation;
     GuestFrame buffer(ctx, base, 80);
     // Find the one connection that wants them (10 is bits 1 and 3: which kinds of connections), and send all at once
@@ -160,8 +166,8 @@ H3_REPLACE_INT(823BCF48, simulation_send_player_actions, {
     Store32(view, 0);
     Store32(iterator + 4, 0);
     Store32(iterator, 10);
-    Call(ctx, base, sub_820980E8, simulation, iterator, view);
-    return Call(ctx, base, sub_823D7E70, Load32(view), players, actions, time);
+    Call(ctx, base, masked_entry_next, simulation, iterator, view);
+    return Call(ctx, base, simulation_view_send_actions, Load32(view), players, actions, time);
 })
 
 // Draws a text of the player's display (HUD), such as the number of bullets that are left.
@@ -178,18 +184,18 @@ H3_REPLACE_INT(8249DD28, chud_text_widget_draw, {
     uint32_t matrix = buffer.Address(0), material = buffer.Address(64), spec = buffer.Address(224);
     Store32(spec + 44, kNone);
     // Each step can fail; then nothing is drawn. First the material...
-    uint32_t result = Call(ctx, base, sub_8249CC80, model, material);
+    uint32_t result = Call(ctx, base, chud_widget_prepare_render_data, model, material);
     if ((result & 0xFF) == 0)
         return result;
     // ... then where it is...
-    Call(ctx, base, sub_8249BA60, owner, model, uint32_t(Load16(first)), matrix);
-    result = Call(ctx, base, sub_8249E000, model, spec, material);
+    Call(ctx, base, display_get_anchor_matrix, owner, model, uint32_t(Load16(first)), matrix);
+    result = Call(ctx, base, chud_text_get_rectangle, model, spec, material);
     if ((result & 0xFF) == 0)
         return result;
     // ... and its constants for the GPU; then draw
-    Call(ctx, base, sub_8249C6E8, model, matrix, spec, material);
-    result = Call(ctx, base, sub_8249CEC8, material, 0u);
-    return (result & 0xFF) == 0 ? result : Call(ctx, base, sub_8249ED78, spec, matrix, 0u, 0u);
+    Call(ctx, base, chud_piece_animate, model, matrix, spec, material);
+    result = Call(ctx, base, visor_part_prepare, material, 0u);
+    return (result & 0xFF) == 0 ? result : Call(ctx, base, visor_piece_draw, spec, matrix, 0u, 0u);
 })
 
 // Adds everybody who is signed in at this console, but not in the lobby yet, to the lobby's list of players.
@@ -197,24 +203,24 @@ H3_REPLACE_INT(8249DD28, chud_text_widget_draw, {
 //   Out: r3 is what the last function left
 // (name unconfirmed)
 H3_REPLACE_INT(824EA2F0, roster_add_local_users, {
-    uint32_t list = ctx.r3.u32, result = Call(ctx, base, sub_8246DC18);
+    uint32_t list = ctx.r3.u32, result = Call(ctx, base, session_variant_is_type_1);
     // Only in a lobby where nothing is wrong
-    if ((result & 0xFF) == 0 || (result = Call(ctx, base, sub_8246B330)) != 0)
+    if ((result & 0xFF) == 0 || (result = Call(ctx, base, squad_start_error_get)) != 0)
         return result;
     for (uint32_t i = 0; i < 4; i++)
     {
-        uint32_t user = 0x831401E8 + i * 2512;  // the players at this console, 2512 bytes each
+        uint32_t user = kConsoleUsers + i * 2512;  // the players at this console, 2512 bytes each
         // Nobody is signed in with this controller
         if ((Load16(user) & 1) == 0)
             continue;
-        result = Call(ctx, base, sub_8246D040, Short(user + 2));
+        result = Call(ctx, base, controller_can_join, Short(user + 2));
         uint32_t count = Load32(list + 6040);
         // May they join, and is there room?
         if ((result & 0xFF) == 0 || int32_t(count) >= 16)
             continue;
         // A new line: empty, then kind 3 (somebody at this console), and which controller
         uint32_t entry = list + 280 + count * 360;
-        result = Call(ctx, base, sub_8258E5C0, entry, 0u, 360u);
+        result = Call(ctx, base, memory_fill, entry, 0u, 360u);
         Store32(entry, 3);
         Store32(entry + 4, kNone);
         // Nothing else is known about this player yet
@@ -235,7 +241,7 @@ H3_REPLACE_INT(824EA2F0, roster_add_local_users, {
 //   Out: r3 is what the last function left, or the cache
 // (name unconfirmed)
 H3_REPLACE_INT(822AB988, cache_block_request, {
-    uint32_t cache = ctx.r3.u32, block = ctx.r4.u32, argument = ctx.r5.u32;
+    uint32_t cache = ctx.r3.u32, block = ctx.r4.u32, room = ctx.r5.u32;
     if (block == kNone)
         return cache;
     uint32_t element = Element(Load32(cache), block, 20);
@@ -251,7 +257,7 @@ H3_REPLACE_INT(822AB988, cache_block_request, {
     // A small C++ object on the stack, which will be told when it is done. 0x82000914 is its table of functions
     Store32(buffer.Address(4), cache);
     Store32(buffer.Address(0), 0x82000914);  // its functions
-    return Call(ctx, base, sub_821414E0, cache, block, buffer.Address(0), argument);
+    return Call(ctx, base, stream_store_begin_reading, cache, block, buffer.Address(0), room);
 })
 
 // For scripts: gives the squad of the vehicle that a player sits in, or 0.
@@ -259,10 +265,10 @@ H3_REPLACE_INT(822AB988, cache_block_request, {
 //   Out: r3 is what sub_820AB8A0<hs_thread_return> left, or 0 while the arguments are not known yet
 // (name from the game's own list of script functions)
 H3_REPLACE_INT(822C7418, script_ai_player_get_vehicle_squad, {
-    uint32_t player = ctx.r4.u32, argument = ctx.r5.u32;
+    uint32_t player = ctx.r4.u32, isFirstTime = ctx.r5.u32;
     // The function's description says which arguments it has. Work them out
     uint32_t kind = Load32(0x8273E758 + uint32_t(int32_t(int16_t(uint16_t(ctx.r3.u32)))) * 4);
-    uint32_t found = Call(ctx, base, sub_8224DAC0, player, uint32_t(Load16(kind + 12)), kind + 14, argument);
+    uint32_t found = Call(ctx, base, script_arguments_evaluate, player, uint32_t(Load16(kind + 12)), kind + 14, isFirstTime);
     if (found == 0)
         return 0;
     uint32_t object = Load32(found), value = 0;
@@ -270,12 +276,12 @@ H3_REPLACE_INT(822C7418, script_ai_player_get_vehicle_squad, {
     if (object != kNone)
         if (uint32_t data = Data(ctx, object); Load16(data + 582) != 0xFFFF && Load32(data + 16) != kNone)
         {
-            uint32_t holder = Data(ctx, Call(ctx, base, sub_820AE098, Load32(data + 16)));
+            uint32_t holder = Data(ctx, Call(ctx, base, object_or_carrying_vehicle, Load32(data + 16)));
             // Type 1 is a vehicle. Turn the number into a handle for scripts
             if (Load8(holder + 154) % 64 == 1 && Load32(holder + 1280) != kNone)
                 value = (Load32(holder + 1280) & 0xFFFF) | 0x20000000;
         }
-    return Call(ctx, base, sub_820AB8A0, player, value);
+    return Call(ctx, base, hs_thread_return, player, value);
 })
 
 // Mixes the poses of two animations, bone by bone.
@@ -290,12 +296,12 @@ H3_REPLACE_INT(822FBF28, animation_channel_blend_orientations, {
     // Nothing to mix
     if (Real(channel + 4) == Real(kZero))
         return channel;
-    uint32_t result = Call(ctx, base, sub_8210FB00, channel);
+    uint32_t partToo = Call(ctx, base, eased_movement_get_part, channel);
     // How much of the new one? sub_8210FB00 leaves the answer in f1
     double weight = ctx.f1.f64;
     // All of it: the pose is right as it is
     if (std::fabs(Single(weight - Real(kOne))) < Real(kOne + 10000))
-        return result;
+        return partToo;
     for (int32_t i = 0; i < count; i = int16_t(i + 1))
     {
         // Not a bone that takes part. >> 5 picks the word (32 bits in each), & 31 the bit
@@ -303,26 +309,28 @@ H3_REPLACE_INT(822FBF28, animation_channel_blend_orientations, {
             continue;
         uint32_t target = to + uint32_t(i) * 32;
         ctx.f1.f64 = weight;
-        result = Call(ctx, base, sub_8210FC30, from + uint32_t(i) * 32, target, bits, target);
+        partToo = Call(ctx, base, orientation_interpolate, from + uint32_t(i) * 32, target, bits, target);
     }
-    return result;
+    return partToo;
 })
 
-// Moves one of an object's points (a vehicle's wheel, say).
-//   In:  r3 object; r4 which one; r5 where to
-//   Out: r3 = 1, or 0 when there is no such point
+// Changes one of the colors of an object that can be chosen (the armor of a player, or the cloth of a flag).
+//   In:  r3 the object
+//        r4 index: which color
+//        r5 color: the color {red, green, blue}
+//   Out: r3 = 1, or 0 when there is no such color
 // (name unconfirmed)
-H3_REPLACE_INT(8231C6F8, object_set_point, {
-    uint32_t object = ctx.r3.u32, point = ctx.r5.u32, data = Data(ctx, object);
-    // 12 bytes for each point, and the list is there twice: now, and a tick ago
+H3_REPLACE_INT(8231C6F8, object_set_change_color, {
+    uint32_t object = ctx.r3.u32, color = ctx.r5.u32, data = Data(ctx, object);
+    // 12 bytes for each color (+330 the size of the list, +332 where it is), and the list is there twice: now, and a tick ago
     int32_t index = ctx.r4.s32, count = int32_t(uint32_t(Short(data + 330)) / 12) / 2;
     if (index < 0 || index >= count)
         return 0;
-    uint32_t points = data + uint32_t(Short(data + 332));
-    // Change both, so that it doesn't seem to have moved between them
-    CopyVector(points + uint32_t(index) * 12, point);
-    CopyVector(points + uint32_t(count + index) * 12, point);
-    Call(ctx, base, sub_8215BEB0, object, 1u);
+    uint32_t colors = data + uint32_t(Short(data + 332));
+    // Change both, so that it doesn't fade from the old color to the new one
+    CopyVector(colors + uint32_t(index) * 12, color);
+    CopyVector(colors + uint32_t(count + index) * 12, color);
+    Call(ctx, base, object_note_colors, object, 1u);
     return 1;
 })
 
@@ -336,9 +344,9 @@ H3_REPLACE_INT(82235F80, effect_get_location_matrix, {
     // Look for the first one
     for (int32_t i = 0; i < count && location == kNone; i++)
         location = Load32(effect + 92 + uint32_t(i) * 4);
-    if (location == kNone || (location = Call(ctx, base, sub_8223AEB0, effect, location, 0u)) == kNone)
+    if (location == kNone || (location = Call(ctx, base, effect_location_next, effect, location, 0u)) == kNone)
         return 0;
-    uint32_t element = TlsElement(ctx, 236, location, 64);
+    uint32_t element = TlsElement(ctx, tls::kEffectLocations, location, 64);
     if (element == 0)
         return 0;
     uint32_t node = Load16(element + 2);
@@ -347,8 +355,8 @@ H3_REPLACE_INT(82235F80, effect_get_location_matrix, {
         return element + 12;
     GuestFrame buffer(ctx, base, 96);
     // Otherwise it is seen from the bone: put the two together
-    Call(ctx, base, sub_8223AFA0, effect, node, buffer.Address(0));
-    Call(ctx, base, sub_8209D1A0, buffer.Address(0), element + 12, out);
+    Call(ctx, base, effect_get_node_matrix, effect, node, buffer.Address(0));
+    Call(ctx, base, matrix4x3_multiply, buffer.Address(0), element + 12, out);
     return out;
 })
 
@@ -371,7 +379,7 @@ H3_REPLACE_INT(822B0EB0, cluster_instances_add, {
         // Only the first of each area
         if (i != first)
             continue;
-        result = Call(ctx, base, sub_822B0C68, clusters, instances, a, b, c, d, uint32_t(i), uint32_t(Load16(entry)));
+        result = Call(ctx, base, view_list_add_chain, clusters, instances, a, b, c, d, uint32_t(i), uint32_t(Load16(entry)));
         if ((result & 0xFF) == 0)
             break;
     }
@@ -394,16 +402,16 @@ H3_REPLACE_INT(822B4B50, particle_system_update_emitters, {
         Store32(state + i, 0);
     Store32(state + 80, 0x8000);
     Store32(state + 84, Load32(0x828C43B4));
-    uint32_t result = Call(ctx, base, sub_822B4450, state, system);
+    uint32_t result = Call(ctx, base, effect_inputs_source_set, state, system);
     // Go through the places; each knows the next one
     for (uint32_t handle = Load32(system + 24); handle != kNone && ++steps < 0x10000;)
     {
-        uint32_t emitter = TlsElement(ctx, 496, handle, 96);
+        uint32_t emitter = TlsElement(ctx, tls::kContrails, handle, 96);
         ctx.f1.f64 = seconds;
         // With flag 2, the newest point of a trail still moves along with its source. Without the flag, or when it begins
         // anew, that point is fixed where it is now, and the next tick adds another one
         const bool isFixed = anew || (Load16(system + 28) >> 1 & 1) == 0;
-        result = Call(ctx, base, sub_822B5090, emitter, system, isFixed ? 1u : 0u, state);
+        result = Call(ctx, base, particle_system_emitters_update, emitter, system, isFixed ? 1u : 0u, state);
         handle = Load32(emitter + 4);
     }
     // Flag 4: it has been updated
@@ -418,9 +426,9 @@ H3_REPLACE_INT(822B4B50, particle_system_update_emitters, {
 H3_REPLACE_INT(8236BD10, leaf_system_prepare_drawing, {
     uint32_t handle = ctx.r3.u32;
     uint32_t result =
-        Call(ctx, base, sub_8216D438, shaders::kAlphaTestExplicit, vertex_types::kWorld, 0u, entry_points::kDefault);
-    Call(ctx, base, sub_82168258, 0u);
-    uint32_t element = TlsElement(ctx, 380, handle, 2380), device = Load32(0x828C4694);  // the graphics chip's data
+        Call(ctx, base, device_choose_own_shader, shaders::kAlphaTestExplicit, vertex_types::kWorld, 0u, entry_points::kDefault);
+    Call(ctx, base, rasterizer_set_depth_mode, 0u);
+    uint32_t element = TlsElement(ctx, tls::kLeafSystems, handle, 2380), device = Load32(kGraphicsDevice);  // the graphics chip's data
     // No colour of its own is black
     bool tinted = Load8(element + 2364) != 0;
     for (uint32_t i = 0; i < 12; i += 4)
@@ -442,16 +450,15 @@ H3_REPLACE_INT(8246BD20, session_find_local_player, {
     // There may be no session
     uint32_t session = buffer.Address(32);
     Store32(session, 0);
-    if ((Call(ctx, base, sub_8246DD68, session) & 0xFF) == 0)
+    if ((Call(ctx, base, squad_session_is_ready, session) & 0xFF) == 0)
         return kNone;
     // The original leaves these on the stack too
     Store32(buffer.Address(12), buffer.Address(44));
     Store32(buffer.Address(4), buffer.Address(48));
     Store32(buffer.Address(20), buffer.Address(40));
     // Get the lists of consoles and of players
-    if ((Call(ctx, base, sub_823B3608, Load32(session), 0u, session, 0u, 0u, buffer.Address(56), buffer.Address(52), buffer.Address(36))
-            & 0xFF) == 0)
-        return kNone;
+    if ((Call(ctx, base, session_get_membership, Load32(session), 0u, session, 0u, 0u, buffer.Address(56), buffer.Address(52),
+        buffer.Address(36)) & 0xFF) == 0) return kNone;
     // This console's entry (280 bytes) names its players, four at most
     uint32_t machine = Load32(buffer.Address(36)) + Load32(session) * 280, players = Load32(buffer.Address(40));
     for (uint32_t i = 0; i < 4; i++)
@@ -476,7 +483,7 @@ H3_REPLACE_INT(822AC8E0, cache_block_release, {
     // Flag 1: it has memory. Give that back
     if ((Load8(element + 2) & 1) != 0)
     {
-        result = Call(ctx, base, sub_82286E08, Load32(cache + 12), block, 0u);
+        result = Call(ctx, base, cache_delete_entry, Load32(cache + 12), block, 0u);
         Store8(element + 2, Load8(element + 2) & 254u);
     }
     // The list may have moved: get the block again
@@ -499,7 +506,7 @@ H3_REPLACE_INT(822AC8E0, cache_block_release, {
 // (name unconfirmed)
 H3_REPLACE_INT(8232E350, unit_drop_unheld_weapons, {
     uint32_t unit = ctx.r3.u32, result = unit;
-    if (Load8(objects::TlsSlot(ctx, 128) + 20) == 4)
+    if (Load8(objects::TlsSlot(ctx, tls::kGameGlobals) + 20) == simulation::kClient)
         return unit;
     uint32_t data = Data(ctx, unit);
     for (int32_t slot = 0; slot < 4; slot++)
@@ -510,9 +517,9 @@ H3_REPLACE_INT(8232E350, unit_drop_unheld_weapons, {
             || Byte(data + 606) == slot || Byte(data + 607) == slot)
             continue;
         // Is it such a weapon?
-        result = Call(ctx, base, sub_820EFCB8, result);
+        result = Call(ctx, base, weapon_is_support_or_must_be_readied, result);
         if ((result & 0xFF) != 0)
-            result = Call(ctx, base, sub_820D84B0, unit, uint32_t(slot), 0u, 0u);
+            result = Call(ctx, base, unit_drop_weapon, unit, uint32_t(slot), 0u, 0u);
     }
     return result;
 })
@@ -522,9 +529,9 @@ H3_REPLACE_INT(8232E350, unit_drop_unheld_weapons, {
 //   Out: r3 is what the last function left
 // (name unconfirmed)
 H3_REPLACE_INT(82334800, light_update_bounding_sphere, {
-    uint32_t handle = ctx.r3.u32, element = TlsElement(ctx, 232, handle, 228);
+    uint32_t handle = ctx.r3.u32, element = TlsElement(ctx, tls::kLights, handle, 228);
     GuestFrame buffer(ctx, base, 160);
-    uint32_t points = buffer.Address(0), result = Call(ctx, base, sub_821105C0, handle, points);
+    uint32_t points = buffer.Address(0), result = Call(ctx, base, light_get_shape, handle, points);
     // Shape 0 shines in all directions: the ball is around the light itself
     if ((Load32(points) & 0xFFFF) == 0)
     {
@@ -533,9 +540,9 @@ H3_REPLACE_INT(82334800, light_update_bounding_sphere, {
         return result;
     }
     // A spotlight: the ball around the 8 corners of what it shines on
-    result = Call(ctx, base, sub_82334ED0, handle, points, 8u);
+    result = Call(ctx, base, light_box_get_corners, handle, points);
     if ((result & 0xFF) != 0)
-        return Call(ctx, base, sub_82577AA8, points, 8u, element + 36, element + 48);
+        return Call(ctx, base, corners_bounding_sphere, points, 8u, element + 36, element + 48);
     // It has no corners: a ball without a size
     StoreFloat(element + 48, Real(kZero));
     CopyVector(element + 36, 0x8203AA90);  // (0, 0, 0)

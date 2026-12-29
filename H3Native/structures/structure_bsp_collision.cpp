@@ -7,21 +7,24 @@
 
 #ifdef H3_HAVE_TAG_LAYOUTS
 
+#include "game_function.h"
 #include "guest_call.h"
 #include "memory.h"
 #include "replace.h"
 #include "structures/structure_bsps.h"
 #include "tags/tag_cache.h"
+#include "types/variables_levels.h"
+
+H3_GAME_FUNCTION(8209E520, structure_bsp_get_breakable_surface_set_count);
 
 namespace
 {
+    using namespace h3::native::vars;
     namespace host = h3::native::tags::host;
     using h3::GuestRef;
     using h3::native::structures::ScenarioBsp;
 
     constexpr uint32_t kTlsGameStateCopy = 116;          // u32 index
-    constexpr uint32_t kBspCollision = 0x827CF608;       // u32[copy * 64 + bsp]: collision BSP
-    constexpr uint32_t kBspInstanceDefinitions = 0x827CF64C;  // u32 at copy * 256 + bsp * 12
     constexpr uint32_t kInstanceDefinitionBytes = 184;
     constexpr uint32_t kInstanceCollisionInfo = 20;
     constexpr uint32_t kInstanceRenderBspCount = 116;
@@ -40,7 +43,7 @@ namespace
     {
         // There are two copies of the game's state, one for each thread that needs it
         uint32_t copy = GameStateCopy(ctx);
-        return Load32(kBspCollision + (((copy << 6) + bsp) << 2));
+        return Load32(kStructureTable + (((copy << 6) + bsp) << 2));
     }
 
     // The guest address of the BSP's instanced geometry definition at index (the copy's table, unchecked like the
@@ -48,7 +51,7 @@ namespace
     uint32_t InstanceDefinition(const PPCContext& ctx, uint32_t bsp, int32_t definition)
     {
         uint32_t copy = GameStateCopy(ctx);
-        uint32_t definitions = Load32(kBspInstanceDefinitions + (copy << 8) + bsp * 12);
+        uint32_t definitions = Load32(kStructurePieces + (copy << 8) + bsp * 12);
         return definitions + uint32_t(definition) * kInstanceDefinitionBytes;
     }
 }
@@ -172,7 +175,7 @@ H3_REPLACE_INT(8209E468, breakable_surface_set_get, {
     if ((Load32(globals + kBspMask) & bit) == 0)
         return 0u;
     // Does it have any?
-    if (int32_t(h3::native::Call(ctx, base, sub_8209E520, bsp, instance)) <= 0)
+    if (int32_t(h3::native::Call(ctx, base, structure_bsp_get_breakable_surface_set_count, bsp, instance)) <= 0)
         return 0u;
     // A table says which one it is: first the parts of the level, then their instances
     uint32_t slot = instance == 0xFFFFFFFFu ? bsp + 0x10000 - 6404 : (bsp << 12) + instance + 0x10000 - 6388;

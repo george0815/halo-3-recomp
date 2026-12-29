@@ -57,7 +57,7 @@ void h3::hooks::WaitForLeafUpdate()
 
 // The leaf systems' callback (r3 = message). H3_LOG_LEAVES=1 (debugging):
 // logs each call: thread, game tick, caller, message, r4 and f1/f2.
-PPC_FUNC_IMPL(__imp__sub_82175230);
+PPC_EXTERN_FUNC(h3_game_sub_82175230);  // the native behind this hook
 PPC_FUNC(sub_82175230)
 {
     static const bool log = h3::EnvFlag("H3_LOG_LEAVES");
@@ -69,7 +69,7 @@ PPC_FUNC(sub_82175230)
     }
     // Message 5 (update) runs twice a frame; the second (r4 = 0) ends it.
     bool frameEnd = ctx.r3.u32 == 5 && ctx.r4.u32 == 0;
-    __imp__sub_82175230(ctx, base);
+    h3_game_sub_82175230(ctx, base);
     if (frameEnd)
     {
         g_leafFrames++;

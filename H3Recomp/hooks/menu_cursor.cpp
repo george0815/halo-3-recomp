@@ -532,13 +532,13 @@ namespace h3::hooks
     }
 }
 
-PPC_FUNC_IMPL(__imp__sub_824E1B00);
+PPC_EXTERN_FUNC(h3_game_sub_824E1B00);  // the native behind this hook
 // Every menu list's per-frame update: runs the game's, then hit-tests the
 // cursor against the list's items (UpdateList).
 PPC_FUNC(sub_824E1B00)
 {
     uint32_t list = ctx.r3.u32;
-    __imp__sub_824E1B00(ctx, base);
+    h3_game_sub_824E1B00(ctx, base);
     UpdateList(ctx, base, list);
 }
 
@@ -546,12 +546,12 @@ PPC_FUNC(sub_824E1B00)
 // it fills (base widget part from sub_8248B420 first).
 // H3_LOG_TEXT_RENDER=1 (debugging): each text widget's bounds (+0xF4) and
 // its render data's floats, every 600th render of it.
-PPC_FUNC_IMPL(__imp__sub_824E5910);
+PPC_EXTERN_FUNC(h3_game_sub_824E5910);  // the native behind this hook
 PPC_FUNC(sub_824E5910)
 {
     static const bool log = h3::EnvFlag("H3_LOG_TEXT_RENDER");
     uint32_t widget = ctx.r3.u32, data = ctx.r4.u32;
-    __imp__sub_824E5910(ctx, base);
+    h3_game_sub_824E5910(ctx, base);
     // The drawn quad's top left (the render data's corners: x at +8, +16,
     // +24, +32 and y at +12, +20, +28, +36) against the bounds'.
     // The text's own place, and the upper left corner of where it is really drawn

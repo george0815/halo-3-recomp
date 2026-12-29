@@ -105,12 +105,12 @@ namespace
 }
 
 // uint32_t make_clock_seed()
-PPC_FUNC_IMPL(__imp__sub_821F6C58);
+PPC_EXTERN_FUNC(h3_game_sub_821F6C58);  // the native behind this hook
 PPC_FUNC(sub_821F6C58)
 {
     if (!Fixed())
     {
-        __imp__sub_821F6C58(ctx, base);
+        h3_game_sub_821F6C58(ctx, base);
         return;
     }
     static std::atomic<uint64_t> calls{ 0 };
@@ -127,10 +127,10 @@ PPC_FUNC(sub_821F6C58)
 }
 
 // void random_seeds_reset()
-PPC_FUNC_IMPL(__imp__sub_821F6BA0);
+PPC_EXTERN_FUNC(h3_game_sub_821F6BA0);  // the native behind this hook
 PPC_FUNC(sub_821F6BA0)
 {
-    __imp__sub_821F6BA0(ctx, base);
+    h3_game_sub_821F6BA0(ctx, base);
     if (Fixed())
     {
         h3::hooks::ResetLocalRandomSeed();
@@ -210,13 +210,13 @@ void NetworkRandomSeedBase(PPCRegister& reg)
 // clock counts from, kernel/variables.cpp). The multiplayer lobby stamps the
 // game type's date with it, inside the game state: Oddball's two replays
 // differed in that one word (A586CE5C) all game.
-PPC_FUNC_IMPL(__imp__sub_82095DB8);
+PPC_EXTERN_FUNC(h3_game_sub_82095DB8);  // the native behind this hook
 PPC_FUNC(sub_82095DB8)
 {
     constexpr uint64_t kFilmDate = 1190700000;  // 2007-09-25
     if (!h3::hooks::FilmDeterminism())
     {
-        __imp__sub_82095DB8(ctx, base);
+        h3_game_sub_82095DB8(ctx, base);
         return;
     }
     if (ctx.r3.u32 != 0)

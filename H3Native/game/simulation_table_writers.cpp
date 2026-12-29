@@ -1,223 +1,152 @@
-// Different small functions that look something up in a table or change an entry of it. Among them: a relation between two
-// teams, and a fade that scripts can make.
+// Different small functions that look something up in a table or change an entry of it. Among them: agreements between two
+// sides, shaking controllers, and holding back the players' controls from a script.
 //
-// These versions keep what they want to change in "stores", and it is written at the end.
 // H3Native/README.md explains how to read these functions; names are guesses.
 
 #include "cseries/ppc_float.h"
-#include "cseries/store_overlay.h"
 #include "game/game_state_layout.h"
-#include "objects/object_reads.h"
+#include "objects/call_helpers.h"
 #include "replace.h"
+#include "types/simulation_kinds.h"
 
+#include <algorithm>
 #include <cstdint>
-#include <optional>
+#include <initializer_list>
 
 namespace
 {
-    namespace objects = h3::native::objects;
-    namespace ppc = h3::native::cseries::ppc;
+    using namespace h3::native;
+    using namespace h3::native::objects::call_helpers;
+    using objects::Load16;
+    using objects::Load32;
+    using objects::Load8;
+    using objects::Single;
+    using objects::TlsSlot;
+    namespace ppc = cseries::ppc;
+    namespace simulation = h3::native::simulation;  // how this console works together with others
     namespace tls = h3::native::game::tls;
-    using h3::native::GuestStores;
-    using h3::native::cseries::StoreOverlay;
-    using objects::SingleBits;
 
-    // Loop caps (memory-read counts; past them the original runs).
-    constexpr uint32_t kMaximumSteps = 1u << 20;
-
-    constexpr uint32_t kRealOne = 0x820221FC;  // 1.0
-    constexpr uint32_t kRealZero = 0x8202251C;  // 0.0
-    constexpr uint32_t kRealEpsilon = 0x8202490C;  // 0.0001
     constexpr uint32_t kRealSixty = 0x82035AD0;  // 60.0
-
-    constexpr uint32_t kGameGlobalsMode = 20;  // TLS 128 byte +20 (4: 82223918's test)
-    constexpr uint32_t kPairTable = 276;       // TLS 276: s16 count, 20-byte entries from +4
-    constexpr uint32_t kSlotPicks = 412;       // TLS 412: 136-byte elements
-
-    double Real(const StoreOverlay& memory, uint32_t address) { return double(memory.LoadFloat(address)); }
-    uint32_t Tls(const StoreOverlay& memory, const PPCContext& ctx, uint32_t slot) { return memory.Load32(memory.Load32(ctx.r13.u32) + slot); }
-
-    // What the original function leaves on the stack: its registers from "first" on, and the return address
-    void SaveGprLr(GuestStores& stores, const PPCContext& ctx, int first)
-    {
-        const PPCRegister* registers[] = { &ctx.r14, &ctx.r15, &ctx.r16, &ctx.r17, &ctx.r18, &ctx.r19, &ctx.r20, &ctx.r21,
-            &ctx.r22, &ctx.r23, &ctx.r24, &ctx.r25, &ctx.r26, &ctx.r27, &ctx.r28, &ctx.r29, &ctx.r30, &ctx.r31 };
-        for (int n = first; n <= 31; n++)
-            stores.Store64(ctx.r1.u32 - 8 * uint32_t(33 - n), registers[n - 14]->u64);
-        stores.Store32(ctx.r1.u32 - 8, uint32_t(ctx.lr));
-    }
 }
 
-// Finds an animation for one object playing on another (such as jumping onto a vehicle) by four words.
-//   In:  r3 where to put the handle, or NONE; r4 table; r5 first word; r8 and r9 second and third; on the stack: a
-//        number
+// Finds an animation for one object playing on another (such as jumping onto a vehicle) by three words and a number.
+//   In:  r3 where to put its handle, or NONE; r4 table {+40 how many, +44 lists, 24 bytes each {+4 first word, +10 and +11 255, +12 how many,
+//          +16 animations, 20 bytes each {+4 second word, +8 third word, +12 number, +14 and +15 255, +16 handle}}}; r5 first word; r8 second and r9
+//          third word; on the stack: the number
 //   Out: r3 as it came
 // (name unconfirmed)
-H3_REPLACE_STORES(82120A90, keyed_pair_find, {
-    uint32_t out = ctx.r3.u32, owner = ctx.r4.u32, sp = ctx.r1.u32;
-    int32_t key = ctx.r5.s32, first = ctx.r8.s32, second = ctx.r9.s32;
-    // What the original function leaves on the stack
-    SaveGprLr(stores, ctx, 28);
-    stores.Store16(sp - 48, 0xFFFF);
-    stores.Store16(sp - 46, 0xFFFF);
-    StoreOverlay memory(stores);
-    // Go over the owner's list (24 bytes each)
-    int32_t count = int32_t(memory.Load32(owner + 40));
-    if (count > 0)
+H3_REPLACE_INT(82120A90, keyed_pair_find, {
+    const uint32_t out = ctx.r3.u32, table = ctx.r4.u32, firstWord = ctx.r5.u32, secondWord = ctx.r8.u32, thirdWord = ctx.r9.u32;
+    constexpr uint32_t kListBytes = 24, kAnimationBytes = 20, kAny = 0xFFFF;
+    const uint32_t number = Load8(ctx.r1.u32 + 95);
+    // The original leaves this on the stack; so do we
+    Store32(ctx.r1.u32 - 48, kNone);
+    for (int32_t i = 0; i < int32_t(Load32(table + 40)); i++)
     {
-        int32_t tag = int32_t(int8_t(memory.Load8(sp + 95)));
-        uint32_t entry = memory.Load32(owner + 44);
-        uint32_t steps = 0;
-        for (int32_t i = 0; i < count; i++, entry += 24)
+        // The first word leads to a list. What the 255 at +10 and +11 stands for isn't known (perhaps "for all"); others don't count
+        const uint32_t list = Load32(table + 44) + uint32_t(i) * kListBytes;
+        if (Load32(list + 4) != firstWord || Load16(list + 10) != kAny)
+            continue;
+        for (int32_t j = 0; j < int32_t(Load32(list + 12)); j++)
         {
-            if (++steps > kMaximumSteps)
-                return std::nullopt;
-            // The first word leads to a list...
-            if (int32_t(memory.Load32(entry + 4)) != key || memory.Load8(entry + 10) != 255 || memory.Load8(entry + 11) != 255)
+            // In it the other two words and the number have to fit
+            const uint32_t animation = Load32(list + 16) + uint32_t(j) * kAnimationBytes;
+            if (Load32(animation + 4) != secondWord || Load32(animation + 8) != thirdWord || Load16(animation + 14) != kAny
+                || Load8(animation + 12) != number)
                 continue;
-            int32_t subCount = int32_t(memory.Load32(entry + 12));
-            uint32_t sub = memory.Load32(entry + 16);
-            for (int32_t j = 0; j < subCount; j++, sub += 20)
-            {
-                if (++steps > kMaximumSteps)
-                    return std::nullopt;
-                // ... in which the other two and the number have to fit. The two numbers don't fit
-                if (int32_t(memory.Load32(sub + 4)) != first || int32_t(memory.Load32(sub + 8)) != second)
-                    continue;
-                if (memory.Load8(sub + 14) != 255 || memory.Load8(sub + 15) != 255)
-                    continue;
-                // The kind doesn't fit
-                if (int32_t(int8_t(memory.Load8(sub + 12))) != tag)
-                    continue;
-                // This is it: give out its two numbers
-                uint16_t low = memory.Load16(sub + 16), high = memory.Load16(sub + 18);
-                memory.Store16(out + 0, low);
-                memory.Store16(out + 2, high);
-                return out;
-            }
+            // Read both halves first; the caller's place could be in the table
+            const uint32_t graph = Load16(animation + 16), which = Load16(animation + 18);
+            Store16(out, graph);
+            Store16(out + 2, which);
+            return out;
         }
     }
-    memory.Store32(out + 0, 0xFFFFFFFF);
+    Store32(out, kNone);
     return out;
 })
 
+namespace
+{
+    // Goes on from where the cursor is to the next list that has something at its place; false when there is none any more. The owner has
+    // {the lists, how many} there
+    bool GoToNext(uint32_t cursor, uint32_t listsAt)
+    {
+        while (int32_t(Load32(cursor + 4)) < int32_t(Load32(Load32(cursor + 12) + listsAt + 4)))
+        {
+            const uint32_t number = Load32(cursor + 4), list = Load32(Load32(Load32(cursor + 12) + listsAt) + number * 4);
+            if (int32_t(Load32(cursor + 8)) < int32_t(Load32(list + 80)))
+                return true;
+            // This one is at its end: go to the beginning of the one after it
+            Store32(cursor + 8, 0);
+            Store32(cursor + 4, number + 1);
+        }
+        return false;
+    }
+}
+
 // Goes on to the next one in a list of lists: when one list is at its end, the next begins.
-//   In:  r3 cursor {+1 the first part is over, +4 which list, +8 which place in it, +12 owner, +16 which parts}
+//   In:  r3 cursor {+1 the first part is over, +4 which list, NONE at the beginning, +8 which place in it, +12 owner {+40 and +52 the lists of
+//          the two parts}, +16 which parts: 1 only the second, 2 both, else only the first}
 //   Out: r3 = 1, or 0 at the end
 // (name unconfirmed)
-H3_REPLACE_STORES(82106D08, block_cursor_advance, {
-    uint32_t cursor = ctx.r3.u32;
-    StoreOverlay memory(stores);
-    uint32_t result = 0;
-    // The first call: begin at the beginning
-    if (int32_t(memory.Load32(cursor + 4)) == -1)
+H3_REPLACE_INT(82106D08, block_cursor_advance, {
+    const uint32_t cursor = ctx.r3.u32;
+    constexpr uint32_t kOnlySecond = 1, kBoth = 2, kFirstPart = 40, kSecondPart = 52;
+    if (Load32(cursor + 4) == kNone)
     {
-        int32_t mode = int32_t(memory.Load32(cursor + 16));
-        memory.Store32(cursor + 4, 0);
-        memory.Store32(cursor + 8, 0);
-        if (mode == 1)
-            memory.Store8(cursor + 1, 1);
+        // The first call: begin at the beginning
+        const uint32_t parts = Load32(cursor + 16);
+        Store32(cursor + 4, 0);
+        Store32(cursor + 8, 0);
+        if (parts == kOnlySecond)
+            Store8(cursor + 1, 1);
     }
     else
+        Store32(cursor + 8, Load32(cursor + 8) + 1);
+    if (Load8(cursor + 1) == 0)
     {
-        memory.Store32(cursor + 8, memory.Load32(cursor + 8) + 1);
+        if (GoToNext(cursor, kFirstPart))
+            return 1;
+        // Nothing is left in the first part: go on to the second, from its beginning
+        Store8(cursor + 1, 1);
+        Store32(cursor + 4, 0);
+        Store32(cursor + 8, 0);
     }
-    // Look for the next list that has something at this place
-    auto pass = [&](uint32_t list, uint32_t countOffset) -> std::optional<uint32_t> {
-        // Is the cursor already past the last list?
-        uint32_t owner = memory.Load32(cursor + 12);
-        if (!(int32_t(memory.Load32(cursor + 4)) < int32_t(memory.Load32(owner + countOffset))))
-            return 0u;
-        for (uint32_t steps = 0;; steps++)
-        {
-            if (steps > kMaximumSteps)
-                return std::nullopt;
-            // Has this list something at the cursor's place? Then that is the next one
-            uint32_t index = memory.Load32(cursor + 4);
-            uint32_t block = memory.Load32(memory.Load32(owner + list) + index * 4);
-            if (int32_t(memory.Load32(cursor + 8)) < int32_t(memory.Load32(block + 80)))
-                return 1u;
-            // No: go to the beginning of the list after it
-            memory.Store32(cursor + 8, 0);
-            memory.Store32(cursor + 4, index + 1);
-            uint32_t current = memory.Load32(cursor + 12);
-            if (!(int32_t(memory.Load32(cursor + 4)) < int32_t(memory.Load32(current + countOffset))))
-                return 0u;
-        }
-    };
-    // The first part
-    if (memory.Load8(cursor + 1) == 0)
-    {
-        std::optional<uint32_t> found = pass(40, 44);
-        if (!found)
-            return std::nullopt;
-        result = *found;
-        // Nothing is left in it: go on to the second part, from its beginning
-        if (result == 0)
-        {
-            memory.Store8(cursor + 1, 1);
-            memory.Store32(cursor + 4, 0);
-            memory.Store32(cursor + 8, 0);
-        }
-    }
-    // Something was found in the first part
-    if (memory.Load8(cursor + 1) == 0)
-        return result;
-    // Then the second, if it is wanted
-    int32_t mode = int32_t(memory.Load32(cursor + 16));
-    if (mode != 2 && mode != 1)
-        return result;
-    std::optional<uint32_t> found = pass(52, 56);
-    if (!found)
-        return std::nullopt;
-    return *found == 1 ? 1u : result;
+    const uint32_t parts = Load32(cursor + 16);
+    return (parts == kBoth || parts == kOnlySecond) && GoToNext(cursor, kSecondPart) ? 1 : 0;
 })
 
-// Makes an entry of 96 bytes ready to be used again, together with the 256 or 512 bytes of memory that belong to
-// it.
+// Makes an entry of 96 bytes ready to be used again, together with the 256 or 512 bytes of memory that belong to it.
 //   In:  r3 owner {+8 entries}; r4 number
 //   Out: r3 = 0
 // (name unconfirmed: this is from a library, for sound probably)
-H3_REPLACE_STORES(82138F38, slot_clear, {
-    uint32_t sp = ctx.r1.u32;
-    StoreOverlay memory(stores);
-    uint32_t slot = ctx.r4.u32 * 96 + memory.Load32(ctx.r3.u32 + 8);
-    // The original leaves its numbers on the stack; so do we
-    stores.Store32(sp - 16, 0);
-    uint32_t size = ((ppc::Rotl32(memory.Load32(slot + 4), 3) & 1) + 1) << 8;
-    stores.Store32(sp - 12, slot);
-    stores.Store32(sp - 4, slot);
-    stores.Store32(sp - 8, size);
-    // The processor has an instruction that clears 128 bytes at once. The recompiled code only clears 32 of them; we
-    // do the same, so that both can be compared
-    for (uint32_t k = 0; k < size; k += 128)
+H3_REPLACE_INT(82138F38, slot_clear, {
+    const uint32_t owner = ctx.r3.u32, number = ctx.r4.u32;
+    constexpr uint32_t kEntryBytes = 96, kIsLarge = 0x20000000, kLineBytes = 128, kCleared = 32;
+    const uint32_t entry = Load32(owner + 8) + number * kEntryBytes, bytes = (Load32(entry + 4) & kIsLarge) != 0 ? 512 : 256;
+    // The original keeps its numbers on the stack and leaves them there; so do we
+    const uint32_t locals = ctx.r1.u32 - 16;
+    Store32(locals, 0);
+    Store32(locals + 4, entry);
+    Store32(locals + 12, entry);
+    Store32(locals + 8, bytes);
+    // The processor has an instruction that clears 128 bytes at once. The recompiled code only clears 32 of them; we do the same, so that
+    // both can be compared
+    for (uint32_t done = 0; done < bytes; done += kLineBytes)
     {
-        uint32_t line = (memory.Load32(slot + 72) + k) & ~31u;
-        for (uint32_t o = 0; o < 32; o += 4)
-            memory.Store32(line + o, 0);
-        stores.Store32(sp - 16, k + 128);
+        const uint32_t line = (Load32(entry + 72) + done) & ~(kCleared - 1);
+        FillWords(line, 0, kCleared / 4);
+        Store32(locals, done + kLineBytes);
     }
-    // Turn off what says how it is used The words are made of several values with a few bits each. "& 0x7FFFFFFF"
-    // clears the highest bit and leaves the rest; "| 0x80000000" sets it
-    uint32_t w16 = memory.Load32(slot + 16) & 0x7FFFFFFF;
-    uint32_t w4 = (memory.Load32(slot + 4) & 0x7FFFF000) | 0x80000000;
-    uint32_t w0 = memory.Load32(slot + 0) & 0x07FFF000 & 0xFFCFFFFF;
-    uint32_t w12 = memory.Load32(slot + 12);
-    uint32_t w36 = memory.Load32(slot + 36) & 0xFFFFFFE0;
-    // Write them all back, and clear the rest
-    memory.Store32(slot + 20, 0);
-    memory.Store32(slot + 24, 0);
-    memory.Store32(slot + 16, w16);
-    memory.Store32(slot + 84, 0);
-    memory.Store32(slot + 88, 0);
-    memory.Store32(slot + 76, 0);
-    memory.Store32(slot + 0, w0);
-    memory.Store32(slot + 36, w36);
-    memory.Store32(slot + 4, w4);
-    memory.Store16(slot + 82, 0);
-    memory.Store32(slot + 8, 0);
-    // Of this one the lowest 26 bits stay
-    memory.Store32(slot + 12, w12 & 0x03FFFFFF);
+    // These words are made of several values with a few bits each: clear those that say how it is used, and leave the rest
+    Store32(entry + 16, Load32(entry + 16) & 0x7FFFFFFF);
+    Store32(entry, Load32(entry) & 0x07CFF000);
+    Store32(entry + 36, Load32(entry + 36) & 0xFFFFFFE0);
+    Store32(entry + 4, (Load32(entry + 4) & 0x7FFFF000) | 0x80000000);
+    Store32(entry + 12, Load32(entry + 12) & 0x03FFFFFF);
+    for (uint32_t at : {8, 20, 24, 76, 84, 88})
+        Store32(entry + at, 0);
+    Store16(entry + 82, 0);
     return 0;
 })
 
@@ -225,142 +154,94 @@ H3_REPLACE_STORES(82138F38, slot_clear, {
 //   In:  r3 list; r4 what to add
 //   Out: r3 = 1 when one of the first 128 changed, else 0
 // (name unconfirmed)
-H3_REPLACE_STORES(82223C78, mask_merge_256, {
-    uint32_t mask = ctx.r3.u32, other = ctx.r4.u32;
-    StoreOverlay memory(stores);
-    // Each word of 32 bits: whatever is on in one of the two is on in the result
-    uint32_t b0 = memory.Load32(other + 0), a0 = memory.Load32(mask + 0), a1 = memory.Load32(mask + 4);
-    uint32_t m0 = a0 | b0;
-    memory.Store32(mask + 0, m0);
-    uint32_t m1 = memory.Load32(other + 4) | a1;
-    memory.Store32(mask + 4, m1);
-    uint32_t b2 = memory.Load32(other + 8), a2 = memory.Load32(mask + 8), a3 = memory.Load32(mask + 12);
-    uint32_t m2 = b2 | a2;
-    memory.Store32(mask + 8, m2);
-    // The same for the fourth word
-    uint32_t m3 = memory.Load32(other + 12) | a3;
-    memory.Store32(mask + 12, m3);
-    // The original only looks at the first four words
-    uint32_t changed = (a0 != m0 || a1 != m1 || a2 != m2 || a3 != m3) ? 1 : 0;
-    uint32_t b4 = memory.Load32(other + 16), a7 = memory.Load32(mask + 28), a4 = memory.Load32(mask + 16), a5 = memory.Load32(mask + 20);
-    uint32_t m4 = b4 | a4;
-    uint32_t a6 = memory.Load32(mask + 24);
-    // The other four aren't part of the answer
-    memory.Store32(mask + 16, m4);
-    memory.Store32(mask + 20, memory.Load32(other + 20) | a5);
-    memory.Store32(mask + 24, memory.Load32(other + 24) | a6);
-    memory.Store32(mask + 28, memory.Load32(other + 28) | a7);
-    return changed;
+H3_REPLACE_INT(82223C78, mask_merge_256, {
+    const uint32_t list = ctx.r3.u32, added = ctx.r4.u32;
+    constexpr uint32_t kWords = 8, kWordsThatCount = 4;
+    bool isChanged = false;
+    for (uint32_t i = 0; i < kWords; i++)
+    {
+        const uint32_t before = Load32(list + i * 4), after = before | Load32(added + i * 4);
+        Store32(list + i * 4, after);
+        // The original only looks at the first four words
+        isChanged |= i < kWordsThatCount && after != before;
+    }
+    return isChanged;
 })
 
-// Sets the relation between two teams back to what it was in the beginning, after a betrayal for example.
-//   In:  r3 and r4 teams
+// One side has hurt another with which it has an agreement, such as the marines and the player: begins to count anew the time after which a
+// bit of that harm is forgotten.
+//   In:  r3 the side that did it; r4 the side that was hurt
 //   Out: r3 as it came
 // (name unconfirmed)
-H3_REPLACE_STORES(82223918, pair_link_copy, {
-    int32_t a = ctx.r3.s32, b = ctx.r4.s32;
-    StoreOverlay memory(stores);
-    // Not in this kind of game
-    if (memory.Load8(Tls(memory, ctx, tls::kGameGlobals) + kGameGlobalsMode) == 4)
-        return ctx.r3.u32;
-    uint32_t table = Tls(memory, ctx, kPairTable);
-    int32_t count = int32_t(int16_t(memory.Load16(table + 0)));
-    uint32_t entry = table + 4;
-    for (int32_t i = 0; i < count; i++, entry += 20)
+H3_REPLACE_INT(82223918, game_allegiance_begin_forgetting_anew, {
+    const uint32_t side = ctx.r3.u32, hurtSide = ctx.r4.u32;
+    constexpr uint32_t kAgreementBytes = 20, kNever = 0xFFFF;
+    // Only the leading console keeps account of this
+    if (Load8(TlsSlot(ctx, tls::kGameGlobals) + 20) == simulation::kClient)
+        return side;
+    const uint32_t list = TlsSlot(ctx, tls::kAllegiances);
+    for (int32_t i = 0; i < Short(list); i++)
     {
-        int32_t first = int32_t(int16_t(memory.Load16(entry + 0)));
-        int32_t second = int32_t(int16_t(memory.Load16(entry + 2)));
-        // A pair is in the list only once, so look both ways
-        bool found = (first == a && second == b && memory.Load8(entry + 9) != 0) ||
-                     (second == a && first == b && memory.Load8(entry + 8) != 0);
-        if (!found)
+        // {one side, +2 the other, +6 after how many ticks harm is forgotten, +8 and +9 whether it ends when the first or the second is hurt,
+        // +12 harm, +14 ticks until the next time}. Two sides are in the list only once, so look both ways
+        const uint32_t agreement = list + 4 + uint32_t(i) * kAgreementBytes;
+        const uint32_t first = SignedShort(agreement), second = SignedShort(agreement + 2);
+        const bool secondIsHurt = first == side && second == hurtSide && Load8(agreement + 9) != 0;
+        const bool firstIsHurt = second == side && first == hurtSide && Load8(agreement + 8) != 0;
+        if (!secondIsHurt && !firstIsHurt)
             continue;
-        if (int32_t(int16_t(memory.Load16(entry + 12))) <= 0)
-            return ctx.r3.u32;
-        // Is there something to go back to?
-        uint16_t link = memory.Load16(entry + 6);
-        if (link == 0xFFFF)
-            return ctx.r3.u32;
-        memory.Store16(entry + 14, link);
-        return ctx.r3.u32;
+        // Is there any harm, and is it ever forgotten?
+        if (Short(agreement + 12) > 0 && Load16(agreement + 6) != kNever)
+            Store16(agreement + 14, Load16(agreement + 6));
+        return side;
     }
-    return ctx.r3.u32;
+    return side;
 })
 
-// Notes a new entry in one of eight places: the one that was not used for the longest time.
-//   In:  r3 which player; r4 and r5 what, NONE for nothing; f1 how strong
+// Lets a user's controller shake: notes it in one of eight places, the one that was not used for the longest time.
+//   In:  r3 user; r4 and r5 what, NONE for nothing; f1 how strong
 //   Out: r3 as it came
 // (name unconfirmed)
-H3_REPLACE_STORES(82217148, slot_pick_replace, {
-    if (ppc::FlushModeOn())
-        return std::nullopt;
-    if (ctx.r4.s32 == -1 || ctx.r5.s32 == -1)
-        return ctx.r3.u32;
-    StoreOverlay memory(stores);
-    uint32_t element = Tls(memory, ctx, kSlotPicks) + ctx.r3.u32 * 136;
-    // +96: how long ago each was used
-    uint32_t pick = 0;
-    double best = Real(memory, element + 96);
-    for (uint32_t i = 1; i < 8; i++)
-    {
-        double value = Real(memory, element + 96 + 4 * i);
-        if (value > best)
-        {
-            pick = i;
-            best = value;
-        }
-    }
-    // Fill it in
-    uint32_t entry = element + 12 * pick;
-    memory.Store32(entry + 8, SingleBits(ctx.f1.f64));
-    memory.Store32(entry + 0, ctx.r4.u32);
-    memory.Store32(entry + 4, ctx.r5.u32);
-    memory.Store32(element + (pick + 24) * 4, objects::FloatRegisterBits(memory.Load32(kRealZero)));
-    return ctx.r3.u32;
+H3_REPLACE_INT(82217148, slot_pick_replace, {
+    const uint32_t user = ctx.r3.u32, what = ctx.r4.u32, secondWhat = ctx.r5.u32;
+    constexpr uint32_t kUserBytes = 136, kPlaces = 8, kPlaceBytes = 12;
+    if (what == kNone || secondWhat == kNone)
+        return user;
+    // {8 places {what, +4 what, +8 how strong}, +96 for each how long ago it was used}. Look for the one that waits longest
+    const uint32_t rumble = TlsSlot(ctx, tls::kRumble) + user * kUserBytes;
+    uint32_t oldest = 0;
+    for (uint32_t i = 1; i < kPlaces; i++)
+        if (Real(rumble + 96 + i * 4) > Real(rumble + 96 + oldest * 4))
+            oldest = i;
+    // Write over that one, and count its time from 0 again
+    const uint32_t place = rumble + oldest * kPlaceBytes;
+    StoreFloat(place + 8, ctx.f1.f64);
+    Store32(place, what);
+    Store32(place + 4, secondWhat);
+    StoreFloat(rumble + 96 + oldest * 4, Real(kZero));
+    return user;
 })
 
 // Sets by how much a script slows down or holds back the players' controls, at once or bit by bit.
 //   In:  f1 how much is left, 0 to 1; f2 in how many seconds, 0 at once
 //   Out: r3 as it came
 // (name unconfirmed)
-H3_REPLACE_STORES(82216A40, player_control_set_blend, {
-    if (ppc::FlushModeOn())
-        return std::nullopt;
-    StoreOverlay memory(stores);
-    double zero = Real(memory, kRealZero), one = Real(memory, kRealOne);
-    double f = ctx.f1.f64, time = ctx.f2.f64;
-    // Keep it between 0 and 1
-    if (f > zero && !(f < one))
-        f = one;
-    else if (!(f > zero))
-        f = zero;
-    uint32_t globals = Tls(memory, ctx, tls::kPlayerControlGlobals);
-    memory.Store32(globals + 1400, SingleBits(f));
-    // Bit by bit: note the goal and the time, 60 seconds at most
-    if (time > zero)
+H3_REPLACE_INT(82216A40, player_control_set_blend, {
+    const double zero = Real(kZero), one = Real(kOne), aLittle = Real(kAlmostNothing), seconds = ctx.f2.f64;
+    const double left = ctx.f1.f64 > zero ? std::min(ctx.f1.f64, one) : zero;
+    // {+1392 it is running, +1396 how much is left now, +1400 the goal, +1404 seconds}
+    const uint32_t controls = TlsSlot(ctx, tls::kPlayerControlGlobals);
+    StoreFloat(controls + 1400, left);
+    if (seconds > zero)
     {
-        // Not less than almost nothing, or dividing by it goes wrong
-        double low = Real(memory, kRealEpsilon);
-        if (time > low)
-        {
-            double high = Real(memory, kRealSixty);
-            if (!(time < high))
-                time = high;
-        }
-        else
-        {
-            time = low;
-        }
-        // How long it takes, and that it is running
-        memory.Store32(globals + 1404, SingleBits(time));
-        memory.Store8(globals + 1392, 1);
+        // Bit by bit: 60 seconds at most, and not less than almost nothing, or dividing by it goes wrong
+        StoreFloat(controls + 1404, std::max(aLittle, std::min(seconds, Real(kRealSixty))));
+        Store8(controls + 1392, 1);
         return ctx.r3.u32;
     }
     // At once. There is only something to do when it isn't 1
-    double difference = ppc::Abs(objects::Single(f - one));
-    memory.Store32(globals + 1396, SingleBits(f));
-    memory.Store32(globals + 1404, SingleBits(zero));
-    double epsilon = Real(memory, kRealEpsilon);
-    memory.Store8(globals + 1392, (difference < epsilon) ? 0 : 1);
+    StoreFloat(controls + 1396, left);
+    StoreFloat(controls + 1404, zero);
+    Store8(controls + 1392, !(ppc::Abs(Single(left - one)) < aLittle));
     return ctx.r3.u32;
 })

@@ -6,10 +6,14 @@
 // recorded calls (H3Native/README.md explains how to read them). Names are ours, not the original symbols ("name
 // unconfirmed"). Each stores in the original's order (missed_stores.h).
 #include "cseries/ppc_float.h"
+#include "game/game_state_layout.h"
 #include "guest_call.h"
 #include "native_helpers.h"
 #include "objects/object_reads.h"
 #include "replace.h"
+#include "types/variables_levels.h"
+#include "types/variables_network.h"
+#include "types/variables_sound.h"
 
 #include <atomic>
 #include <climits>
@@ -17,24 +21,26 @@
 #include <cstdint>
 #include <optional>
 
-PPC_EXTERN_FUNC(sub_820800C8);  // large_memset
-PPC_EXTERN_FUNC(sub_82082070);  // csstrncpy
-PPC_EXTERN_FUNC(sub_820AAE70);  // datum_new
-PPC_EXTERN_FUNC(sub_821A1CF0);
-PPC_EXTERN_FUNC(sub_821A35D0);
-PPC_EXTERN_FUNC(sub_821F0370);
-PPC_EXTERN_FUNC(sub_821F04D8);  // sound_get_dialogue_volume
-PPC_EXTERN_FUNC(sub_821F5CA8);
-PPC_EXTERN_FUNC(sub_821FD070);
-PPC_EXTERN_FUNC(sub_821FE310);
-PPC_EXTERN_FUNC(sub_822ABD18);
-PPC_EXTERN_FUNC(sub_8258E5C0);  // memset
-PPC_EXTERN_FUNC(sub_8258F280);  // strncmp
+H3_GAME_FUNCTION(820800C8, large_memset);
+H3_GAME_FUNCTION(82082070, csstrncpy);
+H3_GAME_FUNCTION(820AAE70, datum_new);
+H3_GAME_FUNCTION(821A1CF0, map_get_progress);
+H3_GAME_FUNCTION(821A35D0, sound_fade_out);
+H3_GAME_FUNCTION(821F0370, map_get_ready_state);
+H3_GAME_FUNCTION(821F04D8, sound_get_dialogue_volume);
+H3_GAME_FUNCTION(821F5CA8, map_name_make_path);
+H3_GAME_FUNCTION(821FD070, sound_play_without_place);
+H3_GAME_FUNCTION(821FE310, looping_sound_start);
+H3_GAME_FUNCTION(822ABD18, cache_get_progress);
+H3_GAME_FUNCTION(8258E5C0, memory_fill);  // memset
+H3_GAME_FUNCTION(8258F280, game_strncmp);  // strncmp
 
 namespace
 {
     using namespace h3::native::helpers;
+    using namespace h3::native::vars;
     namespace objects = h3::native::objects;
+    namespace tls = h3::native::game::tls;  // the list of each thread: where the parts of the game's state are
     namespace ppc = h3::native::cseries::ppc;
     using h3::native::Call;
     using h3::native::GuestFrame;
@@ -55,39 +61,47 @@ H3_REPLACE_DOUBLE(821F04D8, sound_get_dialogue_volume, {
     // The sound's own volume comes back in f1
     ctx.r4.u64 = sound;
     ctx.r5.u64 = 0;
-    Call(ctx, base, sub_821A1CF0);
+    Call(ctx, base, map_get_progress);
     double volume = ctx.f1.f64;
     constexpr uint32_t kBase = 0x82022DC0;  // 0.5
     // The second volume: half (0.5) unless something below says otherwise
     double other = Real(kBase - 2212);
     // How important is the line? 4 and up is always at full volume
-    uint32_t kind = Call(ctx, base, sub_821F0370, kNone, sound);
-    if (kind >= 4)
-        other = Real(kBase - 3012);
-    else if (kind >= 2)
+    uint32_t kind = Call(ctx, base, map_get_ready_state, kNone, sound);
+    switch (kind)
+    {
+    case 0:
+    case 1:
+        break;
+    case 2:
+    case 3:
     {
         // Is a conversation running?
-        uint32_t conversation = Load32(0x8274B898 + 8);  // +8 leads to what is known about the loaded file
+        uint32_t conversation = Load32(kResourceStore + 8);  // +8 leads to what is known about the loaded file
         if (conversation != 0 && Load32(conversation + 40) != kNone)
         {
             Store8(name, 0);
-            Call(ctx, base, sub_821F5CA8, sound, name);
+            Call(ctx, base, map_name_make_path, sound, name);
             // Is this line the one it is at now? Compare the names
-            if (Load8(conversation + 607) == 0 && Call(ctx, base, sub_8258F280, conversation + 88, name, 256u) == 0)
+            if (Load8(conversation + 607) == 0 && Call(ctx, base, game_strncmp, conversation + 88, name, 256u) == 0)
             {
                 // And the speaker, where -1 stands for anybody
                 int32_t wanted = int16_t(speaker);
                 if (wanted == -1 || int32_t(Load32(conversation + 84)) == wanted)
                 {
-                    Call(ctx, base, sub_822ABD18, conversation + 0x30000 - 21240);
+                    Call(ctx, base, cache_get_progress, conversation + 0x30000 - 21240);
                     other = ctx.f1.f64;
                 }
             }
         }
+        break;
+    }
+    default:
+        other = Real(kBase - 3012);
+        break;
     }
     // In a cutscene or a pause only the first volume counts
-    constexpr uint32_t kFlags = 0x828A1EAF;  // flags about whether the game is paused
-    bool alone = Load8(kFlags + 199) != 0 || (Load8(kFlags) != 0 && Load8(0x828A1EAD) == 0);
+    bool alone = Load8(kRunsFromDisc + 199) != 0 || (Load8(kRunsFromDisc) != 0 && Load8(kHasStorage) == 0);
     if (alone)
         return other;
     // The average: add both and take half
@@ -103,17 +117,17 @@ H3_REPLACE_DOUBLE(823B5738, dialogue_get_line_volume, {
     uint32_t speaker = ctx.r3.u32, line = ctx.r4.u32, name = ctx.r5.u32;
     GuestFrame frame(ctx, base, 64);
     // How important is the line, and how loud should it be?
-    uint32_t kind = Call(ctx, base, sub_821F0370, line, name);
-    Call(ctx, base, sub_821F04D8, speaker, line, name);
+    uint32_t kind = Call(ctx, base, map_get_ready_state, line, name);
+    Call(ctx, base, sound_get_dialogue_volume, speaker, line, name);
     double volume = ctx.f1.f64;
-    constexpr uint32_t kState = 0x82F283C8, kZero = 0x8202251C;  // the network connections, 392 bytes for each of their records; 0.0
+    constexpr uint32_t kZero = 0x8202251C;  // 0.0
     // Is it still the same line of the same speaker?
-    if (Load32(kState + 1752) == speaker && Call(ctx, base, sub_8258F280, kState + 1756, name, 128u) == 0 &&
-        Short(kState + 1884) == int16_t(line) && Short(kState + 1886) <= int32_t(kind))
+    if (Load32(kOwnReports + 1752) == speaker && Call(ctx, base, game_strncmp, kOwnReports + 1756, name, 128u) == 0 &&
+        Short(kOwnReports + 1884) == int16_t(line) && Short(kOwnReports + 1886) <= int32_t(kind))
     {
         ppc::FlushModeOff flushModeOff(ctx);
         // How far has the volume come, from where it started (+1888) to full? 0 is not at all, 1 all the way
-        double one = Real(kZero - 800), start = Real(kState + 1888), lo = Real(kZero);
+        double one = Real(kZero - 800), start = Real(kOwnReports + 1888), lo = Real(kZero);
         double result = one;
         if (volume < one && start < one)
         {
@@ -124,26 +138,26 @@ H3_REPLACE_DOUBLE(823B5738, dialogue_get_line_volume, {
             else if (!(result > lo))
                 result = lo;
         }
-        Store16(kState + 1886, kind);
+        Store16(kOwnReports + 1886, kind);
         return result;
     }
     // Another line: remember who says what
-    Store32(kState + 1752, speaker);
-    Call(ctx, base, sub_82082070, kState + 1756, name, 128u);
+    Store32(kOwnReports + 1752, speaker);
+    Call(ctx, base, csstrncpy, kOwnReports + 1756, name, 128u);
     // The text can be cut off, so put a 0 at its end
-    Store8(kState + 1883, 0);
+    Store8(kOwnReports + 1883, 0);
     double lo = Real(kZero), one = Real(kZero - 800);
     // Remember where the volume starts, between 0 and 1
-    if (volume <= lo)
-        StoreFloat(kState + 1888, lo);
+    if (!(volume > lo))  // "Not a number" (NaN) has to go the same way here as on the console
+        StoreFloat(kOwnReports + 1888, lo);
     else if (volume >= one)
-        StoreFloat(kState + 1888, one);
+        StoreFloat(kOwnReports + 1888, one);
     else
-        StoreFloat(kState + 1888, volume);
-    Store16(kState + 1884, line);
+        StoreFloat(kOwnReports + 1888, volume);
+    Store16(kOwnReports + 1884, line);
     // A line at full volume needs no fade
     double result = volume < one ? lo : one;
-    Store16(kState + 1886, kind);
+    Store16(kOwnReports + 1886, kind);
     return result;
 })
 
@@ -166,8 +180,8 @@ H3_REPLACE_INT(82449280, player_view_initialize, {
     Store32(camera + 48, 0);
     Store32(camera + 44, zero);
     // Two empty lists of 400 bytes
-    Call(ctx, base, sub_8258E5C0, camera + 52, 0u, 400u);
-    Call(ctx, base, sub_8258E5C0, camera + 452, 0u, 400u);
+    Call(ctx, base, memory_fill, camera + 52, 0u, 400u);
+    Call(ctx, base, memory_fill, camera + 452, 0u, 400u);
     // Three times the same vector from the game's data
     constexpr uint32_t kAxes = 0x8203AA90;  // (0, 0, 0)
     for (uint32_t row = 0; row < 36; row += 12)
@@ -189,8 +203,8 @@ H3_REPLACE_INT(82449280, player_view_initialize, {
     Store16(view + 10609, 0xFFFF);
     Store32(view + 9948, 0x82049F78);
     // And two more empty pieces of memory
-    Call(ctx, base, sub_820800C8, view + 1588, 0u, 52u);
-    Call(ctx, base, sub_820800C8, view + 1640, 0u, 64u);
+    Call(ctx, base, large_memset, view + 1588, 0u, 52u);
+    Call(ctx, base, large_memset, view + 1640, 0u, 64u);
     return view;
 })
 
@@ -218,7 +232,7 @@ H3_REPLACE_INT(82472A10, object_update_attached_sounds, {
                 if (Load32(slot) == kNone)
                 {
                     ctx.f1.f64 = Real(entry + 20);
-                    result = Call(ctx, base, sub_821FE310, Load32(entry + 12), kNone);
+                    result = Call(ctx, base, looping_sound_start, Load32(entry + 12), kNone);
                     Store32(slot, result);
                 }
             }
@@ -231,11 +245,11 @@ H3_REPLACE_INT(82472A10, object_update_attached_sounds, {
                 if (handle == kNone || (Load16(playing) & bit) == 0)
                 {
                     if (handle != kNone)
-                        result = Call(ctx, base, sub_821A35D0, handle);
+                        result = Call(ctx, base, sound_fade_out, handle);
                     ctx.f1.f64 = Real(entry + 20);
                     // This function also uses r4, which still has what the call before left in it
                     ctx.r3.u64 = Load32(entry + 12);  // r4 as the last callee left it
-                    Call(ctx, base, sub_821FD070);
+                    Call(ctx, base, sound_play_without_place);
                     result = ctx.r3.u32;
                     Store32(slot, result);
                 }
@@ -251,7 +265,7 @@ H3_REPLACE_INT(82472A10, object_update_attached_sounds, {
         if (Load32(entry) == kLooping)
         {
             // Flag 2 of a looping sound asks it to end
-            uint32_t sound = Load32(objects::TlsSlot(ctx, 4) + 68) + (handle & 0xFFFF) * 28;
+            uint32_t sound = Load32(objects::TlsSlot(ctx, tls::kLoopingSounds) + 68) + (handle & 0xFFFF) * 28;
             Store16(sound + 4, Load16(sound + 4) | 2);
         }
         Store32(slot, kNone);
@@ -270,12 +284,11 @@ H3_REPLACE_INT(821FA9F0, sound_instance_new, {
     if (Load32(object + 16) == 0)
         return kNone;
     GuestFrame frame(ctx, base, 32);
-    constexpr uint32_t kArray = 0x827E3654;  // the sounds that wait, 20 bytes each
     // Take a free entry in the table (20 bytes each), and fill it in
-    uint32_t handle = Call(ctx, base, sub_820AAE70, Load32(kArray));
+    uint32_t handle = Call(ctx, base, datum_new, Load32(kPendingSounds));
     if (handle == kNone)
         return kNone;
-    uint32_t entry = Load32(Load32(kArray) + 68) + (handle & 0xFFFF) * 20;
+    uint32_t entry = Load32(Load32(kPendingSounds) + 68) + (handle & 0xFFFF) * 20;
     Store32(entry + 16, object);
     Store32(entry + 8, kNone);
     return handle;

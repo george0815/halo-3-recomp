@@ -8,22 +8,25 @@
 // repeats"). There a polynomial (a + b x + c x x + ...) comes very close to the function. At the end the first step is
 // undone. "z" is mostly the square of the number, "p" and "q" are the polynomials.
 //
-// When a number is "not a number" (NaN), they let the original function handle it.
 // H3Native/README.md explains how to read these functions; names are guesses.
 
 #include "cseries/ppc_float.h"
-#include "cseries/store_overlay.h"
 #include "cseries/trig.h"
-#include "objects/object_reads.h"
+#include "objects/call_helpers.h"
 #include "replace.h"
 
 #include <cmath>
 #include <cstdint>
 #include <optional>
 
+H3_GAME_FUNCTION(8258F2D0, pow_with_infinity);
+
 namespace
 {
-    namespace objects = h3::native::objects;
+    using namespace h3::native;
+    using namespace h3::native::objects::call_helpers;
+    using objects::Single;
+    namespace ppc = cseries::ppc;
     using namespace h3::native::cseries::ppc;
 
     constexpr uint32_t kDoubleOne = 0x82000C88;  // 1 (64 bits)
@@ -31,13 +34,7 @@ namespace
     constexpr uint32_t kDoubleHalf = 0x82000CE0;  // 0.5 (64 bits)
     constexpr uint32_t kDoubleInfinity = 0x82721238;  // infinity (64 bits)
     constexpr uint32_t kDoubleNan = 0x82721240;  // "not a number" (64 bits)
-
-    std::optional<double> Result(double value)
-    {
-        if (std::isnan(value))
-            return std::nullopt;
-        return value;
-    }
+    constexpr uint32_t kOneDividedByLn2 = 0x82000A20;  // 1 / ln 2 (32 bits)
 
     // ------------------------------------------------------------------
     // Sine and cosine. The table of numbers has: +0 pi / 2, +8 1 / pi, +16 the largest number that is allowed
@@ -45,8 +42,8 @@ namespace
     // exact), +56 to +112 the factors of the formula
     constexpr uint32_t kSineTable = 0x82720920;  // numbers for working out sine and cosine
 
-    // The shared tail: r reduced into [-pi / 2, pi / 2], its polynomial r (1 + z (c56 + z (c64 + ... z c112))),
-    // negated for an odd k.
+    // The last part of both.
+    //   r: the angle after k half turns were taken off, from -pi / 2 to pi / 2
     double SinePolynomial(double r, int64_t k)
     {
         constexpr uint32_t t = kSineTable;
@@ -90,8 +87,7 @@ namespace
         return Fsel(ax - LoadDouble(t + 16), LoadDouble(kDoubleNan), result);
     }
 
-    // cos (sub_82081428): sine of |x| + pi / 2, reduced by n - 0.5 where n
-    // = fctid((|x| + pi / 2) / pi); 1.0 for +-0.
+    // The cosine: the sine of what is a quarter turn further. So one takes off half a half turn less
     double Cosine(double x)
     {
         constexpr uint32_t t = kSineTable;
@@ -111,11 +107,10 @@ namespace
         return Fsel(shifted - LoadDouble(t + 16), LoadDouble(kDoubleNan), result);
     }
 
-    // ------------------------------------------------------------------ e to the power of x. The table has: +0 and
-    // +8 the largest and the smallest x (above it is infinity, below
-    // 0), +32 1 / ln 2, +40 and +48 ln 2 in two parts (to be more exact), +56 to +96 the factors of the formula. e^x
-    // = 2^n times something between 1 and 2; the 2^n only has to be added to the exponent, a part of the number's
-    // bits
+    // ------------------------------------------------------------------
+    // e to the power of x. The table has: +0 and +8 the largest and the smallest x (above it is infinity, below 0), +32 1 / ln 2,
+    // +40 and +48 ln 2 in two parts (to be more exact), +56 to +96 the factors of the formula.
+    // e^x = 2^n times something between 1 and 2; the 2^n only has to be added to the exponent, a part of the number's bits
     double Exponential(double x)
     {
         constexpr uint32_t t = 0x82720A60;
@@ -154,7 +149,7 @@ namespace
     // quarter turns it is the other way round, with the other sign
     double Tangent(double x)
     {
-        constexpr uint32_t a = 0x820031F0;  // 1.784155
+        constexpr uint32_t a = 0x820031F0;  // 2 / pi
         constexpr uint32_t b = 0x82720AD0;
         if (x == LoadDouble(kDoubleZero))
             return x;
@@ -209,11 +204,7 @@ namespace
         double zero = LoadDouble(kDoubleZero);
         // There is none for numbers below 0, and that of 0 is minus infinity
         if (!(x > zero))
-        {
-            if (!(x == zero))
-                return Neg(LoadDouble(kDoubleNan));
-            return Neg(LoadDouble(kDoubleInfinity));
-        }
+            return Neg(LoadDouble(x == zero ? kDoubleInfinity : kDoubleNan));
         // x = m * 2^exponent, with m from 0.5 to 1
         int32_t exponent;
         // A tiny number has no such exponent: multiply it first
@@ -234,39 +225,32 @@ namespace
         {
             // (Both are divided by 2, so nothing changes; the original does it in this order to lose less by
             // rounding)
-            double f12 = m - halfConstant;
-            double f11 = m + one;
-            numerator = f12 - halfConstant;
-            denominator = f11 * halfConstant;
+            numerator = (m - halfConstant) - halfConstant;
+            denominator = (m + one) * halfConstant;
         }
         else
         {
             numerator = m - halfConstant;
             exponent -= 1;
-            double f12 = numerator + one;
-            denominator = f12 * halfConstant;
+            denominator = (numerator + one) * halfConstant;
         }
         double s = numerator / denominator;
-        // Put it together: the logarithm of m, plus exponent times that of 2. The latter is split in two numbers, so
-        // that less is lost by rounding ln(2) in two parts, a large one and a very small one; the constants after it
-        // belong to the polynomials
-        double lnHigh = LoadDouble(t + 8);
-        double c3288 = LoadDouble(0x82000CD8);
-        // One polynomial divided by another gives the logarithm of the part near 1...
+        // One polynomial divided by another gives the logarithm of m. ln(2) is split in two numbers, a large one and a very small
+        // one, so that less is lost by rounding
         double z = s * s;
-        double b = z - LoadDouble(0x82000C50);
-        double e = double(int64_t(exponent));
-        double lnLow = e * LoadDouble(0x82000C58);
-        double a = Fnmsub(z, c3288, LoadDouble(t + 40));
-        b = b * z + LoadDouble(t + 64);
-        a = a * z - LoadDouble(0x82000C40);
-        b = b * z - LoadDouble(0x82000C60);
-        double r = a * z;
-        r = r / b;
+        double powers = double(int64_t(exponent));
+        double lnSmall = powers * LoadDouble(0x82000C58);
+        double p = Fnmsub(z, LoadDouble(0x82000CD8), LoadDouble(t + 40));
+        double q = z - LoadDouble(0x82000C50);
+        p = p * z - LoadDouble(0x82000C40);
+        q = q * z + LoadDouble(t + 64);
+        q = q * z - LoadDouble(0x82000C60);
+        double r = p * z;
+        r = r / q;
         r = r + one;
-        r = r * s - lnLow;
+        r = r * s - lnSmall;
         // ... and each power of two adds one more ln(2)
-        return e * lnHigh + r;
+        return powers * LoadDouble(t + 8) + r;
     }
 
     double LogarithmNoSpill(double x)
@@ -275,9 +259,8 @@ namespace
     }
 
     // ------------------------------------------------------------------
-    // The angle of a direction (x, y). The table has pi / 2, pi, the factors of the formula, and what to add in
-    // each case: 0, pi / 6, pi / 2 or pi / 3. The original leaves both numbers on the stack on the way; "spill"
-    // does that
+    // The angle of a direction (x, y). The table has pi / 2, pi, the factors of the formula, and what to add in each case: 0,
+    // pi / 6, pi / 2 or pi / 3
     double ArcTangent2(double y, double x)
     {
         constexpr uint32_t t = 0x82720998;
@@ -346,10 +329,10 @@ namespace
         return result;
     }
 
-    // ------------------------------------------------------------------ Arcsine and arccosine: from a sine or cosine
-    // back to the angle. The table has the numbers 0, 1, 2 and one half, what to add in each case (0, pi / 2, pi),
-    // and from +48 on the factors of the formula. Above one half the formula isn't exact, so there it works with
-    // sqrt((1 - |x|) / 2) instead
+    // ------------------------------------------------------------------
+    // Arcsine and arccosine: from a sine or cosine back to the angle. The table has the numbers 0, 1, 2 and one half, what to add in
+    // each case (0, pi / 2, pi), and from +48 on the factors of the formula. Above one half the formula isn't exact, so there
+    // it works with sqrt((1 - |x|) / 2) instead
     constexpr uint32_t kArcTable = 0x827208A0;  // numbers for working out the arcsine and arccosine
 
     double ArcPolynomial(double g, double f)
@@ -450,14 +433,14 @@ namespace
         return Fsel(x, r, Neg(r));
     }
 
-    // ------------------------------------------------------------------ Takes a number apart into m times 2^e, with
-    // m from 0.5 to 1. Both are part of the number's bits. Tiny numbers have to be brought into that form first. The
-    // original does this on the stack; Frexp returns what it leaves there
+    // ------------------------------------------------------------------
+    // Takes a number apart into m times 2^e, with m from 0.5 to 1. Both are part of the number's bits. Tiny numbers have to be
+    // brought into that form first. The original does this on the stack; Frexp returns what it leaves there
     struct FrexpResult
     {
         double mantissa;
         int32_t exponent;
-        uint64_t spill;  // r1 + 16 .. 23 when the original returns
+        uint64_t leftover;  // what the original leaves on the stack, 16 bytes behind r1
     };
     FrexpResult Frexp(double x)
     {
@@ -506,8 +489,7 @@ namespace
         return { mantissa, exponent, bits };
     }
 
-    // sub_820C44E8: x with its exponent field replaced by n + 1022 (r4), so frexp's mantissa times 2^n; no range
-    // check (name unconfirmed: an ldexp for frexp's mantissas).
+    // Gives a number the exponent n: the way back from Frexp, for its m. It doesn't check whether n is too large
     double MantissaScale(double x, uint32_t n)
     {
         // The exponent is a part of the number's bits: put in another one
@@ -515,10 +497,10 @@ namespace
         return WithHighHalf(x, field | (HighHalf(x) & 0x800F));
     }
 
-    // ------------------------------------------------------------------ The rest of a division, exactly: like
-    // dividing by hand, but with bits. It has the sign of x. "Not a number" (NaN) when there can't be one (divided by
-    // 0)
-    std::optional<double> Fmod(double x, double y)
+    // ------------------------------------------------------------------
+    // The rest of a division, exactly: like dividing by hand, but with bits. It has the sign of x. "Not a number" (NaN) when there
+    // can't be one (divided by 0)
+    double Fmod(double x, double y)
     {
         uint64_t xb = Bits(x), yb = Bits(y);
         // Infinity has no remainder
@@ -571,10 +553,8 @@ namespace
         uint64_t halfDivisor = Rotl64(divisor, 63) & 0x7FFFFFFFFFFFFFFFull;
         // Like dividing by hand: subtract as often as possible, move one place, and so on. Only what is left is of
         // interest
-        for (uint32_t steps = 0; xExponent > yExponent; steps++)
+        while (xExponent > yExponent)
         {
-            if (steps > 4096)
-                return std::nullopt;
             // Subtract as often as it fits: this is a long division, one bit after another, and only what is left
             // counts
             uint64_t subtract = rem < divisor ? halfDivisor : divisor;
@@ -608,7 +588,7 @@ namespace
     }
 
     // ------------------------------------------------------------------
-    // Rounding down (floor, sub_820EDED8) and up (ceil, sub_820EDF18). Numbers of 1e18 and more have nothing behind
+    // Rounding down and up. Numbers of 1e18 and more have nothing behind
     // the point, so they stay as they are; so does 0, which keeps its sign
     double Floor(double x)
     {
@@ -635,9 +615,9 @@ namespace
         return Fsel(negAbs, x, value);
     }
 
-    // ------------------------------------------------------------------ pow's helpers. double_integer_parity
-    // (sub_82099190, ported in real_conversions.cpp: its store lands in pow's frame here): 0 not an integer (or
-    // denormal), 1 odd, 2 even.
+    // ------------------------------------------------------------------
+    // Powers. First: is a number whole? 0 no (or it is tiny), 1 yes and odd, 2 yes and even. (double_integer_parity in
+    // real_conversions.cpp is the same function)
     uint32_t IntegerParity(double value)
     {
         uint64_t bits = Bits(value);
@@ -651,25 +631,25 @@ namespace
         double halved = value * LoadDouble(kDoubleHalf);
         return double(Fctid(halved)) == halved ? 2u : 1u;
     }
-    // The exponent of a number (sub_820C44D0): the n in "m * 2^n", with an m from 0.5 to 1. It is stored in 11 of the
-    // number's bits, 1022 too high
+    // The exponent of a number: the n in "m * 2^n", with an m from 0.5 to 1. It is stored in 11 of the number's bits, 1022 too
+    // high
     int32_t FrexpExponent(double value)
     {
         return int16_t(int32_t((HighHalf(value) >> 4) & 0x7FF) - 1022);
     }
-    // sub_82593CD0 (copysign): |magnitude| with sign's sign bit.
+    // The first number with the sign of the second
     double CopySign(double magnitude, double sign)
     {
         // The highest bit is the sign
         return FromBits((Bits(sign) & kSignBit) | (Bits(magnitude) & ~kSignBit));
     }
 
-    // x to the power of y, for ordinary numbers; infinite ones are left to the original function. x^y = 2^(y
-    // log2(x)). The tables have 2^(-k / 16) and the factors of both formulas. Small whole powers are just
-    // multiplied out. When y is huge, the result can only be 0, 1 or infinity
-    double Power(double x, double y)
+    // x to the power of y. x^y = 2^(y log2(x)). The table has 2^(-k / 16) from +8 on, what these numbers lost by rounding from +152
+    // on, and the factors of both formulas. Small whole powers are just multiplied out. When y is huge, the result can only
+    // be 0, 1 or infinity
+    double Power(PPCContext& ctx, uint8_t* base, double x, double y)
     {
-        constexpr uint32_t t = 0x82003040;  // 0.0
+        constexpr uint32_t t = 0x82003040;
         double zero = LoadDouble(kDoubleZero);
         // Anything to the power of 0 is 1
         if (y == zero)
@@ -688,6 +668,19 @@ namespace
             // Above 0 it stays 0; only an odd power keeps the sign
             if (y > zero)
                 return parity == 1 ? x : zero;
+        }
+        // One of them is infinite, or no number at all. Another function of the library knows the rules for infinite ones
+        if (std::isnan(x) || std::isnan(y))
+            return x + y;
+        if (std::isinf(x) || std::isinf(y))
+        {
+            GuestFrame frame(ctx, base, 96);
+            const uint32_t result = frame.Address(8);
+            ctx.f1.f64 = x;
+            ctx.f2.f64 = y;
+            ctx.r5.u64 = result;
+            Call(ctx, base, pow_with_infinity);
+            return LoadDouble(result);
         }
         double one = LoadDouble(kDoubleOne);
         double sign = one;
@@ -755,8 +748,7 @@ namespace
             uint32_t e16 = uint32_t(e) << 4;
             int32_t index = int32_t(e16 - k);
             int32_t distance = index < 0 ? int32_t(k - e16) : index;
-            // Multiply by y. The numbers are split in two parts, with steps of 1/16, so that less is lost by rounding
-            // x^y is 2^(y * log2(x)). The logarithm is kept in two parts, "high" and "low", so that less is lost
+            // The logarithm is kept in two parts, "high" and "low", so that less is lost by rounding
             double sixteenth = LoadDouble(0x82000CC0);
             double high, low;
             // x is nearly 1: a simpler formula is more exact
@@ -767,80 +759,57 @@ namespace
             }
             else
             {
-                // A table has the logarithms of 16 numbers; "a" is the one nearest to m. A short polynomial gives the
-                // rest
-                double c256 = LoadDouble(t + 256);
-                double c216 = LoadDouble(t + 216);
+                // The table has 16 numbers whose logarithms are whole sixteenths; "a" is the one nearest to m
                 double a = LoadDouble(t + 8 + k * 8);
-                uint32_t half = uint32_t(int32_t(k + 1) / 2);
-                // How far m is from the number in the table, in a form that the polynomial can use
-                double numerator = m - a;
-                double denominator = a + m;
-                double f9 = double(int64_t(index));
-                numerator = numerator - LoadDouble(t + 144 + half * 8);
-                // The whole part of the logarithm, in sixteenths
-                high = f9 * sixteenth;
-                double c224 = LoadDouble(t + 224);
-                double u = numerator / denominator;
-                u = u * LoadDouble(0x82001258);
-                double v = u * u;
-                double f8 = u * c224;
-                // The polynomial for the small rest
-                double p = v * c256 + LoadDouble(t + 248);
-                p = p * v + LoadDouble(t + 240);
-                p = p * v + LoadDouble(t + 232);
-                p = p * v;
-                p = p * u;
-                p = p * c216 + f8;
-                low = p + u;
+                high = double(int64_t(index)) * sixteenth;
+                // What m is more than that, as (m - a) / (m + a) * 2. A second table has what the first lost by rounding
+                double numerator = (m - a) - LoadDouble(t + 144 + (k + 1) / 2 * 8);
+                double s = numerator / (a + m);
+                s = s * LoadDouble(0x82001258);
+                // A short polynomial gives its logarithm, a factor turns that into one to the base 2 (the factor is less by 1,
+                // that's why s is added at the end)
+                double z = s * s;
+                double p = z * LoadDouble(t + 256) + LoadDouble(t + 248);
+                p = p * z + LoadDouble(t + 240);
+                p = p * z + LoadDouble(t + 232);
+                p = p * z;
+                p = p * s;
+                p = p * LoadDouble(t + 216) + s * LoadDouble(t + 224);
+                low = p + s;
             }
-            // Multiply both parts by y, and split the result again: sixteenths into f12, and what is left into f13
-            // Each step takes off as many whole sixteenths as it can and keeps the rest exactly
+            // Multiply both parts by y, which is split as well. Each step takes off as many whole sixteenths as it can and keeps the
+            // rest exactly
             double sixteen = LoadDouble(0x82000C48);
-            double f10 = low * y;
-            double f13 = double(Fctid(y * sixteen)) * sixteenth;
-            double f11 = y - f13;
-            f11 = f11 * high + f10;
-            f10 = double(Fctid(f11 * sixteen)) * sixteenth;
-            f13 = f13 * high + f10;
-            f11 = f11 - f10;
-            double f12 = double(Fctid(f13 * sixteen)) * sixteenth;
-            f13 = f13 - f12;
-            f13 = f13 + f11;
-            f11 = double(Fctid(f13 * sixteen)) * sixteenth;
-            f12 = f12 + f11;
-            f13 = f13 - f11;
-            double w = f12 * sixteen;
+            const auto WholeSixteenths = [&](double value) { return double(Fctid(value * sixteen)) * sixteenth; };
+            const double yWhole = WholeSixteenths(y);
+            const double product = (y - yWhole) * high + low * y, productWhole = WholeSixteenths(product);
+            const double sum = yWhole * high + productWhole, sumWhole = WholeSixteenths(sum);
+            double rest = (sum - sumWhole) + (product - productWhole);
+            const double restWhole = WholeSixteenths(rest);
+            rest = rest - restWhole;
+            const double power = (sumWhole + restWhole) * sixteen;
             // Too large or too small
-            if (w > LoadDouble(t + 320))
+            if (power > LoadDouble(t + 320))
                 return overflow();
-            if (w < LoadDouble(t + 328))
+            if (power < LoadDouble(t + 328))
                 return underflow();
-            // Then 2 to that power: the steps of 1/16 from the table again, the rest by a polynomial
-            // The number of sixteenths, always rounded so that the rest isn't above 0
-            int32_t i = Fctiwz(w);
-            if (f13 > zero)
+            // Then 2 to that power. The number of sixteenths, always rounded so that the rest isn't above 0
+            int32_t sixteenths = Fctiwz(power);
+            if (rest > zero)
             {
-                i += 1;
-                f13 = f13 - sixteenth;
+                sixteenths += 1;
+                rest = rest - sixteenth;
             }
-            // This finds out if the number of sixteenths is 0, the way the original does it: by counting leading
-            // zeros
-            uint32_t leading = uint32_t(i) == 0 ? 32 : uint32_t(__builtin_clz(uint32_t(i)));
-            leading = leading == 0 ? 32 : uint32_t(__builtin_clz(leading));
-            uint32_t scale = ((Rotl32(leading, 27) & 1) ^ 1) + uint32_t(i / 16);
-            uint32_t offset = ((scale << 4) - uint32_t(i)) << 3;
+            // Whole powers of two, and how many sixteenths that is too much
+            const int32_t scale = sixteenths / 16 + (sixteenths < 0 ? 0 : 1), tooMuch = scale * 16 - sixteenths;
             // The polynomial for the small rest
-            double q = f13 * LoadDouble(t + 312) + LoadDouble(t + 304);
-            q = q * f13 + LoadDouble(t + 296);
-            q = q * f13 + LoadDouble(t + 288);
-            q = q * f13 + LoadDouble(t + 280);
-            q = q * f13 + LoadDouble(t + 272);
-            q = q * f13 + LoadDouble(t + 264);
-            q = q * f13 + one;
+            double q = rest * LoadDouble(t + 312) + LoadDouble(t + 304);
+            for (uint32_t factor = 296; factor >= 264; factor -= 8)
+                q = q * rest + LoadDouble(t + factor);
+            q = q * rest + one;
             // Rest times table value; the whole powers of two go into the exponent
-            result = q * LoadDouble(t + 8 + offset);
-            exponent = uint32_t(FrexpExponent(result)) + scale;
+            result = q * LoadDouble(t + 8 + uint32_t(tooMuch) * 8);
+            exponent = uint32_t(FrexpExponent(result) + scale);
         }
         // Put the exponent in, if the result fits at all
         if (int32_t(exponent) > 1024)
@@ -849,41 +818,30 @@ namespace
             return underflow();
         return MantissaScale(result, exponent) * sign;
     }
-
-    bool Declines(const PPCContext& ctx, double a, double b = 0.0)
-    {
-        static_cast<void>(ctx);
-        return std::isnan(a) || std::isnan(b) || FlushModeOn();
-    }
 }
 
-// sin / cos themselves (sub_82081358 / sub_82081428): the hooks in H3Recomp/hooks/object_lighting_log.cpp and
-// hooks/player_effects.cpp own their PPC_FUNCs and call these (cseries/trig.h) in place of the recompiled original;
-// registered here like any replacement.
-static ::h3::native::Registration h3_registration_82081358(0x82081358, "sin");
-static ::h3::native::Registration h3_registration_82081428(0x82081428, "cos");
+// The sine and the cosine themselves. Two files in H3Recomp/hooks/ already stand in for these functions (see cseries/trig.h) and
+// call ours from there, so H3_REPLACE_DOUBLE can't be used. These two lines put them in the list of replaced functions.
+static ::Registration h3_registration_82081358(0x82081358, "sin");
+static ::Registration h3_registration_82081428(0x82081428, "cos");
 
 namespace h3::native::cseries
 {
     void CallSine(PPCContext& ctx, uint8_t* base, PPCFunc* original)
     {
-        // The sine has an exact copy here; the numbers it can't handle still go to the original
-        static ::h3::native::NativeCheck checker("sin");
-        ::h3::native::ReplaceDouble(ctx, base, original, "sin", checker, [&](PPCContext& entry) -> std::optional<double> {
-            if (Declines(entry, entry.f1.f64))
-                return std::nullopt;
-            return Result(Sine(entry.f1.f64));
+        static ::NativeCheck checker("sin");
+        ::ReplaceDouble(ctx, base, original, "sin", checker, [&](PPCContext& entry) -> std::optional<double> {
+            FlushModeOff flushModeOff(entry);
+            return Sine(entry.f1.f64);
         });
     }
 
     void CallCosine(PPCContext& ctx, uint8_t* base, PPCFunc* original)
     {
-        // The cosine is done just like the sine
-        static ::h3::native::NativeCheck checker("cos");
-        ::h3::native::ReplaceDouble(ctx, base, original, "cos", checker, [&](PPCContext& entry) -> std::optional<double> {
-            if (Declines(entry, entry.f1.f64))
-                return std::nullopt;
-            return Result(Cosine(entry.f1.f64));
+        static ::NativeCheck checker("cos");
+        ::ReplaceDouble(ctx, base, original, "cos", checker, [&](PPCContext& entry) -> std::optional<double> {
+            FlushModeOff flushModeOff(entry);
+            return Cosine(entry.f1.f64);
         });
     }
 }
@@ -892,45 +850,15 @@ namespace h3::native::cseries
 //   In:  r3 where to put it; r4 angles {around, up or down}
 //   Out: r3 as it came
 // (name unconfirmed)
-H3_REPLACE_STORES(820995C8, vector3d_from_angles, {
-    uint32_t out = ctx.r3.u32, angles = ctx.r4.u32;
-    if (FlushModeOn())
-        return std::nullopt;
-    h3::native::cseries::StoreOverlay memory(stores);
-    if (run == h3::native::Run::Check && out >= 0x10000)
-        stores.Watch(out, 12);
-    auto angle = [&](uint32_t offset) { return double(memory.LoadFloat(angles + offset)); };
-    auto single = [](double value) { return double(float(value)); };
-    // Both angles have to be valid numbers
-    double pitch = angle(4);
-    if (std::isnan(pitch))
-        return std::nullopt;
-    // The more it points up or down, the less of it is left for the sides
-    double cosPitch = single(Cosine(pitch));
-    double yaw = angle(0);
-    if (std::isnan(yaw) || std::isnan(cosPitch))
-        return std::nullopt;
-    double x = single(single(Cosine(yaw)) * cosPitch);
-    if (std::isnan(x))
-        return std::nullopt;
-    // The original reads the angles again after each result, which may overwrite them; so do we
-    memory.Store32(out + 0, objects::SingleBits(x));
-    yaw = angle(0);
-    if (std::isnan(yaw))
-        return std::nullopt;
-    // y = sin(yaw) * cos(pitch)
-    double y = single(single(Sine(yaw)) * cosPitch);
-    if (std::isnan(y))
-        return std::nullopt;
-    memory.Store32(out + 4, objects::SingleBits(y));
-    pitch = angle(4);
-    if (std::isnan(pitch))
-        return std::nullopt;
-    // z = sin(pitch)
-    double z = single(Sine(pitch));
-    if (std::isnan(z))
-        return std::nullopt;
-    memory.Store32(out + 8, objects::SingleBits(z));
+H3_REPLACE_INT(820995C8, vector3d_from_angles, {
+    ppc::FlushModeOff flushModeOff(ctx);
+    const uint32_t out = ctx.r3.u32, around = ctx.r4.u32, up = around + 4;
+    // The more it points up or down, the less of it is left for x and y. The angles are read again after each result, as in the
+    // original: the caller may want the direction in the same place
+    const double level = Single(Cosine(Real(up)));
+    StoreFloat(out, Single(Single(Cosine(Real(around))) * level));
+    StoreFloat(out + 4, Single(Single(Sine(Real(around))) * level));
+    StoreFloat(out + 8, Single(Sine(Real(up))));
     return out;
 })
 
@@ -939,9 +867,8 @@ H3_REPLACE_STORES(820995C8, vector3d_from_angles, {
 //   Out: f1
 // (name of the C function)
 H3_REPLACE_DOUBLE(820B5108, exp, {
-    if (Declines(ctx, ctx.f1.f64))
-        return std::nullopt;
-    return Result(Exponential(ctx.f1.f64));
+    ppc::FlushModeOff flushModeOff(ctx);
+    return Exponential(ctx.f1.f64);
 })
 
 // The tangent of an angle.
@@ -949,22 +876,19 @@ H3_REPLACE_DOUBLE(820B5108, exp, {
 //   Out: f1
 // (name of the C function)
 H3_REPLACE_DOUBLE(8211A438, tan, {
-    if (Declines(ctx, ctx.f1.f64))
-        return std::nullopt;
-    return Result(Tangent(ctx.f1.f64));
+    ppc::FlushModeOff flushModeOff(ctx);
+    return Tangent(ctx.f1.f64);
 })
 
 // The natural logarithm.
 //   In:  f1
 //   Out: f1
 // (name of the C function)
-H3_REPLACE_STORES_DOUBLE(820F9610, log, {
-    static_cast<void>(run);
-    if (Declines(ctx, ctx.f1.f64))
-        return std::nullopt;
+H3_REPLACE_DOUBLE(820F9610, log, {
+    ppc::FlushModeOff flushModeOff(ctx);
     // The original leaves the number on the stack; so do we
-    uint32_t spill = ctx.r1.u32 + 16;
-    return Result(Logarithm(ctx.f1.f64, [&](uint64_t bits) { stores.Store64(spill, bits); }));
+    const uint32_t spill = ctx.r1.u32 + 16;
+    return Logarithm(ctx.f1.f64, [&](uint64_t bits) { Store64(spill, bits); });
 })
 
 // The logarithm to the base 10.
@@ -972,72 +896,53 @@ H3_REPLACE_STORES_DOUBLE(820F9610, log, {
 //   Out: f1
 // (name of the C function)
 H3_REPLACE_DOUBLE(820F95E0, log10, {
-    if (Declines(ctx, ctx.f1.f64))
-        return std::nullopt;
-    return Result(LogarithmNoSpill(ctx.f1.f64) * LoadDouble(0x820031A8));
+    ppc::FlushModeOff flushModeOff(ctx);
+    return LogarithmNoSpill(ctx.f1.f64) * LoadDouble(0x820031A8);
 })
 
 // The remainder of a division.
 //   In:  f1 number; f2 by what to divide
 //   Out: f1
 // (name of the C function)
-H3_REPLACE_STORES_DOUBLE(82143A28, fmod, {
-    static_cast<void>(run);
-    if (Declines(ctx, ctx.f1.f64, ctx.f2.f64))
-        return std::nullopt;
+H3_REPLACE_DOUBLE(82143A28, fmod, {
     // The original leaves both on the stack; so do we
-    stores.Store64(ctx.r1.u32 + 16, ctx.f1.u64);
-    stores.Store64(ctx.r1.u32 + 24, ctx.f2.u64);
-    std::optional<double> value = Fmod(ctx.f1.f64, ctx.f2.f64);
-    if (!value)
-        return std::nullopt;
-    return Result(*value);
+    Store64(ctx.r1.u32 + 16, ctx.f1.u64);
+    Store64(ctx.r1.u32 + 24, ctx.f2.u64);
+    return Fmod(ctx.f1.f64, ctx.f2.f64);
 })
 
 // Takes a number apart: x = m * 2^e, with m from 0.5 to 1.
 //   In:  f1 number; r4 where to put e
 //   Out: f1 = m
 // (name of the C function)
-H3_REPLACE_STORES_DOUBLE(820C43E8, frexp, {
-    if (Declines(ctx, ctx.f1.f64))
-        return std::nullopt;
-    uint32_t out = ctx.r4.u32;
-    uint32_t spill = ctx.r1.u32 + 16;
-    // Both would be written to the same place: let the original function handle it
-    if (out + 4 > spill && out < spill + 8)
-        return std::nullopt;  // the exponent would land in the work area
-    if (run == h3::native::Run::Check && out >= 0x10000)
-        stores.Watch(out, 4);
-    FrexpResult result = Frexp(ctx.f1.f64);
-    stores.Store64(spill, result.spill);
-    stores.Store32(out, uint32_t(result.exponent));
-    return Result(result.mantissa);
+H3_REPLACE_DOUBLE(820C43E8, frexp, {
+    ppc::FlushModeOff flushModeOff(ctx);
+    const FrexpResult result = Frexp(ctx.f1.f64);
+    Store64(ctx.r1.u32 + 16, result.leftover);
+    Store32(ctx.r4.u32, uint32_t(result.exponent));
+    return result.mantissa;
 })
 
 // Gives a number another exponent: the way back from frexp.
 //   In:  f1 m; r4 e
 //   Out: f1 = m * 2^e
 // (name unconfirmed)
-H3_REPLACE_STORES_DOUBLE(820C44E8, frexp_mantissa_scale, {
-    static_cast<void>(run);
-    if (Declines(ctx, ctx.f1.f64))
-        return std::nullopt;
-    stores.Store64(ctx.r1.u32 + 16, ctx.f1.u64);
-    return Result(MantissaScale(ctx.f1.f64, ctx.r4.u32));
+H3_REPLACE_DOUBLE(820C44E8, frexp_mantissa_scale, {
+    // The original leaves the number on the stack; so do we
+    Store64(ctx.r1.u32 + 16, ctx.f1.u64);
+    return MantissaScale(ctx.f1.f64, ctx.r4.u32);
 })
 
 // The angle of a direction, all the way around.
 //   In:  f1 y; f2 x
 //   Out: f1
 // (name of the C function)
-H3_REPLACE_STORES_DOUBLE(82081228, atan2, {
-    static_cast<void>(run);
-    if (Declines(ctx, ctx.f1.f64, ctx.f2.f64))
-        return std::nullopt;
+H3_REPLACE_DOUBLE(82081228, atan2, {
+    ppc::FlushModeOff flushModeOff(ctx);
     // The original leaves both on the stack; so do we
-    stores.Store64(ctx.r1.u32 + 16, ctx.f1.u64);
-    stores.Store64(ctx.r1.u32 + 24, ctx.f2.u64);
-    return Result(ArcTangent2(ctx.f1.f64, ctx.f2.f64));
+    Store64(ctx.r1.u32 + 16, ctx.f1.u64);
+    Store64(ctx.r1.u32 + 24, ctx.f2.u64);
+    return ArcTangent2(ctx.f1.f64, ctx.f2.f64);
 })
 
 // The angle that has a certain sine or cosine.
@@ -1045,9 +950,8 @@ H3_REPLACE_STORES_DOUBLE(82081228, atan2, {
 //   Out: f1
 // (name unconfirmed)
 H3_REPLACE_DOUBLE(8258F188, asin_acos, {
-    if (Declines(ctx, ctx.f1.f64) || ctx.r4.u32 > 1)
-        return std::nullopt;
-    return Result(ArcSineOrCosine(ctx.f1.f64, ctx.r4.u32));
+    ppc::FlushModeOff flushModeOff(ctx);
+    return ArcSineOrCosine(ctx.f1.f64, ctx.r4.u32);
 })
 
 // The angle that has a certain cosine.
@@ -1055,9 +959,7 @@ H3_REPLACE_DOUBLE(8258F188, asin_acos, {
 //   Out: f1
 // (name of the C function)
 H3_REPLACE_DOUBLE(8209B148, acos, {
-    if (Declines(ctx, ctx.f1.f64))
-        return std::nullopt;
-    return Result(ArcSineOrCosine(ctx.f1.f64, 1));
+    return ArcSineOrCosine(ctx.f1.f64, 1);
 })
 
 // The angle that has a certain sine.
@@ -1065,9 +967,8 @@ H3_REPLACE_DOUBLE(8209B148, acos, {
 //   Out: f1
 // (name of the C function)
 H3_REPLACE_DOUBLE(82144000, asin, {
-    if (Declines(ctx, ctx.f1.f64))
-        return std::nullopt;
-    return Result(ArcSine(ctx.f1.f64));
+    ppc::FlushModeOff flushModeOff(ctx);
+    return ArcSine(ctx.f1.f64);
 })
 
 // Rounds down to a whole number.
@@ -1075,9 +976,8 @@ H3_REPLACE_DOUBLE(82144000, asin, {
 //   Out: f1
 // (name of the C function)
 H3_REPLACE_DOUBLE(820EDED8, floor, {
-    if (Declines(ctx, ctx.f1.f64))
-        return std::nullopt;
-    return Result(Floor(ctx.f1.f64));
+    ppc::FlushModeOff flushModeOff(ctx);
+    return Floor(ctx.f1.f64);
 })
 
 // Rounds up to a whole number.
@@ -1085,9 +985,8 @@ H3_REPLACE_DOUBLE(820EDED8, floor, {
 //   Out: f1
 // (name of the C function)
 H3_REPLACE_DOUBLE(820EDF18, ceil, {
-    if (Declines(ctx, ctx.f1.f64))
-        return std::nullopt;
-    return Result(Ceil(ctx.f1.f64));
+    ppc::FlushModeOff flushModeOff(ctx);
+    return Ceil(ctx.f1.f64);
 })
 
 // Turns a whole number (64 bits, without a sign) into a double.
@@ -1097,12 +996,12 @@ H3_REPLACE_DOUBLE(820EDF18, ceil, {
 H3_REPLACE_DOUBLE(826F3680, uint64_to_double, {
     uint64_t value = ctx.r3.u64;
     // Move its first 1 to the very left; how far says how large it is
-    uint64_t shift = Cntlzd(value);
+    const uint64_t shift = Cntlzd(value);
     value = Sld(value, shift & 0x7F);
     if (value != 0)
     {
         // Put together exponent and digits
-        uint64_t exponent = 1086 - shift;
+        const uint64_t exponent = 1086 - shift;
         value = Rotl64(value, 53) & 0xFFFFFFFFFFFFFull;
         value = (Rotl64(exponent, 52) & 0x7FF0000000000000ull) | (value & 0x800FFFFFFFFFFFFFull);
     }
@@ -1114,55 +1013,28 @@ H3_REPLACE_DOUBLE(826F3680, uint64_to_double, {
 //   In:  r3 the voice {+112 how loud, +116 how fast it plays: 1 = as recorded, 2 = twice as fast}; r4 where to put it
 //   Out: r3 = 0 (it always works)
 // (name after what it does; the method after it in the voice's table sets the same pitch)
-H3_REPLACE_STORES(8213AF70, xaudio_voice_get_pitch, {
-    // A few unusual numbers, such as 0 or less, are left to the original
-    double x = double(objects::LoadFloat(ctx.r3.u32 + 116));
-    if (Declines(ctx, x))
-        return std::nullopt;
-    double l = LogarithmNoSpill(x);
-    if (std::isnan(l))
-        return std::nullopt;
+H3_REPLACE_INT(8213AF70, xaudio_voice_get_pitch, {
+    ppc::FlushModeOff flushModeOff(ctx);
     // An octave is twice as fast, so it is the logarithm to the base 2: log2(x) = log(x) / log(2)
-    double scaled = double(float(double(float(l)) * double(objects::LoadFloat(0x82000A20))));
-    if (run == h3::native::Run::Check && ctx.r4.u32 >= 0x10000)
-        stores.Watch(ctx.r4.u32, 4);
-    stores.StoreFloat(ctx.r4.u32, float(scaled));
-    return 0u;
+    const double logarithm = Single(LogarithmNoSpill(Real(ctx.r3.u32 + 116)));
+    StoreFloat(ctx.r4.u32, Single(logarithm * Real(kOneDividedByLn2)));
+    return 0;
 })
 
 // Turns a direction into two angles.
 //   In:  r3 where to put them {around, up or down}; r4 direction
 //   Out: r3 as it came
 // (name unconfirmed)
-H3_REPLACE_STORES(820C1A90, vector3d_to_angles, {
-    uint32_t out = ctx.r3.u32, in = ctx.r4.u32;
-    if (FlushModeOn())
-        return std::nullopt;
-    h3::native::cseries::StoreOverlay memory(stores);
-    if (run == h3::native::Run::Check && out >= 0x10000)
-        stores.Watch(out, 8);
-    double x = double(memory.LoadFloat(in + 0)), y = double(memory.LoadFloat(in + 4));
-    if (std::isnan(x) || std::isnan(y))
-        return std::nullopt;
+H3_REPLACE_INT(820C1A90, vector3d_to_angles, {
+    ppc::FlushModeOff flushModeOff(ctx);
+    const uint32_t out = ctx.r3.u32, direction = ctx.r4.u32;
     // The angle on the ground, from x and y
-    double yaw = ArcTangent2(y, x);
-    if (std::isnan(yaw))
-        return std::nullopt;
-    memory.Store32(out + 0, objects::SingleBits(yaw));
+    StoreFloat(out, Single(ArcTangent2(Real(direction + 4), Real(direction))));
     // The original reads the direction again after the first result, which may overwrite it; so do we
-    double a = double(memory.LoadFloat(in + 0));
-    double xx = double(float(a * a));
-    double b = double(memory.LoadFloat(in + 4));
-    double z = double(memory.LoadFloat(in + 8));
-    double sum = double(float(b * b + xx));
+    const double x = Real(direction), y = Real(direction + 4), z = Real(direction + 8);
     // By Pythagoras: how long it is as seen from above
-    double length = double(float(std::sqrt(sum)));
-    if (std::isnan(z) || std::isnan(length))
-        return std::nullopt;
-    double pitch = ArcTangent2(z, length);
-    if (std::isnan(pitch))
-        return std::nullopt;
-    memory.Store32(out + 4, objects::SingleBits(pitch));
+    const double length = Single(std::sqrt(Single(y * y + Single(x * x))));
+    StoreFloat(out + 4, Single(ArcTangent2(z, length)));
     return out;
 })
 
@@ -1170,13 +1042,11 @@ H3_REPLACE_STORES(820C1A90, vector3d_to_angles, {
 //   In:  f1 number; f2 power
 //   Out: f1
 // (name of the C function)
-H3_REPLACE_STORES_DOUBLE(82098C90, pow, {
-    static_cast<void>(run);
-    double x = ctx.f1.f64, y = ctx.f2.f64;
-    if (Declines(ctx, x, y) || std::isinf(x) || std::isinf(y))
-        return std::nullopt;
+H3_REPLACE_DOUBLE(82098C90, pow, {
+    ppc::FlushModeOff flushModeOff(ctx);
     // The original leaves both on the stack; so do we
-    stores.Store64(ctx.r1.u32 + 24, ctx.f2.u64);
-    stores.Store64(ctx.r1.u32 + 16, ctx.f1.u64);
-    return Result(Power(x, y));
+    const double number = ctx.f1.f64, power = ctx.f2.f64;
+    Store64(ctx.r1.u32 + 24, ctx.f2.u64);
+    Store64(ctx.r1.u32 + 16, ctx.f1.u64);
+    return Power(ctx, base, number, power);
 })

@@ -22,33 +22,38 @@
 //   sub_82100858  weapon_barrel_start_recovery (MCC FUN_140a871b0)
 // Names are descriptive: retail has no symbols.
 //
-// The port also makes the original's stack stores (saved registers, the int-to-float temporary) below the caller's
-// stack pointer, in case later code reads that stale stack as an uninitialized local (a port of start_recovery
-// matched call for call but not over a replay; replace.h's H3_NATIVE_SHADOW narrows such cases down).
+// The port also stores the number that the original converts below the caller's stack pointer, in case later code reads
+// that stale stack as an uninitialized local (a port of start_recovery matched call for call but not over a replay;
+// replace.h's H3_NATIVE_SHADOW narrows such cases down). It doesn't store the saved registers.
 //
 // Layouts (retail; MCC's object data is the same 4 bytes earlier):
 //   weapon object data + kWeaponBarrels: kWeaponBarrelCount barrel states of kBarrelBytes; weapon tag (object + item
 //   + weapon parts, guest layout) + kWeaponTagBarrels: the barrels block (count, elements), each element
 //   kBarrelDefinitionBytes.
 
+#include "cseries/ppc_float.h"
+#include "objects/call_helpers.h"
 #include "objects/object_access.h"
 #include "replace.h"
-#include "tags/tags.h"
 
 #include "config/env.h"
 #include "hooks/tick_rate.h"
 
 #include <cmath>
+#include <cstdint>
 #include <cstdio>
-#include <iterator>
 #include <map>
 
 namespace
 {
-    namespace objects = h3::native::objects;
+    using namespace h3::native;
+    using namespace h3::native::objects::call_helpers;
+    using objects::Load16;
+    using objects::Load32;
+    using objects::Load8;
+    using objects::LoadFloat;
+    namespace ppc = cseries::ppc;
     using h3::GuestRef;
-    using h3::native::GuestStores;
-    using h3::native::Run;
 
     // The game's time: +4 how many ticks a second has
     constexpr uint32_t kTlsGameTime = 188;
@@ -96,36 +101,13 @@ namespace
     // Rounds per second at or below this count as none (the original's).
     constexpr float kNoRate = 1e-4f;
 
-    // What the original functions leave on the stack: where in it their registers go, the return address, and a
-    // number on the way
-    constexpr uint32_t kSavedGprBytes = 8;
-    constexpr uint32_t kSavedReturnAddress = 8;
-    constexpr uint32_t kCanFireSavedR22 = 88;
-    constexpr uint32_t kCanFireTemp = 96;
-
-    // H3_CHECK_NATIVE watches output bytes only at plausible addresses (the first guest page is never mapped).
-    constexpr uint32_t kLowestGuestAddress = 0x10000;
-
     // MCC quantizes rates to the original tick rate's whole ticks.
     constexpr float kOriginalTicksPerSecond = 30.0f;
-
-    // Big-endian guest loads.
-    uint8_t Load8(uint32_t address) { return GuestRef<uint8_t>(address); }
-    uint16_t Load16(uint32_t address) { return GuestRef<uint16_t>(address); }
-    int8_t Load8s(uint32_t address) { return int8_t(Load8(address)); }
-    int16_t Load16s(uint32_t address) { return int16_t(Load16(address)); }
-    float LoadFloat(uint32_t address) { return GuestRef<float>(address); }
-
-    // The tag data of a datum, as most of the game finds it: straight from the tag table, without tag_get's checks.
-    uint32_t TagDataUnchecked(uint32_t datum)
-    {
-        return h3::native::tags::TagDataBySlot(datum & 0xFFFF);
-    }
 
     // The game's tick rate (game time globals: 30, or 60 with the 60 Hz mode), as the original reads it.
     uint32_t TicksPerSecond(const PPCContext& ctx)
     {
-        uint32_t gameTime = objects::Load32(objects::Load32(ctx.r13.u32) + kTlsGameTime);
+        uint32_t gameTime = Load32(Load32(ctx.r13.u32) + kTlsGameTime);
         return uint32_t(int32_t(int16_t(Load16(gameTime + kGameTimeTicksPerSecond))));
     }
 
@@ -142,8 +124,8 @@ namespace
         {
             weapon = objects::ObjectData(ctx, weaponIndex);
             state = weapon + kWeaponBarrels + uint32_t(index) * kBarrelBytes;
-            tag = TagDataUnchecked(objects::Load32(weapon));
-            definition = objects::Load32(tag + kWeaponTagBarrelElements) + uint32_t(index) * kBarrelDefinitionBytes;
+            tag = TagData(Load32(weapon));
+            definition = Load32(tag + kWeaponTagBarrelElements) + uint32_t(index) * kBarrelDefinitionBytes;
         }
     };
 
@@ -155,7 +137,7 @@ namespace
         // How fast does it fire? Between a slowest and a fastest rate; some weapons start slowly
         float low = LoadFloat(b.definition + kBarrelDefRoundsPerSecond);
         float high = LoadFloat(b.definition + kBarrelDefRoundsPerSecond + 4);
-        float rate = float(double(high - low) * double(LoadFloat(b.state + kBarrelRateFraction)) + double(low));
+        float rate = float(double(high - low) * Real(b.state + kBarrelRateFraction) + double(low));
         // As fast as it was at 30 ticks per second: round up to whole old ticks
         if (fixes && rate > kNoRate)
             rate = kOriginalTicksPerSecond / std::ceil(kOriginalTicksPerSecond / rate);
@@ -164,7 +146,7 @@ namespace
         // Old alien weapons fire more slowly
         float penalty = LoadFloat(b.tag + kWeaponTagAgeRateOfFirePenalty);
         if (penalty > 0.0f)
-            ticks *= float(double(LoadFloat(b.weapon + kWeaponAge)) * double(penalty) + 1.0);
+            ticks *= float(Real(b.weapon + kWeaponAge) * double(penalty) + 1.0);
         return ticks;
     }
 
@@ -187,8 +169,8 @@ namespace
         static std::map<uint32_t, Counts> counts;
         static std::map<uint32_t, uint32_t> lastRound;  // weapon object -> tick
         static uint32_t windowStart = 0;
-        uint32_t gameTime = objects::Load32(objects::Load32(ctx.r13.u32) + kTlsGameTime);
-        uint32_t tick = objects::Load32(gameTime + kGameTimeTick);
+        uint32_t gameTime = Load32(Load32(ctx.r13.u32) + kTlsGameTime);
+        uint32_t tick = Load32(gameTime + kGameTimeTick);
         // Is this group of seconds over? Then print what was counted, and begin a new one
         uint32_t window = kLogSeconds * TicksPerSecond(ctx);
         if (tick < windowStart || tick >= windowStart + window)
@@ -222,80 +204,66 @@ namespace
         // Nobody holds it
         if (!Load8(b.weapon + kWeaponItemInInventory))
             return false;
-        uint32_t unit = objects::Load32(b.weapon + kWeaponInventoryUnit);
-        if (unit == objects::kNone)
+        uint32_t unit = Load32(b.weapon + kWeaponInventoryUnit);
+        if (unit == kNone)
             return false;
         uint32_t unitData = objects::ObjectData(ctx, unit);
         // What is in the unit's two hands?
         uint32_t wielded[2];
         for (int hand = 0; hand < 2; hand++)
         {
-            int8_t slot = Load8s(unitData + kUnitWieldedSlots[hand]);
-            wielded[hand] = slot == -1 ? objects::kNone : objects::Load32(unitData + objects::kUnitWeapons + uint32_t(slot) * 4);
+            int8_t slot = Byte(unitData + kUnitWieldedSlots[hand]);
+            wielded[hand] = slot == -1 ? kNone : Load32(unitData + objects::kUnitWeapons + uint32_t(slot) * 4);
         }
         // This one is in one hand, so what is in the other?
-        uint32_t other = objects::kNone;
+        uint32_t other = kNone;
         if (weaponIndex == wielded[0])
             other = wielded[1];
         if (weaponIndex == wielded[1])
             other = wielded[0];
-        if (other == objects::kNone)
+        if (other == kNone)
             return false;
         uint32_t otherData = objects::ObjectData(ctx, other);
         // Two different weapons don't take turns
-        if (objects::Load32(otherData) != objects::Load32(b.weapon))
+        if (Load32(otherData) != Load32(b.weapon))
             return false;
         uint32_t partner = otherData + kWeaponBarrels + uint32_t(index) * kBarrelBytes;
-        if (Load8s(partner + kBarrelState) != kBarrelFiring)
+        if (Byte(partner + kBarrelState) != kBarrelFiring)
             return false;
         if (fixes)
-            return Load8s(partner + kBarrelIdleTicks) < h3::hooks::TicksPerOriginalTick();
+            return Byte(partner + kBarrelIdleTicks) < h3::hooks::TicksPerOriginalTick();
         return Load8(partner + kBarrelIdleTicks) == 0;
     }
 }
 
-// Whether a weapon's barrel fires a round in this tick. Also notes extra rounds when it fires more than one in each
-// tick.
-//   In:  r3 weapon; r4 barrel; r5 where to put whether the burst may stop here; r6 where to put whether it has to
-//        stop; r7 where to put whether the barrel is held back
+// Whether a weapon's barrel fires a round in this tick. Also notes extra rounds when it fires more than one in each tick.
+//   In:  r3 weapon; r4 barrel; r5 where to put whether the burst may stop here (byte); r6 where to put whether it has to stop (byte); r7 where to
+//        put whether the barrel is held back (byte)
 //   Out: r3 = 1 or 0
 // (name unconfirmed)
-H3_REPLACE_STORES(8234BF00, weapon_barrel_can_fire, {
-    bool fixes = run == Run::Game && h3::hooks::ContentFixes();
-    uint32_t weaponIndex = ctx.r3.u32;
-    int32_t index = int16_t(ctx.r4.u32);
-    uint32_t burstOk = ctx.r5.u32, burstFull = ctx.r6.u32, held = ctx.r7.u32;
+H3_REPLACE_INT(8234BF00, weapon_barrel_can_fire, {
+    ppc::FlushModeOff flushModeOff(ctx);
+    const bool fixes = h3::hooks::ContentFixes();
+    const uint32_t weaponIndex = ctx.r3.u32;
+    const int32_t index = int16_t(ctx.r4.u32);
+    const uint32_t burstOk = ctx.r5.u32, burstFull = ctx.r6.u32, held = ctx.r7.u32;
     Barrel b(ctx, weaponIndex, index);
-    uint32_t sp = ctx.r1.u32;
-    // Only for the replay check: also compare what is written to these places
-    if (run == Run::Check)
-    {
-        stores.Watch(sp - kCanFireTemp, kCanFireTemp);
-        stores.Watch(b.state, kBarrelBytes);
-        for (uint32_t output : { burstOk, burstFull, held })
-            if (output >= kLowestGuestAddress)
-                stores.Watch(output, 1);
-    }
+    // The original converts two numbers here on its stack, as the ports of other functions do, too
+    const uint32_t convertedAt = ctx.r1.u32 - 96;
 
-    // The original leaves its registers on the stack; so do we
-    const PPCRegister saved[] = { ctx.r22, ctx.r23, ctx.r24, ctx.r25, ctx.r26, ctx.r27, ctx.r28, ctx.r29, ctx.r30, ctx.r31 };
-    for (uint32_t i = 0; i < std::size(saved); i++)
-        stores.Store64(sp - kCanFireSavedR22 + i * kSavedGprBytes, saved[i].u64);
-    stores.Store32(sp - kSavedReturnAddress, uint32_t(ctx.lr));
-
-    bool convertedRate = false;
     // How many ticks from one round to the next?
-    float ticksPerRound = TicksPerRound(ctx, b, fixes, convertedRate);
+    bool convertedRate = false;
+    const float ticksPerRound = TicksPerRound(ctx, b, fixes, convertedRate);
     if (convertedRate)
-        stores.Store64(sp - kCanFireTemp, uint64_t(int64_t(int32_t(TicksPerSecond(ctx)))));
+        Store64(convertedAt, uint64_t(int64_t(int32_t(TicksPerSecond(ctx)))));
 
     // Barrels that wait for the weapon's other barrel.
-    uint32_t flags = objects::Load32(b.definition + kBarrelDefFlags);
+    const uint32_t flags = Load32(b.definition + kBarrelDefFlags);
     bool blocked = false;
     if ((flags & (kCantFireWhenOthersFiring | kCantFireWhenOthersRecovering)) &&
-        int32_t(objects::Load32(b.tag + kWeaponTagBarrelCount)) > 1)
+        int32_t(Load32(b.tag + kWeaponTagBarrelCount)) > 1)
     {
-        int8_t other = Load8s(OtherBarrel(b, index) + kBarrelState);
+        const int8_t other = Byte(OtherBarrel(b, index) + kBarrelState);
         if (other == kBarrelFiring && (flags & kCantFireWhenOthersFiring))
             blocked = true;
         if (other >= kBarrelRecovering && other <= kBarrelRecoveringLast && (flags & kCantFireWhenOthersRecovering))
@@ -305,46 +273,46 @@ H3_REPLACE_STORES(8234BF00, weapon_barrel_can_fire, {
     // A burst's first round fires at once; the next ones once the barrel has idled a round's worth of ticks (with
     // fixes, at least one 30 Hz tick: idle ticks count from 0 the tick after a round).
     bool fire = false;
-    uint16_t shots = Load16(b.state + kBarrelShotsFired);
-    int8_t idle = Load8s(b.state + kBarrelIdleTicks);
+    const uint16_t shots = Load16(b.state + kBarrelShotsFired);
+    const int8_t idle = Byte(b.state + kBarrelIdleTicks);
     if (!blocked && shots != 0)
-        stores.Store64(sp - kCanFireTemp, uint64_t(int64_t(idle)));
+        Store64(convertedAt, uint64_t(int64_t(idle)));
     if (!blocked && (!fixes || idle >= h3::hooks::TicksPerOriginalTick() - 1))
         fire = shots == 0 || !(float(idle) + 1.0f < ticksPerRound);
 
     // Shots per fire: below the minimum the burst can't stop yet; at the maximum it must.
-    int16_t minimum = Load16s(b.definition + kBarrelDefShotsPerFire);
-    int16_t maximum = Load16s(b.definition + kBarrelDefShotsPerFire + 2);
+    const int16_t minimum = Short(b.definition + kBarrelDefShotsPerFire);
+    const int16_t maximum = Short(b.definition + kBarrelDefShotsPerFire + 2);
     if (minimum != 0 && int32_t(shots) < minimum)
     {
-        stores.Store8(burstOk, 0);
-        stores.Store8(burstFull, 0);
+        Store8(burstOk, 0);
+        Store8(burstFull, 0);
     }
     // The burst is complete: no more shots until the trigger is pulled again
     else if (maximum != 0 && int32_t(shots) >= maximum)
     {
         fire = false;
-        stores.Store8(burstOk, 0);
-        stores.Store8(burstFull, 1);
+        Store8(burstOk, 0);
+        Store8(burstFull, 1);
     }
     else
     {
-        stores.Store8(burstOk, 1);
-        stores.Store8(burstFull, 0);
+        Store8(burstOk, 1);
+        Store8(burstFull, 0);
     }
     // Something holds it back
     if (Load16(b.state + kBarrelFlags) & kBarrelHeld)
     {
         fire = false;
-        stores.Store8(burstFull, 1);
-        stores.Store8(held, 1);
+        Store8(burstFull, 1);
+        Store8(held, 1);
     }
     // The weapon can't fire at all
     if (fire && (Load16(b.weapon + kWeaponObjectFlags) & kWeaponCannotFire))
     {
         fire = false;
-        stores.Store8(burstOk, 1);
-        stores.Store8(burstFull, 0);
+        Store8(burstOk, 1);
+        Store8(burstFull, 0);
     }
     // With a weapon in each hand the two take turns
     if (fire && DualPartnerJustFired(ctx, weaponIndex, b, index, fixes))
@@ -352,17 +320,20 @@ H3_REPLACE_STORES(8234BF00, weapon_barrel_can_fire, {
 
     // Rates over one round per tick: the extra rounds accumulate.
     if (fire && ticksPerRound < 1.0f && ticksPerRound > kNoRate)
-        stores.StoreFloat(b.state + kBarrelBonusRounds, 1.0f / ticksPerRound + LoadFloat(b.state + kBarrelBonusRounds));
-    if (fire && run == Run::Game)
-        LogRound(ctx, objects::Load32(b.weapon), weaponIndex);
+        StoreFloat(b.state + kBarrelBonusRounds, 1.0f / ticksPerRound + LoadFloat(b.state + kBarrelBonusRounds));
+    if (fire)
+        LogRound(ctx, Load32(b.weapon), weaponIndex);
     return uint32_t(fire);
 })
+
+PPC_FUNC_IMPL(__imp__sub_82100858);
 
 // weapon_barrel_start_recovery: after a burst a barrel has to rest. The definition says how long; what is left of a
 // tick is kept for the next time. With the repair for 60 ticks per second, it rests at least as long as one of the
 // console's ticks (1/30 of a second). The original does the work, and the repair only makes the time longer
 // afterwards. (A version of our own was the same call by call, but not over a whole film)
-PPC_FUNC_IMPL(__imp__sub_82100858);
+//   In:  r3 weapon, r4 which of its barrels
+//   Out: the barrel's timer, in ticks
 PPC_FUNC(sub_82100858)
 {
     // At the original speed nothing has to be changed
@@ -377,6 +348,6 @@ PPC_FUNC(sub_82100858)
     __imp__sub_82100858(ctx, base);
     Barrel b(ctx, weaponIndex, index);
     int16_t minimum = int16_t(h3::hooks::TicksPerOriginalTick());
-    if (Load16s(b.state + kBarrelTimer) < minimum)
+    if (Short(b.state + kBarrelTimer) < minimum)
         GuestRef<uint16_t>(b.state + kBarrelTimer) = uint16_t(minimum);
 }

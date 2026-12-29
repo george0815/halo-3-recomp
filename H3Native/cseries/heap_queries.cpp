@@ -9,17 +9,18 @@
 #include "game/game_state_layout.h"
 #include "objects/object_reads.h"
 #include "replace.h"
+#include "types/variables_program.h"
 
 #include <cstdint>
 #include <optional>
 
 namespace
 {
+    using namespace h3::native::vars;
     namespace objects = h3::native::objects;
     namespace tls = h3::native::game::tls;
     using objects::Load32;
 
-    constexpr uint32_t kHeapDescriptors = 0x8294A504;  // the descriptions of the heaps (pieces of memory to give out), 3208 bytes each
     constexpr uint32_t kHeapDescriptorBytes = 3208;
     constexpr uint32_t kRingPosition = 76;   // s32
     constexpr uint32_t kRingCount = 108;     // s32
@@ -52,7 +53,7 @@ namespace
         if (objects::TlsSlot(ctx, tls::kHeapBases + heap * 4) == 0)
             // Each heap's descriptor is 3208 bytes, so this is where number `heap` starts
             return false;
-        return !CurrentLockOwnedByThread(ctx, kHeapDescriptors + heap * kHeapDescriptorBytes);
+        return !CurrentLockOwnedByThread(ctx, kHeldStates + heap * kHeapDescriptorBytes);
     }
 }
 

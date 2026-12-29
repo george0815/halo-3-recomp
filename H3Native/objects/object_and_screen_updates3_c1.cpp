@@ -6,40 +6,46 @@
 #include "cseries/ppc_float.h"
 #include "game/game_state_layout.h"
 #include "guest_call.h"
+#include "interface/widget_kinds.h"
 #include "objects/object_reads.h"
 #include "replace.h"
 #include "types/string_names.h"
+#include "types/variables_films.h"
+#include "types/variables_levels.h"
+#include "types/variables_menus.h"
 
 #include <cstdint>
 #include <optional>
 
+namespace widgets = h3::native::interface::widgets;  // the kinds of the parts of a menu page
 namespace names = h3::native::names;  // the game's own names for parts, animations and values
 
-PPC_EXTERN_FUNC(sub_82082070);  // csstrncpy
-PPC_EXTERN_FUNC(sub_82084740);  // data_iterator_next
-PPC_EXTERN_FUNC(sub_82088DF8);
-PPC_EXTERN_FUNC(sub_82088EF8);
-PPC_EXTERN_FUNC(sub_8208A4C8);
-PPC_EXTERN_FUNC(sub_8208A588);
-PPC_EXTERN_FUNC(sub_8208AA70);
-PPC_EXTERN_FUNC(sub_8208B288);
-PPC_EXTERN_FUNC(sub_8208E2A8);
-PPC_EXTERN_FUNC(sub_8208FCD0);  // string_begins_with
-PPC_EXTERN_FUNC(sub_8208FD80);  // string_copy_part
-PPC_EXTERN_FUNC(sub_820E61D0);
-PPC_EXTERN_FUNC(sub_82112470);  // object_is_affected_by_phantom_volumes
-PPC_EXTERN_FUNC(sub_82147618);  // device_begin_command_part
-PPC_EXTERN_FUNC(sub_82189498);
-PPC_EXTERN_FUNC(sub_821AAF98);  // string_length_256
-PPC_EXTERN_FUNC(sub_821BB730);  // object_physics_body_create
-PPC_EXTERN_FUNC(sub_821BB950);
-PPC_EXTERN_FUNC(sub_82278020);
-PPC_EXTERN_FUNC(sub_8248BFA0);  // widget_find_child
-PPC_EXTERN_FUNC(sub_8254CA40);
-PPC_EXTERN_FUNC(sub_8258E5C0);  // memset
+H3_GAME_FUNCTION(82082070, csstrncpy);
+H3_GAME_FUNCTION(82084740, data_iterator_next);
+H3_GAME_FUNCTION(82088DF8, upload_buffer_end_use);
+H3_GAME_FUNCTION(82088EF8, resource_list_release);
+H3_GAME_FUNCTION(8208A4C8, user_is_signed_in);
+H3_GAME_FUNCTION(8208A588, controller_get_sign_in_state);
+H3_GAME_FUNCTION(8208AA70, network_get_cable_state);
+H3_GAME_FUNCTION(8208B288, menu_page_find_for_controller);
+H3_GAME_FUNCTION(8208E2A8, music_game_may_play);
+H3_GAME_FUNCTION(8208FCD0, string_begins_with);
+H3_GAME_FUNCTION(8208FD80, string_copy_part);
+H3_GAME_FUNCTION(820E61D0, unit_state_ask_at_32);
+H3_GAME_FUNCTION(82112470, object_is_affected_by_phantom_volumes);
+H3_GAME_FUNCTION(82147618, device_begin_command_part);
+H3_GAME_FUNCTION(82189498, text_drawer_prepare);
+H3_GAME_FUNCTION(821AAF98, string_length_256);
+H3_GAME_FUNCTION(821BB730, object_physics_body_create);
+H3_GAME_FUNCTION(821BB950, object_and_attached_create_bodies);
+H3_GAME_FUNCTION(82278020, game_engine_teams_are_enemies);
+H3_GAME_FUNCTION(8248BFA0, widget_find_child);
+H3_GAME_FUNCTION(8254CA40, squad_update_state);
+H3_GAME_FUNCTION(8258E5C0, memory_fill);  // memset
 
 namespace
 {
+    using namespace h3::native::vars;
     namespace objects = h3::native::objects;
     namespace ppc = h3::native::cseries::ppc;
     namespace tls = h3::native::game::tls;
@@ -77,7 +83,7 @@ H3_REPLACE_INT(82098870, players_count_active, {
     Store32(iterator, objects::TlsSlot(ctx, tls::kPlayers));
     Store32(iterator + 4, kNone);
     Store32(iterator + 8, kNone);
-    while (uint32_t player = Call(ctx, base, sub_82084740, iterator))
+    while (uint32_t player = Call(ctx, base, data_iterator_next, iterator))
         // Flag 1 on and flag 2 off: is in the game and hasn't left
         if ((Load32(player + 4) & 3) == 1)
             count++;
@@ -92,7 +98,7 @@ H3_REPLACE_INT(82192118, render_object_list_constructor, {
     uint32_t list = ctx.r3.u32;
     // First the general kind of list; then the address of this kind's functions (its C++ vtable). That is how C++
     // builds objects
-    Call(ctx, base, sub_82189498, list);
+    Call(ctx, base, text_drawer_prepare, list);
     Store32(list, 0x8204AE74);  // its functions
     // Everything starts empty
     for (uint32_t offset : { 256u, 260u, 264u, 268u, 284u, 288u, 2084u })
@@ -101,19 +107,20 @@ H3_REPLACE_INT(82192118, render_object_list_constructor, {
     Store32(list + 272, Load32(kOne));
     Store32(list + 280, kNone);
     // The entries themselves
-    Call(ctx, base, sub_8258E5C0, list + 292, 0u, 1792u);
+    Call(ctx, base, memory_fill, list + 292, 0u, 1792u);
     return list;
 })
 
-// Whether the game takes input from the controllers now.
+// Tells whether this console can use the online service: its network cable is plugged in, somebody is signed in to the service, and the
+// service has answered.
 //   In:  nothing
 //   Out: r3 = 1 or 0
 // (name unconfirmed)
-H3_REPLACE_INT(8208A9D8, controller_input_allowed, {
-    bool online = Call(ctx, base, sub_8208AA70) != 0, signedIn = Load8(0x83142A68 + 204) != 0;
+H3_REPLACE_INT(8208A9D8, console_is_online, {
+    bool online = Call(ctx, base, network_get_cable_state) != 0, signedIn = Load8(kMenuMessages + 204) != 0;
     // Is anybody signed in? State 2 is signed in to Xbox Live
     for (uint32_t i = 0; !signedIn && i < 4; i++)
-        signedIn = Call(ctx, base, sub_8208A588, i) == 2;
+        signedIn = Call(ctx, base, controller_get_sign_in_state, i) == 2;
     return online && signedIn && Load8(0x828086B6) != 0 ? 1 : 0;
 })
 
@@ -125,18 +132,18 @@ H3_REPLACE_INT(8208FC38, path_make_short, {
     uint32_t path = ctx.r3.u32, out = ctx.r4.u32;
     GuestFrame buffer(ctx, base, 544);
     uint32_t text = buffer.Address(0), copy = buffer.Address(256);
-    Call(ctx, base, sub_82082070, text, path, 256u);
+    Call(ctx, base, csstrncpy, text, path, 256u);
     // A copy can be cut off, so put a 0 at its end
     Store8(text + 255, 0);
     // It begins with it: copy what comes after the 8 letters
-    if (Truth(Call(ctx, base, sub_8208FCD0, text, 0x82000E0Cu)))
+    if (Truth(Call(ctx, base, string_begins_with, text, 0x82000E0Cu)))
     {
-        Call(ctx, base, sub_82082070, copy, path, 256u);
+        Call(ctx, base, csstrncpy, copy, path, 256u);
         Store8(copy + 255, 0);
-        uint32_t length = Call(ctx, base, sub_821AAF98, text);
-        Call(ctx, base, sub_8208FD80, copy, 8u, length - 8, text);
+        uint32_t length = Call(ctx, base, string_length_256, text);
+        Call(ctx, base, string_copy_part, copy, 8u, length - 8, text);
     }
-    uint32_t result = Call(ctx, base, sub_82082070, out, text, 80u);
+    uint32_t result = Call(ctx, base, csstrncpy, out, text, 80u);
     Store8(out + 79, 0);
     return result;
 })
@@ -150,7 +157,7 @@ H3_REPLACE_INT(8209C9F8, teams_are_enemies, {
     uint32_t mode = Load32(objects::TlsSlot(ctx, tls::kGameGlobals) + 16);
     // In multiplayer the kind of game decides
     if (mode == 2)
-        return Call(ctx, base, sub_82278020, a, b);
+        return Call(ctx, base, game_engine_teams_are_enemies, a, b);
     // One's own team never is
     if (a == b)
         return 0;
@@ -160,7 +167,7 @@ H3_REPLACE_INT(8209C9F8, teams_are_enemies, {
     // In the campaign there is a table with one bit for each pair of 16 teams. The bit says that they are friends,
     // so turn it round (^ 1)
     uint32_t bit = a * 16 + b;
-    return (Load32(objects::TlsSlot(ctx, 276) + (bit / 32 + 89) * 4) >> (bit % 32) & 1) ^ 1;
+    return (Load32(objects::TlsSlot(ctx, tls::kAllegiances) + (bit / 32 + 89) * 4) >> (bit % 32) & 1) ^ 1;
 })
 
 // Lets new characters appear for each squad that is waiting for them.
@@ -181,13 +188,13 @@ H3_REPLACE_INT(820A9A98, squads_update_spawning, {
     // Ask again each time: something in the loop can switch the AI off
     while (Load8(objects::TlsSlot(ctx, tls::kAiGlobals) + 1) != 0)
     {
-        uint32_t squad = Call(ctx, base, sub_82084740, iterator);
+        uint32_t squad = Call(ctx, base, data_iterator_next, iterator);
         result = Load32(iterator + 4) & 0xFFFF;
         if (squad == 0)
             break;
         // This squad is waiting
         if ((Load16(squad + 2) & 0x100) != 0)
-            result = Call(ctx, base, sub_8254CA40, result);
+            result = Call(ctx, base, squad_update_state, result);
     }
     return result;
 })
@@ -203,10 +210,10 @@ H3_REPLACE_INT(821BBD00, object_reconnect_physics, {
     if (!Truth(ctx.r5.u32) && (Load8(header + 2) & 1) == 0)
         return object;
     // Does this kind of object take part in physics at all?
-    uint32_t result = Call(ctx, base, sub_82112470, object, Load32(Load32(header + 12)));
-    if (!Truth(result))
-        return result;
-    return tree ? Call(ctx, base, sub_821BB950, object) : Call(ctx, base, sub_821BB730, object);
+    uint32_t isAffectedByPhantomVolumes = Call(ctx, base, object_is_affected_by_phantom_volumes, object, Load32(Load32(header + 12)));
+    if (!Truth(isAffectedByPhantomVolumes))
+        return isAffectedByPhantomVolumes;
+    return tree ? Call(ctx, base, object_and_attached_create_bodies, object) : Call(ctx, base, object_physics_body_create, object);
 })
 
 // Finds the user who plays with a controller.
@@ -218,27 +225,26 @@ H3_REPLACE_INT(8208B0E8, signed_in_user_find, {
     for (uint32_t i = 0; controller != kNone && i < 4; i++)
     {
         // Four users with 2512 bytes each
-        uint32_t user = 0x831401E8 + i * 2512;
+        uint32_t user = kConsoleUsers + i * 2512;
         // Is there anybody?
-        bool present = Truth(Call(ctx, base, sub_8208A4C8, user)) || (Load16(user) & 4) != 0;
+        bool present = Truth(Call(ctx, base, user_is_signed_in, user)) || (Load16(user) & 4) != 0;
         if (present && uint32_t(Short(user + 2)) == controller)
             return i;
     }
     return kNone;
 })
 
-// Whether nothing is being read from or written to the player's storage.
+// Whether the player hears their own music, which they have chosen in the console's menu. The game must be silent with its own music then.
 //   In:  nothing
-//   Out: r3 = 1 or 0
+//   Out: r3 = 1 if the system says that the game has no right to play music (and none of the game's short films runs), else 0
 // (name unconfirmed)
-H3_REPLACE_INT(8208E208, storage_is_idle, {
-    constexpr uint32_t kFlags = 0x829E7980;  // whether something waits to be saved
+H3_REPLACE_INT(8208E208, user_plays_own_music, {
     GuestFrame buffer(ctx, base, 32);
     Store32(buffer.Address(0), 0);
-    if (Call(ctx, base, sub_8208E2A8, buffer.Address(0)) != 0 || Load32(buffer.Address(0)) != 0)
+    if (Call(ctx, base, music_game_may_play, buffer.Address(0)) != 0 || Load32(buffer.Address(0)) != 0)
         return 0;
-    // Both flags together mean that something waits
-    return Load8(kFlags + 1) != 0 && Load8(kFlags) != 0 ? 0 : 1;
+    // While one of the game's short films runs (both flags are set), its sound goes first
+    return Load8(kMovieRuns + 1) != 0 && Load8(kMovieRuns) != 0 ? 0 : 1;
 })
 
 // Tells the GPU how to store depth for a format.
@@ -251,7 +257,7 @@ H3_REPLACE_INT(82193660, device_write_depth_state, {
     bool special = ctx.r4.u32 == 0x28280136;
     // The buffer is full: hand it to the GPU and start a new one
     if (out > Load32(device + 56))
-        out = result = Call(ctx, base, sub_82147618, device);
+        out = result = Call(ctx, base, device_begin_command_part, device);
     // A command (0xC0022100) that changes some bits of register 6209 (`and` with the first number, then `or`), and a
     // plain write to register 6448
     for (uint32_t word : { 0xC0022100u, 6209u, uint32_t(-1793), special ? 0x100u : 0u, 6448u, special ? 3u : 0u })
@@ -269,13 +275,13 @@ H3_REPLACE_INT(82088D50, thread_scratch_release, {
     if (Load32(state) != 1)
         return state;
     // Every thread has 256 bytes of its own
-    uint32_t result = Call(ctx, base, sub_8258E5C0, 0x827CF608 + objects::TlsSlot(ctx, tls::kThreadIndex) * 256, 0u, 256u);
-    uint32_t globals = Load32(0x8274B898 + 8);
+    uint32_t result = Call(ctx, base, memory_fill, kStructureTable + objects::TlsSlot(ctx, tls::kThreadIndex) * 256, 0u, 256u);
+    uint32_t globals = Load32(kResourceStore + 8);
     // There is a cache: give the entry back that this thread held
     if (Load32(globals + 40) != kNone)
     {
-        uint32_t cache = globals + 0x30000 - 20448, entry = Call(ctx, base, sub_82088DF8, cache, 0u);
-        result = Call(ctx, base, sub_82088EF8, Load32(cache + 100), entry);
+        uint32_t cache = globals + 0x30000 - 20448, entry = Call(ctx, base, upload_buffer_end_use, cache, 0u);
+        result = Call(ctx, base, resource_list_release, Load32(cache + 100), entry);
     }
     Store32(state, 0);
     return result;
@@ -292,7 +298,7 @@ H3_REPLACE_INT(821BA488, object_can_be_reset, {
         return 0;
     // A biped with flag 4 has to pass one more test
     if (type == 0 && (Load32(Load32(header + 12) + 276) & 4) != 0)
-        return uint16_t(Call(ctx, base, sub_820E61D0, object)) == 0 ? 1 : 0;
+        return uint16_t(Call(ctx, base, unit_state_ask_at_32, object)) == 0 ? 1 : 0;
     return 1;
 })
 
@@ -305,11 +311,11 @@ H3_REPLACE_INT(8208B1E0, controller_update_look_setting, {
     if (user > 3 && user != 255)
         return user;
     // Find the player's menu, then the widget 669 in it, and take its value. Without them it is 0
-    uint32_t result = Call(ctx, base, sub_8208B288, user);
-    if (result != 0)
-        result = Call(ctx, base, sub_8248BFA0, result, 0u, names::kTitle);
-    if (result != 0)
-        value = Load32(result + 112);
+    uint32_t foundForController = Call(ctx, base, menu_page_find_for_controller, user);
+    if (foundForController != 0)
+        foundForController = Call(ctx, base, widget_find_child, foundForController, widgets::kText, names::kTitle);
+    if (foundForController != 0)
+        value = Load32(foundForController + 112);
     Store32(0x828C4934 + (user == 255 ? 4 : user) * 4, value);
-    return result;
+    return foundForController;
 })

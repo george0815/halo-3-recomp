@@ -1,31 +1,35 @@
-// Turning numbers into other kinds of numbers: floats into few bits and back, colours, and the curves that tags
+// Turning numbers into other kinds of numbers: floats into few bits and back, colors, and the curves that tags
 // use for lights and effects (docs/ROADMAP.md 6.2).
 //
 // The results have to match the console to the last digit, so every step goes through Single(), which rounds to a
 // float. H3Native/README.md explains how to read these functions; names are guesses.
 
-#include "objects/object_reads.h"
+#include "cseries/ppc_float.h"
+#include "objects/call_helpers.h"
 #include "replace.h"
+#include "types/variables_program.h"
+#include "types/variables_sound.h"
 
 #include <climits>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
-#include <optional>
 
 namespace
 {
-    namespace objects = h3::native::objects;
-    using objects::Single;
+    using namespace h3::native;
+    using namespace h3::native::objects::call_helpers;
+    using h3::native::objects::Load32;
+    using h3::native::objects::Load8;
+    using h3::native::objects::LoadS16;
+    using h3::native::objects::ShiftBit;
+    using h3::native::objects::Single;
+    using h3::native::objects::TruncateToInt32;
+    namespace ppc = cseries::ppc;
+    using namespace h3::native::vars;
 
-    constexpr uint32_t kRealOne = 0x820221FC;  // 1.0
-    constexpr uint32_t kRealZero = 0x8202251C;  // 0.0
     constexpr uint32_t kReal255 = 0x82000A2C;  // 255.0
-    constexpr uint32_t kShortScaleFlags = 0x827C88A4;  // whether that factor is worked out
-    constexpr uint32_t kShortScale = 0x827C8888;  // a factor, worked out the first time
-
-    // Reads a float from the game's memory
-    double Real(uint32_t address) { return double(objects::LoadFloat(address)); }
+    constexpr uint32_t kShortScaleValue = 0x82000A04;  // 1 / 8192
 }
 
 // Turns a small whole number from a network message or film back into a float (see real_quantize).
@@ -34,9 +38,10 @@ namespace
 //   Out: f1 the float
 // (name unconfirmed)
 H3_REPLACE_FLOAT(820A31C8, real_dequantize, {
-    int32_t value = ctx.r3.s32;
+    ppc::FlushModeOff flushModeOff(ctx);
+    const int32_t value = ctx.r3.s32;
     // With n bits there are 2 to the power n numbers, so one less than that many steps between them
-    int32_t steps = int32_t(objects::ShiftBit(ctx.r6.u32) - 1);
+    int32_t steps = int32_t(ShiftBit(ctx.r6.u32) - 1);
     // Take one step off if needed, so the number of steps is even and the middle is exactly one of them
     if ((ctx.r7.u32 & 0xFF) != 0)
         steps -= steps % 2;
@@ -46,8 +51,8 @@ H3_REPLACE_FLOAT(820A31C8, real_dequantize, {
     if (!(value < steps))
         return float(ctx.f2.f64);
     // Mix the two ends: the further along, the more of the highest and the less of the lowest
-    double high = double(value) * ctx.f2.f64;
-    double sum = double(int32_t(uint32_t(steps) - uint32_t(value))) * ctx.f1.f64 + high;
+    const double high = double(value) * ctx.f2.f64;
+    const double sum = double(int32_t(uint32_t(steps) - uint32_t(value))) * ctx.f1.f64 + high;
     return float(sum / double(steps));
 })
 
@@ -56,12 +61,16 @@ H3_REPLACE_FLOAT(820A31C8, real_dequantize, {
 //   Out: f1 the float
 // (name unconfirmed)
 H3_REPLACE_FLOAT(820E6368, short_to_real_scaled, {
-    // The scale is set the first time it is needed. The original function does that
-    if ((objects::Load32(kShortScaleFlags) & 1) == 0)
-        return std::nullopt;
-    double scale = Real(kShortScale);
+    ppc::FlushModeOff flushModeOff(ctx);
+    // The scale is set the first time it is needed
+    if ((Load32(kShortScaleGuard) & 1) == 0)
+    {
+        Store32(kShortScaleGuard, Load32(kShortScaleGuard) | 1);
+        Store32(kShortScale, Load32(kShortScaleValue));
+    }
+    const double scale = Real(kShortScale);
     // Turn it into a float first, then multiply, with a rounding after each as in the original
-    double value = double(float(double(objects::LoadS16(ctx.r3.u32))));
+    const double value = double(float(double(LoadS16(ctx.r3.u32))));
     return float(value * scale);
 })
 
@@ -70,41 +79,40 @@ H3_REPLACE_FLOAT(820E6368, short_to_real_scaled, {
 //   Out: f1 the value; f1 unchanged for a function that isn't linear
 // (name unconfirmed)
 H3_REPLACE_FLOAT(820EAA18, function_interpolate_linear, {
-    uint32_t definition = objects::Load32(ctx.r3.u32 + 12);
+    ppc::FlushModeOff flushModeOff(ctx);
+    const uint32_t definition = Load32(ctx.r3.u32 + 12);
     double t = ctx.f1.f64;
     // Another kind of function: give f1 back as it is
-    if (objects::Load8(definition + 2) != 0)
+    if (Load8(definition + 2) != 0)
         return float(t);
     // The value at 0 and the value at 1
-    double low = Real(definition + 4), high = Real(definition + 8);
+    const double low = Real(definition + 4), high = Real(definition + 8);
     // Flag bit 2: don't go past either end
-    if ((objects::Load8(definition + 1) & 4) != 0)
+    if ((Load8(definition + 1) & 4) != 0)
     {
-        double zero = Real(kRealZero), one = Real(kRealOne);
+        const double zero = Real(kZero), one = Real(kOne);
         t = t > zero ? (t >= one ? one : t) : zero;
     }
     // From the first value, go `t` of the way to the second
-    double range = Single(high - low);
-    double result = Single(range * t + low);
-    // Not a number: let the original function handle it
-    if (std::isnan(result))
-        return std::nullopt;
+    const double range = Single(high - low);
+    const double result = Single(range * t + low);
     return float(result);
 })
 
-// Turns a colour from four floats (0 to 1) into four bytes (0 to 255) in one word.
+// Turns a color from four floats (0 to 1) into four bytes (0 to 255) in one word.
 //   In:  r3 {alpha, red, green, blue}
-//   Out: r3 = the colour, alpha in the top byte
+//   Out: r3 = the color, alpha in the top byte
 // (name unconfirmed)
 H3_REPLACE_INT(8218B4D0, real_argb_color_to_pixel32, {
-    uint32_t color = ctx.r3.u32;
-    double scale = Real(kReal255);
+    ppc::FlushModeOff flushModeOff(ctx);
+    const uint32_t color = ctx.r3.u32;
+    const double scale = Real(kReal255);
     uint32_t result = 0;
     for (uint32_t i = 0; i < 4; i++)
     {
         // Times 255, dropping what comes after the point
-        uint32_t component = uint32_t(objects::TruncateToInt32(Single(Real(color + i * 4) * scale)));
-        // Push the colours so far up by one byte and put this one at the bottom
+        const uint32_t component = uint32_t(TruncateToInt32(Single(Real(color + i * 4) * scale)));
+        // Push the colors so far up by one byte and put this one at the bottom
         result = i == 0 ? component : (result << 8) | component;
     }
     return result;
@@ -117,22 +125,22 @@ H3_REPLACE_INT(8218B4D0, real_argb_color_to_pixel32, {
 //   Out: r3 = the step
 // (name unconfirmed)
 H3_REPLACE_INT(820A2B80, real_quantize, {
-    constexpr uint32_t kRealHalf = 0x82022DC0;  // 0.5
+    ppc::FlushModeOff flushModeOff(ctx);
     // With n bits there are 2 to the power n numbers, so one less than that many steps between them
-    int32_t steps = int32_t(objects::ShiftBit(ctx.r6.u32 & 0x3F) - 1);
+    int32_t steps = int32_t(ShiftBit(ctx.r6.u32 & 0x3F) - 1);
     // Take one step off if needed, so the number of steps is even and the middle is exactly one of them
     if ((ctx.r7.u32 & 0xFF) != 0)
         steps -= steps % 2;
-    double value = ctx.f1.f64, low = ctx.f2.f64, high = ctx.f3.f64;
+    const double value = ctx.f1.f64, low = ctx.f2.f64, high = ctx.f3.f64;
     // How large one step is, and how many of them fit between the lowest value and ours
-    double range = Single(high - low);
-    double offset = Single(value - low);
-    double count = Single(double(int64_t(steps)));
-    double step = Single(range / count);
+    const double range = Single(high - low);
+    const double offset = Single(value - low);
+    const double count = Single(double(int64_t(steps)));
+    const double step = Single(range / count);
     double scaled = Single(offset / step);
     // Adding a half before dropping what comes after the point gives the nearest step
-    scaled = Single(scaled + Real(kRealHalf));
-    int32_t result = objects::TruncateToInt32(scaled);
+    scaled = Single(scaled + Real(kHalf));
+    const int32_t result = TruncateToInt32(scaled);
     // The caller doesn't mind if a value close to an end becomes that end
     if ((ctx.r8.u32 & 0xFF) == 0)
         return uint32_t(result);
@@ -159,19 +167,13 @@ namespace
     {
         return value > double(LLONG_MAX) ? LLONG_MAX : simde_mm_cvtsd_si64(simde_mm_load_sd(&value));
     }
-    // The same with 32 bits, cut off
-    int32_t TruncateToInt32(double value)
-    {
-        return value > double(INT_MAX) ? INT_MAX : simde_mm_cvttsd_si32(simde_mm_load_sd(&value));
-    }
 
     constexpr uint32_t kRealOver255 = 0x82039294;  // 1 / 255
     constexpr uint32_t kRealThreeQuarters = 0x82022B14;  // 0.75
     constexpr uint32_t kRealQuarter = 0x82033BC0;  // 0.25
-    constexpr uint32_t kRealOneHalf = 0x82022DC0;  // 0.5
 
     // A byte of the table, as a number from 0 to 1
-    double TableReal(uint32_t address) { return Single(Single(double(objects::Load8(address))) * Real(kRealOver255)); }
+    double TableReal(uint32_t address) { return Single(Single(double(Load8(address))) * Real(kRealOver255)); }
 }
 
 // Gives the value of a function that repeats, such as a wave, a flicker or a slide. Lights and effects use them.
@@ -179,35 +181,31 @@ namespace
 //   Out: f1 the value, 0 to 1, from a table made beforehand
 // (name unconfirmed)
 H3_REPLACE_FLOAT(821169F0, periodic_function_evaluate, {
+    ppc::FlushModeOff flushModeOff(ctx);
     constexpr uint32_t kScale = 0x82000A64;  // 36.57143
     constexpr uint32_t kTables = 0x827460B8;  // tables of waves, 1024 bytes for each
-    int32_t function = int16_t(ctx.r3.u16);
-    double one = Real(kRealOne);
+    const int32_t function = int16_t(ctx.r3.u16);
+    const double one = Real(kOne);
     // Function 0 doesn't move
     if (function == 0)
         return float(one);
     // The table's 1024 places are for a time of 28
-    double scaled = Single(ctx.f1.f64 * Real(kScale));
+    const double scaled = Single(ctx.f1.f64 * Real(kScale));
     // Each function has a table of 1024 bytes, one after the other (<< 10 is times 1024)
-    uint32_t table = (uint32_t(function) << 10) + kTables;
-    uint8_t low = uint8_t(function);
+    const uint32_t table = (uint32_t(function) << 10) + kTables;
+    const uint8_t low = uint8_t(function);
     // 0xC0 has bits 6 and 7 on: functions 6 and 7 rise slowly and then jump back to 0
-    bool wraps = (((low & 0x20) != 0 ? 0u : (1u << (low & 0x3F))) & 0xC0) != 0;
+    const bool wraps = (((low & 0x20) != 0 ? 0u : (1u << (low & 0x3F))) & 0xC0) != 0;
     // Split the place into a whole number and what is left
-    double fraction = Single(scaled - double(TruncateToInt64(scaled)));
-    double whole = Single(scaled - fraction);
-    int32_t index = TruncateToInt32(Single(whole + Real(kRealOneHalf)));
+    const double fraction = Single(scaled - double(TruncateToInt64(scaled)));
+    const double whole = Single(scaled - fraction);
+    const int32_t index = TruncateToInt32(Single(whole + Real(kHalf)));
     // The two places in the table around it. & 0x3FF starts again after 1023, because the function repeats
-    uint32_t i0 = uint32_t(index) & 0x3FF, i1 = (i0 + 1) & 0x3FF;
+    const uint32_t i0 = uint32_t(index) & 0x3FF, i1 = (i0 + 1) & 0x3FF;
     double a = TableReal(table + i0), b = TableReal(table + i1);
     double result;
     // Mix the two by how close each is
-    if (!wraps)
-    {
-        double rest = Single(one - fraction);
-        result = Single(rest * a + Single(b * fraction));
-    }
-    else
+    if (wraps)
     {
         // Between a high value and a low one, the function is just jumping back. Mixing those would give a wrong
         // value in the middle, so pretend that the second one is above 1, and take the 1 off again at the end
@@ -218,9 +216,11 @@ H3_REPLACE_FLOAT(821169F0, periodic_function_evaluate, {
         if (result > one)
             result = Single(result - one);
     }
-    // Not a number: let the original function handle it
-    if (std::isnan(result))
-        return std::nullopt;
+    else
+    {
+        double rest = Single(one - fraction);
+        result = Single(rest * a + Single(b * fraction));
+    }
     return float(result);
 })
 
@@ -228,11 +228,11 @@ H3_REPLACE_FLOAT(821169F0, periodic_function_evaluate, {
 //   In:  r3 which kind; 0 is the straight line; f1 how far in time, 0 to 1
 //   Out: f1 how far the change is, 0 to 1, from a table made beforehand
 // (name unconfirmed)
-H3_REPLACE_FLOAT(8209B150, transition_function_evaluate, {
+H3_REPLACE_DOUBLE(8209B150, transition_function_evaluate, {
+    ppc::FlushModeOff flushModeOff(ctx);
     constexpr uint32_t kScale = 0x82000A9C;  // 1023.0
     constexpr uint32_t kBias = 0x82022DBC;  // 0.1
-    constexpr uint32_t kTables = 0x827490B8;  // tables of ways to go from 0 to 1, 1024 bytes for each
-    double zero = Real(kRealZero), one = Real(kRealOne);
+    const double zero = Real(kZero), one = Real(kOne);
     double t = ctx.f1.f64;
     // Keep the time between 0 and 1
     if (t < zero)
@@ -240,41 +240,34 @@ H3_REPLACE_FLOAT(8209B150, transition_function_evaluate, {
     else if (t > one)
         t = one;
     // Kind 0 is the straight line: the answer is the time itself
-    int32_t function = int16_t(ctx.r3.u16);
+    const int32_t function = int16_t(ctx.r3.u16);
     if (function == 0)
-    {
-        // f1 = the clamped input as a double: only a float-exact one fits.
-        if (std::isnan(t) || double(float(t)) != t)
-            return std::nullopt;
-        return float(t);
-    }
+        return t;
     // Each kind has a table of 1024 bytes, one after the other (<< 10 is times 1024)
-    uint32_t table = (uint32_t(function) << 10) + kTables;
+    const uint32_t table = (uint32_t(function) << 10) + kTransitionTables;
     // Where in the table that is. The original finds the place by taking off 0.1, adding 0.5 and dropping what comes
     // after the point
-    double scaled = Single(t * Real(kScale));
-    double biased = Single(Single(scaled - Real(kBias)) + Real(kRealOneHalf));
-    int32_t index = int16_t(uint16_t(TruncateToInt32(biased)));
+    const double scaled = Single(t * Real(kScale));
+    const double biased = Single(Single(scaled - Real(kBias)) + Real(kHalf));
+    const int32_t index = int16_t(uint16_t(TruncateToInt32(biased)));
     // How far it is to the next place
-    double fraction = Single(scaled - double(TruncateToInt64(scaled)));
+    const double fraction = Single(scaled - double(TruncateToInt64(scaled)));
     double value;
     // The last place has no next one
     if (index == 1023)
         value = TableReal(table + 1023);
     else
     {
-        uint32_t at = uint32_t(index) + table;
+        const uint32_t at = uint32_t(index) + table;
         // Mix the two places around it by how close each is
-        double rest = Single(one - fraction);
-        double a = TableReal(at), b = TableReal(at + 1);
+        const double rest = Single(one - fraction);
+        const double a = TableReal(at), b = TableReal(at + 1);
         value = Single(a * rest + Single(b * fraction));
     }
     // Keep the answer between 0 and 1
     if (!(value > zero))
-        return float(zero);
-    if (!(value < one))
-        return float(one);
-    return float(value);
+        return zero;
+    return value < one ? value : one;
 })
 
 namespace
@@ -283,12 +276,11 @@ namespace
     double InverseInterpolateClamped(double a, double b, double x, uint32_t flag)
     {
         // 0x820221FC + 10000: 1e-4.
-        constexpr uint32_t kEpsilon = 0x8202490C;  // 0.0001
-        double one = Real(kRealOne), zero = Real(kRealZero);
+        double one = Real(kOne), zero = Real(kZero);
         // The two numbers are (nearly) the same, and dividing by their difference would go wrong. So only answer
         // which side the value is on: 0 or 1. The flag turns that around
         double difference = std::fabs(Single(a - b));
-        if (difference < Real(kEpsilon))
+        if (difference < Real(kAlmostNothing))
         {
             uint32_t below = x < a ? 1u : 0u;
             return below != (flag & 0xFF) ? one : zero;
@@ -309,6 +301,7 @@ namespace
 //   Out: f1 0 to 1
 // (name unconfirmed)
 H3_REPLACE_FLOAT(820F9318, real_inverse_interpolate_clamped, {
+    ppc::FlushModeOff flushModeOff(ctx);
     return float(InverseInterpolateClamped(ctx.f1.f64, ctx.f2.f64, ctx.f3.f64, ctx.r6.u32));
 })
 
@@ -317,14 +310,15 @@ H3_REPLACE_FLOAT(820F9318, real_inverse_interpolate_clamped, {
 //   Out: f1 the result
 // (name unconfirmed: what it is for isn't known)
 H3_REPLACE_FLOAT(82205B58, real_inverse_interpolate_scaled, {
-    constexpr uint32_t kEpsilon = 0x8202490C;  // 0.0001
-    double a = ctx.f1.f64, b = ctx.f2.f64, c = ctx.f3.f64;
+    ppc::FlushModeOff flushModeOff(ctx);
+    constexpr uint32_t kAlmostNothing = 0x8202490C;  // 0.0001
+    const double a = ctx.f1.f64, b = ctx.f2.f64, c = ctx.f3.f64;
     // How far `a` is on the way from b to c
-    double t = InverseInterpolateClamped(b, a, c, 0);
-    double epsilon = Real(kEpsilon);
+    const double t = InverseInterpolateClamped(b, a, c, 0);
+    const double epsilon = Real(kAlmostNothing);
     // Never use less than 0.0001, so that nothing is divided by 0
-    double numerator = a > epsilon ? a : epsilon;
-    double floor = c > epsilon ? c : epsilon;
+    const double numerator = a > epsilon ? a : epsilon;
+    const double floor = c > epsilon ? c : epsilon;
     double ratio;
     // Divide by whichever is larger, so the ratio is never above 1
     if (a > floor)
@@ -333,10 +327,7 @@ H3_REPLACE_FLOAT(82205B58, real_inverse_interpolate_scaled, {
         ratio = Single(numerator / c);
     else
         ratio = Single(numerator / epsilon);
-    double result = Single(ratio * t);
-    // Not a number: let the original function handle it
-    if (std::isnan(result))
-        return std::nullopt;
+    const double result = Single(ratio * t);
     return float(result);
 })
 
@@ -345,60 +336,52 @@ H3_REPLACE_FLOAT(82205B58, real_inverse_interpolate_scaled, {
 //   Out: f1 the height there; after the last point, that point's
 // (name unconfirmed)
 H3_REPLACE_FLOAT(8213C238, piecewise_linear_function_evaluate, {
-    constexpr uint32_t kMaxPoints = 1u << 16;
-    uint32_t list = ctx.r3.u32;
+    ppc::FlushModeOff flushModeOff(ctx);
+    const uint32_t list = ctx.r3.u32;
     // The place on the curve in the points' own unit
-    double x = Single(ctx.f2.f64 / ctx.f1.f64);
-    uint32_t count = objects::Load32(list + 4);
-    uint32_t points = objects::Load32(list + 0);
+    const double x = Single(ctx.f2.f64 / ctx.f1.f64);
+    const uint32_t count = Load32(list + 4);
+    const uint32_t points = Load32(list + 0);
     uint32_t i = 1;
     // Look for the first point past that place (each point is 8 bytes: x and y)
     for (; i < count; i++)
     {
-        // More points than this can't be right: let the original function handle it
-        if (i > kMaxPoints)
-            return std::nullopt;
         if (Real(points + i * 8) > x)
             break;
     }
     double result;
     // Past all of them: use the last point's height
-    if (!(i < count))
-        result = Real((count << 3) + points - 4);
-    else
+    if (i < count)
     {
-        uint32_t at = (i << 3) + points;
+        const uint32_t at = (i << 3) + points;
         // Between two points: how steep the line between them is, and how far along it we are
-        double x0 = Real(at - 8), y0 = Real(at - 4);
-        double offset = Single(x - x0);
-        double dx = Single(Real(at + 0) - x0);
-        double dy = Single(Real(at + 4) - y0);
-        double slope = Single(dy / dx);
+        const double x0 = Real(at - 8), y0 = Real(at - 4);
+        const double offset = Single(x - x0);
+        const double dx = Single(Real(at + 0) - x0);
+        const double dy = Single(Real(at + 4) - y0);
+        const double slope = Single(dy / dx);
         result = Single(slope * offset + y0);
     }
-    // Not a number: let the original function handle it
-    if (std::isnan(result))
-        return std::nullopt;
+    else
+        result = Real((count << 3) + points - 4);
     return float(result);
 })
 
-// Turns a colour from four bytes (0 to 255 each) into four floats (0 to 1), with alpha last.
-//   In:  r3 the colour, alpha in the top byte
+// Turns a color from four bytes (0 to 255 each) into four floats (0 to 1), with alpha last.
+//   In:  r3 the color, alpha in the top byte
 //   Out: r4 {red, green, blue, alpha}; r3 unchanged
 // (name unconfirmed)
-H3_REPLACE_STORES(8249F130, pixel32_to_real_rgba_color, {
-    uint32_t pixel = ctx.r3.u32, out = ctx.r4.u32;
-    // Only for the replay check: also compare the four floats with what the original leaves there
-    if (run == h3::native::Run::Check && out >= 0x10000)
-        stores.Watch(out, 16);
-    double scale = Real(kRealOver255);
+H3_REPLACE_INT(8249F130, pixel32_to_real_rgba_color, {
+    ppc::FlushModeOff flushModeOff(ctx);
+    const uint32_t pixel = ctx.r3.u32, out = ctx.r4.u32;
+    const double scale = Real(kRealOver255);
     // Move one byte to the bottom, keep only that (0xFF), and multiply by 1/255 so that 255 becomes 1
     auto component = [&](uint32_t shift) { return Single(Single(double((pixel >> shift) & 0xFF)) * scale); };
     // The word has alpha at the top (24), then red (16), green (8) and blue (0)
-    stores.Store32(out + 4, objects::SingleBits(component(8)));
-    stores.Store32(out + 0, objects::SingleBits(component(16)));
-    stores.Store32(out + 8, objects::SingleBits(component(0)));
-    stores.Store32(out + 12, objects::SingleBits(component(24)));
+    StoreFloat(out + 4, component(8));
+    StoreFloat(out + 0, component(16));
+    StoreFloat(out + 8, component(0));
+    StoreFloat(out + 12, component(24));
     return ctx.r3.u32;
 })
 
@@ -406,13 +389,14 @@ H3_REPLACE_STORES(8249F130, pixel32_to_real_rgba_color, {
 //   In:  f1 the number
 //   Out: r3 = 0 when it isn't whole, 1 when it is odd, 2 when it is even
 // (name unconfirmed)
-H3_REPLACE_STORES(82099190, double_integer_parity, {
+H3_REPLACE_INT(82099190, double_integer_parity, {
+    ppc::FlushModeOff flushModeOff(ctx);
     constexpr uint32_t kDoubleHalf = 0x82000CE0;  // 0.5 (64 bits)
-    uint64_t bits = ctx.f1.u64;
-    // The original puts the number on the stack to look at its bits; the check compares that
-    stores.Store64(ctx.r1.u32 + 16, bits);
-    double value = ctx.f1.f64;
-    uint32_t high = uint32_t(bits >> 32), low = uint32_t(bits);
+    const uint64_t bits = ctx.f1.u64;
+    // The original puts the number on the stack to look at its bits
+    Store64(ctx.r1.u32 + 16, bits);
+    const double value = ctx.f1.f64;
+    const uint32_t high = uint32_t(bits >> 32), low = uint32_t(bits);
     // The exponent bits are all 0 but the others aren't: a number far too small to be whole
     if (((high >> 16) & 0x7FF0) == 0 && ((high & 0xFFFFF) != 0 || low != 0))
         return 0;
@@ -420,10 +404,10 @@ H3_REPLACE_STORES(82099190, double_integer_parity, {
     if (!(double(RoundToInt64(value)) == value))
         return 0;
     // Half of an even number is whole as well; half of an odd one isn't
-    uint64_t halfBits = uint64_t(objects::Load32(kDoubleHalf)) << 32 | objects::Load32(kDoubleHalf + 4);
+    uint64_t halfBits = uint64_t(Load32(kDoubleHalf)) << 32 | Load32(kDoubleHalf + 4);
     double half;
     std::memcpy(&half, &halfBits, sizeof(half));
-    double halved = value * half;
+    const double halved = value * half;
     return double(RoundToInt64(halved)) == halved ? 2u : 1u;
 })
 
@@ -431,19 +415,20 @@ H3_REPLACE_STORES(82099190, double_integer_parity, {
 //   In:  r3 the float's raw bits
 //   Out: r3 = the result's raw bits
 // (name unconfirmed)
-H3_REPLACE_STORES(820F9790, decibels_clamp, {
+H3_REPLACE_INT(820F9790, decibels_clamp, {
+    ppc::FlushModeOff flushModeOff(ctx);
     constexpr uint32_t kRealMinus64 = 0x8203AA58;  // -64.0
     uint32_t bits = ctx.r3.u32;
-    // The original puts the bits on the stack to look at them as a float; the check compares that
-    stores.Store32(ctx.r1.u32 + 20, bits);
+    // The original puts the bits on the stack to look at them as a float
+    Store32(ctx.r1.u32 + 20, bits);
     float value;
     std::memcpy(&value, &bits, sizeof(value));
-    double x = double(value);
+    const double x = double(value);
     // -64 or lower, or not a number: the bits of -64.0
     if (!(x > Real(kRealMinus64)))
         return 0xC2800000u;
     // 0 or higher: the bits of 0.0
-    if (!(x < Real(kRealZero)))
+    if (!(x < Real(kZero)))
         return 0u;
     return bits;
 })

@@ -2,20 +2,19 @@
 // damaged. The name is a guess from other Halo games' source.
 // H3Native/README.md explains how to read these functions.
 
-#include "objects/object_reads.h"
+#include "objects/call_helpers.h"
 #include "replace.h"
 
 #include <cstdint>
-#include <optional>
 
 namespace
 {
-    namespace objects = h3::native::objects;
+    using namespace h3::native::objects::call_helpers;
+    using h3::native::objects::Load32;
+    using h3::native::objects::Load8;
 
     constexpr uint32_t kTableBuilt = 0x8319A3ED;  // whether the table is made
     constexpr uint32_t kTable = 0x8319AA58;  // 256 numbers, made when they are needed for the first time
-    // Longest buffer the replacement walks.
-    constexpr int32_t kMaxBytes = 1 << 26;
 }
 
 // Works out a CRC-32 checksum: a number that changes when any byte of some data changes.
@@ -23,18 +22,25 @@ namespace
 //   In:  r3 the checksum so far; r4 the data; r5 how many bytes
 //   Out: r3 = the new checksum
 H3_REPLACE_INT(82183EF0, crc_checksum_buffer, {
-    // The table is made the first time it is needed. The original function does that
-    if (objects::Load8(kTableBuilt) == 0)
-        return std::nullopt;
-    uint32_t crc = ctx.r3.u32, buffer = ctx.r4.u32;
-    int32_t size = ctx.r5.s32;
-    // More than 64 MB can't be right: let the original function handle it
-    if (size > kMaxBytes)
-        return std::nullopt;
-    // One byte at a time
-    for (int32_t i = 0; i < size; i++)
-        // Mix the byte with the checksum's lowest byte: that picks one of the 256 numbers (<< 2 is times 4, the size
-        // of each). Then drop the lowest byte and mix the number in
-        crc = (crc >> 8) ^ objects::Load32(kTable + (((crc ^ objects::Load8(buffer + uint32_t(i))) & 0xFF) << 2));
-    return crc;
+    // The table is made when it is needed for the first time. Each of its numbers is what a byte does to the checksum: eight times
+    // one bit falls out on the right, and each time that this was a 1, the rest is mixed with the number that CRC-32 is known by
+    if (Load8(kTableBuilt) == 0)
+    {
+        constexpr uint32_t kPolynomial = 0xEDB88320;
+        for (uint32_t byte = 0; byte < 256; ++byte)
+        {
+            uint32_t mixed = byte;
+            for (int bit = 0; bit < 8; ++bit)
+                mixed = (mixed >> 1) ^ ((mixed & 1) != 0 ? kPolynomial : 0);
+            Store32(kTable + byte * 4, mixed);
+        }
+        Store8(kTableBuilt, 1);
+    }
+    uint32_t checksum = ctx.r3.u32;
+    const uint32_t bytes = ctx.r4.u32;
+    // One byte at a time: mix it with the lowest byte of the checksum, which picks one of the 256 numbers. Then drop that lowest byte and
+    // mix the number in
+    for (int32_t i = 0; i < ctx.r5.s32; ++i)
+        checksum = (checksum >> 8) ^ Load32(kTable + ((checksum ^ Load8(bytes + uint32_t(i))) & 0xFF) * 4);
+    return checksum;
 })

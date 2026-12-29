@@ -10,7 +10,7 @@
 
 #include <cstdint>
 
-PPC_EXTERN_FUNC(sub_82266A50);  // player_traits_copy
+H3_GAME_FUNCTION(82266A50, player_traits_copy);
 
 namespace
 {
@@ -43,5 +43,5 @@ H3_REPLACE_INT(82264120, game_options_copy_validated, {
         uint32_t value = Load8(from + 1 + i);
         Store8(to + 1 + i, value > kLimits[i].most ? kLimits[i].otherwise : value);
     }
-    return Call(ctx, base, sub_82266A50, to + 8, from + 8, 1u);
+    return Call(ctx, base, player_traits_copy, to + 8, from + 8, 1u);
 })

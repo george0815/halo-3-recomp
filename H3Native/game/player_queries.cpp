@@ -13,38 +13,49 @@
 #ifdef H3_HAVE_TAG_LAYOUTS
 
 #include "cseries/data_array.h"
-#include "guest_call.h"
-#include "objects/object_reads.h"
+#include "game/game_state_layout.h"
+#include "game_function.h"
+#include "objects/call_helpers.h"
 #include "replace.h"
+#include "types/variables_menus.h"
 
 #include <cstdint>
-#include <optional>
 
-PPC_EXTERN_FUNC(sub_820A08C0);  // player_is_forge_monitor: player multiplayer state test
+H3_GAME_FUNCTION(820A08C0, player_is_forge_monitor);
+H3_GAME_FUNCTION(8212F300, output_user_find_state_entry);
 
 namespace
 {
-    namespace objects = h3::native::objects;
+    using namespace h3::native;
+    using namespace h3::native::objects::call_helpers;
+    using objects::Load16;
+    using objects::Load32;
+    using objects::Load8;
+    using objects::LoadS8;
+    using objects::ShiftBit;
+    using objects::TlsSlot;
+    using namespace h3::native::vars;
+    namespace tls = h3::native::game::tls;  // the list of each thread: where the parts of the game's state are
 
     // What body a player has now, 0 to 5: see the list at the top of this file
     uint32_t PlayerBodyKind(PPCContext& ctx, uint8_t* base, uint32_t player)
     {
         uint32_t address = objects::PlayerAddress(ctx, player);
-        int32_t team = objects::LoadS8(address + 116);
-        uint32_t game = objects::TlsSlot(ctx, 128);
+        int32_t team = LoadS8(address + 116);
+        uint32_t game = TlsSlot(ctx, tls::kGameGlobals);
         // The campaign has bodies of its own...
-        bool special = game != 0 && objects::Load8(game + 63520) != 0 && objects::Load8(game) == 0 &&
-            objects::Load8(game + 1) != 0;
+        bool special = game != 0 && Load8(game + 63520) != 0 && Load8(game) == 0 &&
+            Load8(game + 1) != 0;
         // ... by which player it is: the first is the Master Chief, the second the Arbiter, the others are Elites
-        if (special && objects::Load32(game + 16) == 1)
+        if (special && Load32(game + 16) == 1)
         {
-            uint32_t state = uint32_t(int32_t(objects::LoadS8(address + 687)));
+            uint32_t state = uint32_t(int32_t(LoadS8(address + 687)));
             if (state < 1)
                 return 0;
             return state == 1 ? 1u : 4u;
         }
         // Is the player editing a map, as the monitor?
-        if (h3::native::Call(ctx, base, sub_820A08C0, player, 0, 0) & 0xFF)
+        if (Call(ctx, base, player_is_forge_monitor, player, 0, 0) & 0xFF)
             return 5;
         // Otherwise the body they have chosen
         return uint32_t(team) == 1 ? 3u : 2u;
@@ -53,11 +64,11 @@ namespace
     // The same for a player at this console, but only 0, 1 or 2; 0 without a player
     uint32_t OutputUserStateClass(PPCContext& ctx, uint8_t* base, uint32_t user)
     {
-        uint32_t player = objects::kNone;
+        uint32_t player = kNone;
         // Which player is seen in this part of the screen? + 46 words is +184 bytes
-        if (user != objects::kNone)
-            player = objects::Load32(objects::TlsSlot(ctx, 216) + (user + 46) * 4);
-        if (player == objects::kNone)
+        if (user != kNone)
+            player = Load32(TlsSlot(ctx, tls::kPlayerMappingGlobals) + (user + 46) * 4);
+        if (player == kNone)
             return 0;
         switch (PlayerBodyKind(ctx, base, player))
         {
@@ -91,22 +102,21 @@ H3_REPLACE_INT(8212F388, output_user_get_state_class, {
     return OutputUserStateClass(ctx, base, ctx.r3.u32);
 })
 
-// Finds the definition of the display for a part of the screen: its colours, sounds and so on.
+// Finds the definition of the display for a part of the screen: its colors, sounds and so on.
 //   In:  r3 part of the screen
 //   Out: r3 = the definition's index; 0 when there is none for this kind
 // (name unconfirmed)
 H3_REPLACE_INT(8212F300, output_user_find_state_entry, {
-    constexpr uint32_t kStateList = 0x828C48DC;  // what the players at this console see, 520 bytes for each kind
-    uint32_t state = OutputUserStateClass(ctx, base, ctx.r3.u32);
+    const uint32_t state = OutputUserStateClass(ctx, base, ctx.r3.u32);
     // Kind 0 is always the first
     if (state == 0)
         return 0u;
     // 520 bytes for each. Look for the one of this kind
-    uint32_t list = objects::Load32(kStateList);
-    int32_t count = int32_t(objects::Load32(list));
-    uint32_t entry = objects::Load32(list + 4);
+    const uint32_t list = Load32(kDisplaySettings);
+    const int32_t count = int32_t(Load32(list));
+    uint32_t entry = Load32(list + 4);
     for (int32_t i = 0; i < count; i++, entry += 520)
-        if (objects::Load32(entry) == state)
+        if (Load32(entry) == state)
             return uint32_t(i);
     return 0u;
 })
@@ -116,21 +126,20 @@ H3_REPLACE_INT(8212F300, output_user_find_state_entry, {
 //   Out: r3 = address of the measures
 // (name unconfirmed)
 H3_REPLACE_INT(82134E68, output_user_find_state_flag_entry, {
-    constexpr uint32_t kStateList = 0x828C48DC;  // what the players at this console see, 520 bytes for each kind
     // Each set (96 bytes) says for which sizes it is, one bit for each
-    uint32_t bit = objects::ShiftBit(ctx.r4.u32);
-    uint32_t index = h3::native::Call(ctx, base, sub_8212F300, ctx.r3.u32);
-    uint32_t entry = objects::Load32(objects::Load32(kStateList) + 4) + index * 520;
-    int32_t count = int32_t(objects::Load32(entry + 116));
-    uint32_t elements = objects::Load32(entry + 120);
+    const uint32_t bit = ShiftBit(ctx.r4.u32);
+    const uint32_t index = Call(ctx, base, output_user_find_state_entry, ctx.r3.u32);
+    const uint32_t entry = Load32(Load32(kDisplaySettings) + 4) + index * 520;
+    const int32_t count = int32_t(Load32(entry + 116));
+    const uint32_t elements = Load32(entry + 120);
     int32_t i = 0;
     for (; i < count; i++)
-        if (objects::Load32(elements + uint32_t(i) * 96) & bit)
+        if (Load32(elements + uint32_t(i) * 96) & bit)
             break;
     // None for this size: the first
     if (i >= count)
         i = 0;
-    return objects::Load32(entry + 120) + uint32_t(i) * 96;
+    return Load32(entry + 120) + uint32_t(i) * 96;
 })
 
 // Gives how many of something a player has just picked up (for "Picked up 12 rounds", probably): grenades of one of
@@ -139,22 +148,19 @@ H3_REPLACE_INT(82134E68, output_user_find_state_flag_entry, {
 //        where to put the number
 //   Out: r3 = 1 when it is more than 0, else 0
 // (name unconfirmed; the purpose is a guess)
-H3_REPLACE_STORES(82136D30, player_get_descriptor_value, {
-    constexpr uint32_t kTlsPlayerRecords = 220;
+H3_REPLACE_INT(82136D30, player_get_descriptor_value, {
     constexpr uint32_t kPlayerRecordBytes = 10368;
     namespace cseries = h3::native::cseries;
-    uint32_t player = ctx.r3.u32, object = ctx.r6.u32, out = ctx.r7.u32;
+    const uint32_t player = ctx.r3.u32, object = ctx.r6.u32, out = ctx.r7.u32;
     // Is there anything in them?
-    uint32_t a = objects::Load32(ctx.r4.u32 + 8) != 0 ? objects::Load32(ctx.r4.u32 + 12) : 0;
-    uint32_t b = objects::Load32(ctx.r5.u32 + 8) != 0 ? objects::Load32(ctx.r5.u32 + 12) : 0;
+    const uint32_t a = Load32(ctx.r4.u32 + 8) != 0 ? Load32(ctx.r4.u32 + 12) : 0;
+    const uint32_t b = Load32(ctx.r5.u32 + 8) != 0 ? Load32(ctx.r5.u32 + 12) : 0;
     if (a == 0 && b == 0)
         return 0u;
-    if (run == h3::native::Run::Check && out >= 0x10000)
-        stores.Watch(out, 4);
-    uint32_t record = objects::TlsSlot(ctx, kTlsPlayerRecords) + player * kPlayerRecordBytes;
+    const uint32_t record = TlsSlot(ctx, tls::kChudUserData) + player * kPlayerRecordBytes;
     // Puts the number where it is wanted
-    auto answer = [&](uint32_t value) {
-        stores.Store32(out, value);
+    auto Give = [&](uint32_t value) {
+        Store32(out, value);
         return int32_t(value) > 0 ? 1u : 0u;
     };
     // The second one goes first
@@ -162,35 +168,35 @@ H3_REPLACE_STORES(82136D30, player_get_descriptor_value, {
     {
         if (block == 0)
             continue;
-        uint32_t flags = objects::Load16(block + 16);
+        const uint32_t flags = Load16(block + 16);
         // One of the four kinds of grenades
         for (uint32_t bit = 0; bit < 4; bit++)
             if (flags & (1u << bit))
-                return answer(objects::Load32(record + 8096 + bit * 4));
+                return Give(Load32(record + 8096 + bit * 4));
         // Or ammunition?
-        if ((objects::Load16(block + 24) & 2) == 0)
+        if ((Load16(block + 24) & 2) == 0)
             continue;
         uint32_t value = 0;
-        int32_t count = int32_t(objects::Load32(record + 8092));
-        if (object != objects::kNone && count > 0)
+        const int32_t count = int32_t(Load32(record + 8092));
+        if (object != kNone && count > 0)
         {
-            uint32_t array = objects::TlsSlot(ctx, objects::kTlsObjects);
+            const uint32_t array = TlsSlot(ctx, objects::kTlsObjects);
             // The object has to exist, and be a weapon (type 2, so bit 2, which is 4)
-            uint32_t header = cseries::DatumTryAndGet(array, object);
-            uint32_t type = header != 0 ? objects::Load8(header + 3) & 63u : 32;
+            const uint32_t header = cseries::DatumTryAndGet(array, object);
+            const uint32_t type = header != 0 ? Load8(header + 3) & 63u : 32;
             if (header != 0 && type < 32 && ((1u << type) & 4) != 0)
             {
-                uint32_t key = objects::Load32(objects::Load32(header + 12));
+                const uint32_t key = Load32(Load32(header + 12));
                 // A table with a line for each kind of weapon: which one, and how much
                 for (int32_t i = 0; i < count; i++)
-                    if (objects::Load32(record + 8068 + uint32_t(i) * 8) == key)
+                    if (Load32(record + 8068 + uint32_t(i) * 8) == key)
                     {
-                        value = objects::Load32(record + 8068 + uint32_t(i) * 8 + 4);
+                        value = Load32(record + 8068 + uint32_t(i) * 8 + 4);
                         break;
                     }
             }
         }
-        return answer(value);
+        return Give(value);
     }
     return 0u;
 })

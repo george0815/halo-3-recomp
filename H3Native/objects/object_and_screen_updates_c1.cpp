@@ -8,28 +8,32 @@
 #include "guest_call.h"
 #include "objects/object_reads.h"
 #include "replace.h"
+#include "types/variables_levels.h"
+#include "types/variables_objects.h"
+#include "types/variables_sound.h"
 
 #include <cstdint>
 #include <optional>
 
-PPC_EXTERN_FUNC(sub_8208A9D8);  // controller_input_allowed
-PPC_EXTERN_FUNC(sub_820950F8);
-PPC_EXTERN_FUNC(sub_8209B308);  // vector3d_normalize
-PPC_EXTERN_FUNC(sub_820C9B58);  // ai_sector_path_test
-PPC_EXTERN_FUNC(sub_820FE330);  // havok_body_get_object
-PPC_EXTERN_FUNC(sub_82105E70);
-PPC_EXTERN_FUNC(sub_821B9F00);
-PPC_EXTERN_FUNC(sub_82288C88);  // sound_layer_set
-PPC_EXTERN_FUNC(sub_822FA260);  // sound_channel_state_reset
-PPC_EXTERN_FUNC(sub_8233D7F8);
-PPC_EXTERN_FUNC(sub_823A1660);
-PPC_EXTERN_FUNC(sub_824470D0);
-PPC_EXTERN_FUNC(sub_8246DDD8);  // ui_state_table_ready
-PPC_EXTERN_FUNC(sub_82526D28);  // swarm_get_nearest_creature_facing
-PPC_EXTERN_FUNC(sub_8258E090);
+H3_GAME_FUNCTION(8208A9D8, console_is_online);
+H3_GAME_FUNCTION(820950F8, controller_get_sign_in_info);
+H3_GAME_FUNCTION(8209B308, vector3d_normalize);
+H3_GAME_FUNCTION(820C9B58, ai_sector_path_test);
+H3_GAME_FUNCTION(820FE330, havok_body_get_object);
+H3_GAME_FUNCTION(82105E70, physics_contact_end);
+H3_GAME_FUNCTION(821B9F00, water_find_at);
+H3_GAME_FUNCTION(82288C88, sound_layer_set);
+H3_GAME_FUNCTION(822FA260, sound_channel_state_reset);
+H3_GAME_FUNCTION(8233D7F8, object_push_now);
+H3_GAME_FUNCTION(823A1660, session_is_leaving);
+H3_GAME_FUNCTION(824470D0, video_mode_get);
+H3_GAME_FUNCTION(8246DDD8, session_get_active);
+H3_GAME_FUNCTION(82526D28, swarm_get_nearest_creature_facing);
+H3_GAME_FUNCTION(8258E090, memory_copy);
 
 namespace
 {
+    using namespace h3::native::vars;
     namespace objects = h3::native::objects;
     namespace ppc = h3::native::cseries::ppc;
     namespace tls = h3::native::game::tls;
@@ -68,40 +72,41 @@ H3_REPLACE_INT(82096B40, any_controller_present, {
     GuestFrame buffer(ctx, base, 80);
     for (uint32_t i = 0; i < 4; i++)
         // Ask the system what the controller can do; 0 means that it answered, so there is one
-        if (Truth(Call(ctx, base, sub_8208A9D8)) && Call(ctx, base, sub_820950F8, i, 4u, buffer.Address(0)) == 0)
+        if (Truth(Call(ctx, base, console_is_online)) && Call(ctx, base, controller_get_sign_in_info, i, 4u, buffer.Address(0)) == 0)
             return 1;
     return 0;
 })
 
-// Gives how high the ground is at a point.
-//   In:  r3 point; r5 passed on to sub_821B9F00, which looks for it
-//   Out: f1 = the height, or the smallest number there is when there is no ground
+// Gives how deep a point is in the water.
+//   In:  r3 point; r5 passed on to water_find_at
+//   Out: f1 = how far the surface is above it (less than 0 if the point is above the surface), or the smallest number there is when there
+//        is no water
 // (name unconfirmed)
-H3_REPLACE_FLOAT(82122710, point_ground_height, {
+H3_REPLACE_FLOAT(82122710, point_get_depth_in_water, {
     ppc::FlushModeOff flushModeOff(ctx);
     GuestFrame buffer(ctx, base, 80);
     uint32_t point = ctx.r3.u32;
     // Set the register by hand; and 65535 ("none") in the answer's place, as the original does
     ctx.f1.f64 = Real(kZero);
     Store16(buffer.Address(60), 0xFFFF);
-    if (Truth(Call(ctx, base, sub_821B9F00, 1u, point, ctx.r5.u32, buffer.Address(0))))
+    if (Truth(Call(ctx, base, water_find_at, 1u, point, ctx.r5.u32, buffer.Address(0))))
         return objects::LoadFloat(buffer.Address(0));
     return objects::LoadFloat(0x82022024);
 })
 
-// Whether there is a network session that doesn't run.
+// Is this console in the session of a party, and not on its way out of it?
 //   In:  nothing
 //   Out: r3 = 1 or 0
 // (name unconfirmed)
-H3_REPLACE_INT(8208C7E8, session_is_inactive, {
+H3_REPLACE_INT(8208C7E8, session_is_active, {
     GuestFrame buffer(ctx, base, 16);
     Store32(buffer.Address(0), 0);
     // There is none
-    if (!Truth(Call(ctx, base, sub_8246DDD8, buffer.Address(0))))
+    if (!Truth(Call(ctx, base, session_get_active, buffer.Address(0))))
         return 0;
     // Its address is on the stack now
     uint32_t session = Load32(buffer.Address(0));
-    return session != 0 && !Truth(Call(ctx, base, sub_823A1660, session)) ? 1 : 0;
+    return session != 0 && !Truth(Call(ctx, base, session_is_leaving, session)) ? 1 : 0;
 })
 
 // Gives a sound channel new settings.
@@ -111,10 +116,10 @@ H3_REPLACE_INT(8208C7E8, session_is_inactive, {
 H3_REPLACE_INT(8213E2D8, sound_channel_apply, {
     uint32_t parameters = ctx.r4.u32;
     // Which voice does the channel use? (32 bytes each)
-    int32_t voice = Short(Load32(0x827D1F08) + uint32_t(int32_t(int16_t(ctx.r3.u16))) * 36 + 12);
+    int32_t voice = Short(Load32(kSoundChannels) + uint32_t(int32_t(int16_t(ctx.r3.u16))) * 36 + 12);
     // Reset the voice, and then set it
-    Call(ctx, base, sub_822FA260, 0x829DFD80 + uint32_t(voice) * 32, Load32(parameters + 92), parameters);
-    return Call(ctx, base, sub_82288C88, 0x827E3838u, voice, parameters, parameters + 120, 0u);
+    Call(ctx, base, sound_channel_state_reset, kSoundPlaces + uint32_t(voice) * 32, Load32(parameters + 92));
+    return Call(ctx, base, sound_layer_set, kSoundKinds, voice, parameters, parameters + 120);
 })
 
 // Gives how the player at one of this console's screens looks through their eyes (colours and so on).
@@ -125,10 +130,10 @@ H3_REPLACE_INT(82088CD0, player_mapping_get_appearance, {
     uint32_t user = ctx.r3.u32;
     // There is no such player, or no map is loaded
     if (user == kNone || Load32(objects::TlsSlot(ctx, tls::kPlayerMappingGlobals) + (user + 46) * 4) == kNone ||
-        Load32(0x828A1ECC) == 0)
+        Load32(kActiveParts) == 0)
         return 0;
     // 255 means that it isn't set
-    uint32_t data = objects::TlsSlot(ctx, 716) + user * 968 + 4;
+    uint32_t data = objects::TlsSlot(ctx, tls::kObservers) + user * 968 + 4;
     return Load8(data + 280) != 255 ? data + 268 : 0;
 })
 
@@ -146,9 +151,9 @@ H3_REPLACE_INT(820D1C58, actor_damage_or_copy, {
     // Is it a swarm (many small creatures with one mind)?
     uint32_t data = TlsElement(ctx, tls::kActors, ctx.r3.u32, 2700), out = ctx.r5.u32;
     if (Load8(data + 7) != 0 && Load32(data + 24) != kNone)
-        return Call(ctx, base, sub_82526D28, Load32(data + 24), ctx.r4.u32, out);
+        return Call(ctx, base, swarm_get_nearest_creature_facing, Load32(data + 24), ctx.r4.u32, out);
     // A single one: copy the 52 bytes at +844
-    Call(ctx, base, sub_8258E090, out, data + 844, 52u);
+    Call(ctx, base, memory_copy, out, data + 844, 52u);
     return 1;
 })
 
@@ -157,14 +162,14 @@ H3_REPLACE_INT(820D1C58, actor_damage_or_copy, {
 //   Out: r3 is what the last change left
 // (name unconfirmed)
 H3_REPLACE_INT(82102B88, object_changes_flush, {
-    uint32_t result = ctx.r3.u32, changes = objects::TlsSlot(ctx, 344);
+    uint32_t result = ctx.r3.u32, changes = objects::TlsSlot(ctx, tls::kDamageGlobals);
     for (int32_t i = 0; i < int32_t(Load32(changes)); i++)
     {
         // NONE at +28 means that the object is gone
         uint32_t change = changes + uint32_t(i) * 32;
         if (Load32(change + 28) != kNone)
-            result = Call(ctx, base, sub_8233D7F8, change + 4);
-        changes = objects::TlsSlot(ctx, 344);
+            result = Call(ctx, base, object_push_now, change + 4);
+        changes = objects::TlsSlot(ctx, tls::kDamageGlobals);
     }
     // The list is empty now
     Store32(changes, 0);
@@ -181,14 +186,14 @@ H3_REPLACE_INT(82102B88, object_changes_flush, {
 H3_REPLACE_INT(82105DF0, constraint_notify_bodies, {
     uint32_t event = ctx.r4.u32, first = Load32(event + 8), second = Load32(event + 12);
     // Every body knows its physics part (144 bytes) by its property 2001. Put the body it is about first
-    uint32_t component = Call(ctx, base, sub_820FE330, second), a = second, b = first;
+    uint32_t component = Call(ctx, base, havok_body_get_object, second), a = second, b = first;
     if (Load32(event + 16) == first)
     {
-        component = Call(ctx, base, sub_820FE330, first);
+        component = Call(ctx, base, havok_body_get_object, first);
         a = first;
         b = second;
     }
-    return Call(ctx, base, sub_82105E70, Load32(Load32(0x828C425C) + 68) + (component & 0xFFFF) * 144, event, a, b);
+    return Call(ctx, base, physics_contact_end, Load32(Load32(kPhysicsBodies) + 68) + (component & 0xFFFF) * 144, event, a, b);
 })
 
 // Makes the effects of something that flew from one point to another (a hit on a surface).
@@ -203,8 +208,8 @@ H3_REPLACE_INT(8211D918, points_test_line, {
     // The direction is the difference, made one long
     for (uint32_t i = 0; i < 12; i += 4)
         StoreFloat(direction + i, Single(Real(to + i) - Real(from + i)));
-    Call(ctx, base, sub_8209B308, direction);
-    return Call(ctx, base, sub_820C9B58, from, a, b, direction, c, c, d);
+    Call(ctx, base, vector3d_normalize, direction);
+    return Call(ctx, base, ai_sector_path_test, from, a, b, direction, c, c, d);
 })
 
 // Gives the screen's edges, starting at 0, 0. It is at least 8 wide and high.
@@ -215,7 +220,7 @@ H3_REPLACE_INT(82131060, screen_get_rectangle, {
     uint32_t out = ctx.r3.u32;
     Store16(out, 0);
     Store16(out + 2, 0);
-    uint32_t size = Call(ctx, base, sub_824470D0);
+    uint32_t size = Call(ctx, base, video_mode_get);
     // The sizes have 32 bits, but only the lower 16 are used
     int32_t width = int16_t(uint16_t(Load32(size))), height = int16_t(uint16_t(Load32(size + 4)));
     Store16(out + 6, uint32_t(width > 8 ? width : 8));

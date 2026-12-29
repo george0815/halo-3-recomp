@@ -46,8 +46,10 @@ XMA audio, the kernel and system software. That part owes a great deal to
 Xenia, whose source is the reference for how the console behaves.
 
 A *native port* would be the game as readable, hand-written PC code, with no
-Xbox 360 underneath. That's where the project is heading
-([native port](NATIVE_PORT_STATUS.html)), one subsystem at a time.
+Xbox 360 underneath. That's where the project is heading. The first step is
+done in the development version: all of Halo 3's own code is hand-written
+C++. The game's data, drawing and the libraries underneath come next
+([native port](NATIVE_PORT_STATUS.html)).
 
 ### Does it run at 60 fps? Doesn't Halo 3 break at 60?
 
@@ -92,9 +94,11 @@ On top of that, *hooks* replace or adjust individual game functions: the
 
 ### What's the native port?
 
-Replacing recompiled functions with hand-written, readable C++, subsystem by
-subsystem, each checked against the original with the film tests. It's how
-the project gets from "the 360's code, translated" to "a PC game's source".
+Replacing recompiled functions with hand-written, readable C++, each one
+checked against the original. It's how the project gets from "the 360's code,
+translated" to "a PC game's source". All functions that Bungie wrote are done;
+now the game's data and its drawing have to leave the Xbox 360 behind. That is
+what 4K, ultrawide and high frame rates are waiting for.
 See the [roadmap](ROADMAP.html) and the [status](NATIVE_PORT_STATUS.html).
 
 ### How do you know a change didn't break the game?

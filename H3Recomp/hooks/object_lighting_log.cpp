@@ -1,4 +1,14 @@
-// In short: For finding faults: writes down how each object is lit in certain ticks.
+// In short: For finding faults: writes down how each object is lit in certain ticks. It also repairs
+// a small fault of the game: smoke and sparks at an object could get a random tint.
+//
+// The fault (always repaired, not only in film tests): sub_8215D3A0 finds the light at a place and
+// writes it into a record of 504 bytes. When the place is on an object that already has a light of
+// its own, it copies most of that light, but it never writes the record's tint and "which way is up".
+// Its callers keep the record on the stack and then copy it whole, so both are whatever earlier
+// functions left there. Particles that take their color from the light (sub_82145358) then got a
+// leftover as their color, such as a piece of a stack address: pure green. Which one it was depended
+// on the functions that ran before, so it also changed when we rewrote some of those. Found as a
+// green puff in an explosion on The Covenant (2026-12-28).
 //
 // H3_LOG_OBJLIGHT=<first tick>[-<last tick>] (debugging): logs every call of
 // the object lighting "geometry sampler" (sub_8215D3A0; MCC tag_test
@@ -68,16 +78,38 @@ namespace
     }
 }
 
-PPC_FUNC_IMPL(__imp__sub_8215D3A0);
+namespace
+{
+    // Fills in the parts of a light record that sub_8215D3A0 can forget (see the top of this file)
+    void SetLightDefaults(uint32_t light)
+    {
+        constexpr uint32_t kTint = 444, kUp = 456, kIsSet = 496, kSize = 504;  // places in the record
+        constexpr uint32_t kHalf = 0x3F000000, kOne = 0x3F800000;              // 0.5 and 1.0, as the bits of a float
+        // Medium grey and straight up. The game itself uses these for objects with light samples inside them, which is
+        // the case most like ours
+        for (uint32_t i = 0; i < 12; i += 4)
+            h3::GuestRef<uint32_t>(light + kTint + i) = kHalf;
+        h3::GuestRef<uint32_t>(light + kUp) = 0;
+        h3::GuestRef<uint32_t>(light + kUp + 4) = 0;
+        h3::GuestRef<uint32_t>(light + kUp + 8) = kOne;
+        // The bytes behind the last value mean nothing, but they are copied too
+        for (uint32_t i = kIsSet + 1; i < kSize; i++)
+            h3::GuestRef<uint8_t>(light + i) = 0;
+    }
+}
+
+PPC_EXTERN_FUNC(h3_game_sub_8215D3A0);  // the native behind this hook
 // The geometry sampler: runs the original, then logs its arguments and
 // the lighting it wrote when the tick is in range.
 PPC_FUNC(sub_8215D3A0)
 {
     const Range& range = LogRange();
+    // r9 is the light record. Do this first: where the original knows better, it writes over it
+    SetLightDefaults(ctx.r9.u32);
     // Keep what it was given: the original may change the registers
     uint32_t args[8] = { ctx.r3.u32, ctx.r4.u32, ctx.r5.u32, ctx.r6.u32, ctx.r7.u32, ctx.r8.u32, ctx.r9.u32, ctx.r10.u32 };
     uint32_t caller = uint32_t(ctx.lr);
-    __imp__sub_8215D3A0(ctx, base);
+    h3_game_sub_8215D3A0(ctx, base);
     if (!range.enabled)
         return;
     // Only in the ticks that were asked for, and not without end
@@ -115,12 +147,12 @@ PPC_FUNC(sub_8215D3A0)
 // sub_8215CA08: samples an object's lighting into its render state (MCC
 // FUN_140b073b0). Logged with the state memory around the output pointer,
 // to see where the sample lands and what the draws read.
-PPC_FUNC_IMPL(__imp__sub_8215CA08);
+PPC_EXTERN_FUNC(h3_game_sub_8215CA08);  // the native behind this hook
 PPC_FUNC(sub_8215CA08)
 {
     const Range& range = LogRange();
     uint32_t args[6] = { ctx.r3.u32, ctx.r4.u32, ctx.r5.u32, ctx.r6.u32, ctx.r7.u32, ctx.r8.u32 };
-    __imp__sub_8215CA08(ctx, base);
+    h3_game_sub_8215CA08(ctx, base);
     if (!range.enabled)
         return;
     uint32_t tick = GameTick(ctx);
@@ -151,11 +183,11 @@ PPC_FUNC(sub_8215CA08)
 
 // sub_822B91E0: cinematic_light_object (object, marker, palette entry, camera
 // point). Logged to see whether the cutscene lights objects this way.
-PPC_FUNC_IMPL(__imp__sub_822B91E0);
+PPC_EXTERN_FUNC(h3_game_sub_822B91E0);  // the native behind this hook
 PPC_FUNC(sub_822B91E0)
 {
     uint32_t args[4] = { ctx.r3.u32, ctx.r4.u32, ctx.r5.u32, ctx.r6.u32 };
-    __imp__sub_822B91E0(ctx, base);
+    h3_game_sub_822B91E0(ctx, base);
     if (!LogRange().enabled)
         return;
     static uint32_t lines = 0;
@@ -165,11 +197,11 @@ PPC_FUNC(sub_822B91E0)
 }
 
 // sub_82300828: cinematic lighting SH state computation (MCC FUN_14071d240).
-PPC_FUNC_IMPL(__imp__sub_82300828);
+PPC_EXTERN_FUNC(h3_game_sub_82300828);  // the native behind this hook
 PPC_FUNC(sub_82300828)
 {
     uint32_t state = ctx.r3.u32;
-    __imp__sub_82300828(ctx, base);
+    h3_game_sub_82300828(ctx, base);
     if (!LogRange().enabled)
         return;
     static uint32_t lines = 0;
@@ -188,7 +220,7 @@ PPC_FUNC(sub_82300828)
 
 // sub_822B93B0: cinematic_lights_initialize_for_shot; sub_822D5D48: its
 // script handler.
-PPC_FUNC_IMPL(__imp__sub_822B93B0);
+PPC_EXTERN_FUNC(h3_game_sub_822B93B0);  // the native behind this hook
 PPC_FUNC(sub_822B93B0)
 {
     uint32_t r3 = ctx.r3.u32, r4 = ctx.r4.u32;
@@ -197,16 +229,16 @@ PPC_FUNC(sub_822B93B0)
         double now = std::chrono::duration<double>(std::chrono::system_clock::now().time_since_epoch()).count();
         fprintf(stderr, "[cinshot] tick %u init_for_shot r3 %08X r4 %08X lr %08X wall %.3f\n", GameTick(ctx), r3, r4, uint32_t(ctx.lr), now);
     }
-    __imp__sub_822B93B0(ctx, base);
+    h3_game_sub_822B93B0(ctx, base);
 }
 
-PPC_FUNC_IMPL(__imp__sub_822D5D48);
+PPC_EXTERN_FUNC(h3_game_sub_822D5D48);  // the native behind this hook
 // A cinematic shot's lighting handler: logs its arguments in range.
 PPC_FUNC(sub_822D5D48)
 {
     if (LogRange().enabled)
         fprintf(stderr, "[cinshot] tick %u hs handler r3 %08X r4 %08X r5 %08X\n", GameTick(ctx), ctx.r3.u32, ctx.r4.u32, ctx.r5.u32);
-    __imp__sub_822D5D48(ctx, base);
+    h3_game_sub_822D5D48(ctx, base);
 }
 
 // H3_CHECK_TRIG=1 (debugging): compares the game's sin (sub_82081358) and
@@ -264,7 +296,7 @@ namespace
     }
 }
 
-PPC_FUNC_IMPL(__imp__sub_82300E60);
+PPC_EXTERN_FUNC(h3_game_sub_82300E60);  // the native behind this hook
 // Places a cinematic light on an object (see above): logs the entry.
 PPC_FUNC(sub_82300E60)
 {
@@ -279,10 +311,10 @@ PPC_FUNC(sub_82300E60)
         LogFloats("matrix", ctx.r5.u32, 13);
         fprintf(stderr, "\n");
     }
-    __imp__sub_82300E60(ctx, base);
+    h3_game_sub_82300E60(ctx, base);
 }
 
-PPC_FUNC_IMPL(__imp__sub_823336A0);
+PPC_EXTERN_FUNC(h3_game_sub_823336A0);  // the native behind this hook
 // Creates a light (see above): logs its position and orientation.
 PPC_FUNC(sub_823336A0)
 {
@@ -295,12 +327,12 @@ PPC_FUNC(sub_823336A0)
         LogFloats("up", ctx.r8.u32, 3);
         fprintf(stderr, "\n");
     }
-    __imp__sub_823336A0(ctx, base);
+    h3_game_sub_823336A0(ctx, base);
 }
 
 // H3_LOG_ATOC=<calls> (debugging): logs the first <calls> calls of
 // c_rasterizer::set_alpha_to_coverage (sub_8216FD28; r3 = enable) and of
-// set_alpha_blend_mode (sub_82168258; r3 = mode) with the return addresses
+// rasterizer_set_depth_mode (sub_82168258; r3 = mode) with the return addresses
 // of three stack frames, to see which render path draws alpha-tested
 // geometry with opaque blending.
 namespace
@@ -338,7 +370,7 @@ namespace
     }
 }
 
-PPC_FUNC_IMPL(__imp__sub_8216FD28);
+PPC_EXTERN_FUNC(h3_game_sub_8216FD28);  // the native behind this hook
 // Alpha-to-coverage setup: logs the calls that turn blending off.
 PPC_FUNC(sub_8216FD28)
 {
@@ -347,21 +379,21 @@ PPC_FUNC(sub_8216FD28)
     if (AtocLogLimit() && (ctx.r3.u32 & 0xFF) && !uint8_t(h3::GuestRef<uint8_t>(0x828C482D)) &&
         uint32_t(h3::GuestRef<uint32_t>(0x8281DAB8)))
         LogCallChain("set_atoc_noblend", ctx);
-    __imp__sub_8216FD28(ctx, base);
+    h3_game_sub_8216FD28(ctx, base);
 }
 
-PPC_FUNC_IMPL(__imp__sub_82168258);
-// set_alpha_blend_mode: hooked so a log line can be added while
+PPC_EXTERN_FUNC(h3_game_sub_82168258);  // the native behind this hook
+// rasterizer_set_depth_mode: hooked so a log line can be added while
 // researching; passes straight through.
 PPC_FUNC(sub_82168258)
 {
-    __imp__sub_82168258(ctx, base);
+    h3_game_sub_82168258(ctx, base);
 }
 
 // sub_8211FC98: unit_set_emotion (unit r3, emotion r4 0-8, weight f1,
 // transition seconds f2). H3_LOG_EMOTION=1 logs the calls;
 // H3_NO_EMOTION=1 drops them (to see a face without its emotion overlay).
-PPC_FUNC_IMPL(__imp__sub_8211FC98);
+PPC_EXTERN_FUNC(h3_game_sub_8211FC98);  // the native behind this hook
 PPC_FUNC(sub_8211FC98)
 {
     static const bool log = h3::EnvFlag("H3_LOG_EMOTION");
@@ -371,5 +403,5 @@ PPC_FUNC(sub_8211FC98)
             ctx.f1.f64, ctx.f2.f64, uint32_t(ctx.lr));
     if (drop)
         return;
-    __imp__sub_8211FC98(ctx, base);
+    h3_game_sub_8211FC98(ctx, base);
 }

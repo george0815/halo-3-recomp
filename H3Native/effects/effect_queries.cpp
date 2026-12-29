@@ -1,303 +1,196 @@
 // Effects as a whole: explosions, sparks, smoke from an engine. An effect (156 bytes) goes through one or more steps
 // ("events", 20 bytes each) and ends by itself, or goes on until somebody stops it.
 //
-// These versions keep what they want to change in "stores", and it is written at the end.
 // H3Native/README.md explains how to read these functions; names are guesses.
 
-#ifdef H3_HAVE_TAG_LAYOUTS
-
-#include "cseries/call_frame.h"
 #include "cseries/data_array.h"
-#include "cseries/store_overlay.h"
+#include "cseries/ppc_float.h"
 #include "game/game_state_layout.h"
-#include "guest_call.h"
-#include "objects/object_reads.h"
+#include "objects/call_helpers.h"
 #include "replace.h"
+#include "types/variables_levels.h"
 
 #include <cstdint>
-#include <initializer_list>
-#include <optional>
 
-PPC_EXTERN_FUNC(sub_82232C40);  // contrail_try_and_get: data array lookup in TLS 520
+H3_GAME_FUNCTION(820AC748, object_try_and_get_and_verify_type);
+H3_GAME_FUNCTION(820F8140, effect_mark_stopping);
+H3_GAME_FUNCTION(82142B10, effect_get_part);
+H3_GAME_FUNCTION(82232C40, contrail_try_and_get);
+H3_GAME_FUNCTION(82234B98, effect_detach_from_object);
 
 namespace
 {
-    namespace objects = h3::native::objects;
+    using namespace h3::native;
+    using namespace h3::native::objects::call_helpers;
+    using objects::Load16;
+    using objects::Load32;
+    using objects::Load8;
+    using objects::Single;
+    using objects::TlsSlot;
+    namespace ppc = cseries::ppc;
+    using namespace h3::native::vars;
     namespace tls = h3::native::game::tls;
 
-    constexpr uint32_t kEffectBytes = 156;
-    constexpr uint32_t kTlsEffectLocations = 200;
-    constexpr uint32_t kEffectLocationBytes = 20;
-
-    // H3_CHECK_NATIVE watches output bytes only at plausible addresses.
-    constexpr uint32_t kLowestGuestAddress = 0x10000;
-
-    // sub_82142B10: the effect's location r4 steps along its location chain (+8 low 16 bits = the next) when its
-    // definition's flags (+0) have bit
-    // 1, else its first location (effect +72).
-    uint32_t EffectLocation(const PPCContext& ctx, uint32_t effect, int32_t steps)
+    // Tells a sound that goes on to end, and forgets it
+    void EndSound(const PPCContext& ctx, uint32_t place)
     {
-        // The first one
-        uint32_t locations = objects::Load32(objects::TlsSlot(ctx, kTlsEffectLocations) + objects::kDataArrayElements);
-        uint32_t location = locations + (objects::Load32(effect + 72) & 0xFFFF) * kEffectLocationBytes;
-        uint32_t definitionFlags = objects::Load32(objects::RawTagAddress(objects::Load32(effect + 8)));
-        // Do several run at the same time? Then go along the list
-        if (((definitionFlags >> 1) & 1) == 0 || steps <= 0)
-            return location;
-        for (int32_t i = 0; i < steps; i++)
-            location = locations + (objects::Load32(location + 8) & 0xFFFF) * kEffectLocationBytes;
-        return location;
+        constexpr uint32_t kEnds = 2;
+        if (Load32(place) == kNone)
+            return;
+        const uint32_t sound = TlsElement(ctx, tls::kLoopingSounds, Load32(place), 28);
+        Store16(sound + 4, Load16(sound + 4) | kEnds);
+        Store32(place, kNone);
     }
 }
 
-// Gives how far one of an effect's steps is.
-//   In:  r3 effect, or NONE; r4 which step; r5 its number; r6 where to put how far, 0 to 1
+// Gives how far one part of an effect is.
+//   In:  r3 effect, or NONE; r4 which part; r5 its number (2 bytes); r6 where to put how far it is, from 0 to 1
 //   Out: r3 = 0 it goes on, 1 it waits, 2 it is over
 // (name unconfirmed)
-H3_REPLACE_STORES(82146870, effect_get_location_progress, {
-    constexpr uint32_t kRealOne = 0x820221FC;  // 1.0
-    constexpr uint32_t kRealZero = 0x8202251C;  // 0.0
-    uint32_t effectIndex = ctx.r3.u32, out = ctx.r6.u32;
-    int32_t locationIndex = int32_t(ctx.r4.u32);
-    if (run == h3::native::Run::Check && out >= kLowestGuestAddress)
-        stores.Watch(out, 4);
-    // There is no effect: over
-    if (effectIndex == objects::kNone)
-    {
-        stores.Store32(out, objects::FloatRegisterBits(objects::Load32(kRealOne)));
-        return 2u;
-    }
-    uint32_t effect = objects::Load32(objects::TlsSlot(ctx, tls::kEffects) + objects::kDataArrayElements) +
-        (effectIndex & 0xFFFF) * kEffectBytes;
-    uint32_t flags = objects::Load32(effect + 4);
-    // Is it going on? A looping one says so with a flag
-    bool active;
-    if (((flags >> 5) & 1) || ((flags >> 1) & 1))
-        active = ((flags >> 12) & 1) != 0;
-    else
-    {
-        uint32_t entry = objects::Load32(effect + 68);
-        if (entry == objects::kNone || h3::native::Call(ctx, base, sub_82232C40, entry) != 0)
-            active = true;
-        else
-            active = ((flags >> 12) & 1) != 0;
-    }
-    // Is it still the same step?
-    uint32_t location = EffectLocation(ctx, effect, locationIndex);
-    if (int32_t(objects::Load8(location + 3)) != locationIndex || objects::Load16(location + 4) != (ctx.r5.u32 & 0xFFFF))
-    {
-        stores.Store32(out, objects::FloatRegisterBits(objects::Load32(kRealOne)));
-        return 2u;
-    }
-    // Bit 0 it has begun, bit 1 it is held
-    uint8_t locationFlags = objects::Load8(location + 2);
-    bool started = (locationFlags & 1) != 0;
-    bool inProgress = started && (locationFlags & 2) == 0;
-    if (started)
-        // How long it has gone on, divided by how long it takes
-        stores.Store32(out, objects::SingleBits(objects::Single(
-            double(objects::LoadFloat(location + 12)) / double(objects::LoadFloat(location + 16)))));
-    else
-        stores.Store32(out, objects::FloatRegisterBits(objects::Load32(kRealZero)));
-    if (active && inProgress)
-        return 0u;
-    return ((flags >> 22) & 1) ? 2u : 1u;
+H3_REPLACE_INT(82146870, effect_get_location_progress, {
+    const uint32_t handle = ctx.r3.u32, part = ctx.r4.u32, number = ctx.r5.u32, out = ctx.r6.u32;
+    constexpr uint32_t kGoesOn = 0, kWaits = 1, kIsOver = 2;
+    constexpr uint32_t kHasBegun = 1, kIsHeld = 2;
+    constexpr uint32_t kEnds = 0x22, kIsAlwaysActive = 0x1000, kEndsAfterParts = 0x400000;
+    GuestFrame frame(ctx, base, 48);
+    ppc::FlushModeOff flushModeOff(ctx);
+    const auto Over = [&] {
+        StoreFloat(out, Real(kOne));
+        return kIsOver;
+    };
+    if (handle == kNone)
+        return Over();
+    const uint32_t effect = TlsElement(ctx, tls::kEffects, handle, 156), bits = Load32(effect + 4), contrail = Load32(effect + 68);
+    // An effect goes on as long as nobody ends it and its trail (if it has one) is there
+    const bool isActive =
+        ((bits & kEnds) == 0 && (contrail == kNone || Call(ctx, base, contrail_try_and_get, contrail) != 0)) || (bits & kIsAlwaysActive) != 0;
+    // {.., +2 (byte) bits, +3 (byte) which part, +4 (2 bytes) its number, .., +12 since when, +16 how long it takes}
+    const uint32_t running = Call(ctx, base, effect_get_part, effect, part);
+    if (Load8(running + 3) != part || Load16(running + 4) != (number & 0xFFFF))
+        return Over();
+    // Since when, as a part of how long it takes
+    const uint32_t state = Load8(running + 2);
+    StoreFloat(out, (state & kHasBegun) != 0 ? Single(Real(running + 12) / Real(running + 16)) : Real(kZero));
+    if (isActive && (state & (kHasBegun | kIsHeld)) == kHasBegun)
+        return kGoesOn;
+    return (bits & kEndsAfterParts) != 0 ? kIsOver : kWaits;
 })
 
-namespace
-{
-    // Takes an effect off its object. (The code of effect_detach_from_object)
-    std::optional<uint32_t> EffectDetach(h3::native::cseries::StoreOverlay& memory, const PPCContext& ctx, uint32_t effect)
-    {
-        constexpr uint32_t kTlsEffects = 136;
-        namespace cseries = h3::native::cseries;
-        // Do both still exist?
-        uint32_t element = cseries::DatumTryAndGet(objects::TlsSlot(ctx, kTlsEffects), effect);
-        if (element == 0)
-            return effect;
-        uint32_t header = cseries::DatumTryAndGet(objects::TlsSlot(ctx, objects::kTlsObjects), memory.Load32(element + 48));
-        if (header == 0)
-            return 0u;
-        uint32_t type = memory.Load8(header + 3) & 63u;  // slw: 32-63 give 0
-        if (type >= 32)
-            return 0u;
-        uint32_t data = memory.Load32(header + 12);
-        if (data == 0)
-            return 0u;
-        // An object has a list of what hangs on it (8 bytes each)
-        int32_t count = int32_t(uint32_t(int32_t(int16_t(memory.Load16(data + 322)))) >> 3);
-        uint32_t entries = data + uint32_t(int32_t(int16_t(memory.Load16(data + 324))));
-        if (count > 0x10000)
-            return std::nullopt;  // a negative s16 count: the original walks far
-        for (int32_t i = 0; i < count; i++)
-        {
-            uint32_t entry = entries + uint32_t(i) * 8;
-            // 2: an effect. Is it this one? Then take it out
-            if (memory.Load32(entry + 4) == effect && memory.Load8(entry) == 2)
-            {
-                memory.Store32(entry + 4, objects::kNone);
-                break;
-            }
-        }
-        return data;
-    }
-}
-
-// Lets go of the object an effect is attached to: the object's list of things that hang on it forgets the effect.
+// Takes an effect off the object that it hangs on: the object's list of what hangs on it forgets the effect.
 //   In:  r3 effect
-//   Out: r3 = the object's address, 0, or as it came when there is no such effect
+//   Out: r3 = the object's data, 0 when there is no object, or r3 as it came when there is no such effect
 // (name unconfirmed)
-H3_REPLACE_STORES(82234B98, effect_detach_from_object, {
-    h3::native::cseries::StoreOverlay memory(stores);
-    return EffectDetach(memory, ctx, ctx.r3.u32);
-})
-
-namespace
-{
-    // Notes that an effect shall end. The original calls a function for this (effect_mark_stopping), which leaves
-    // some registers on the stack; so do we
-    std::optional<uint32_t> EffectMarkStopping(h3::native::cseries::StoreOverlay& memory, const PPCContext& ctx, uint32_t sp,
-        uint32_t lr, uint64_t r30, uint64_t r31, uint32_t effect, uint32_t detach)
+H3_REPLACE_INT(82234B98, effect_detach_from_object, {
+    const uint32_t handle = ctx.r3.u32;
+    constexpr uint32_t kIsEffect = 2;
+    GuestFrame frame(ctx, base, 16);
+    const uint32_t effect = cseries::DatumTryAndGet(TlsSlot(ctx, tls::kEffects), handle);
+    if (effect == 0)
+        return handle;
+    // +48 which object it hangs on, of any kind
+    const uint32_t object = Call(ctx, base, object_try_and_get_and_verify_type, Load32(effect + 48), kNone);
+    if (object == 0)
+        return 0;
+    // The list: {(byte) what kind of thing, .., +4 which one}. +322 how many bytes it has, +324 where it begins
+    const uint32_t count = SignedShort(object + 322) / 8;
+    for (uint32_t i = 0; i < count; ++i)
     {
-        constexpr uint32_t kTlsEffects = 136;
-        constexpr uint32_t kTlsEffectLinks = 4;
-        constexpr uint32_t kTagTable = 0x827CFF0C;  // the tag table: 8 bytes for each definition, +4 where it is
-        // What the original function leaves on the stack
-        memory.Store32(sp - 8, lr);
-        h3::native::cseries::StoreRegister(memory, sp - 24, r30);
-        h3::native::cseries::StoreRegister(memory, sp - 16, r31);
-        memory.Store32(sp - 112, sp);
-        // Find the effect; when it is gone already there is nothing to stop
-        uint32_t tls = memory.Load32(ctx.r13.u32);
-        uint32_t element = h3::native::cseries::DatumTryAndGet(memory.Load32(tls + kTlsEffects), effect);
-        if (element == 0)
-            return effect;
-        // Its definition, from the table of all files that are loaded
-        uint32_t definition = memory.Load32(memory.Load32(kTagTable) + ((memory.Load32(element + 8) << 3) & 0x0007FFF8) + 4);
-        uint32_t result = effect;
-        // Let go of the object
-        if ((detach & 0xFF) != 0)
+        const uint32_t entry = object + SignedShort(object + 324) + i * 8;
+        if (Load32(entry + 4) == handle && Load8(entry) == kIsEffect)
         {
-            std::optional<uint32_t> detached = EffectDetach(memory, ctx, effect);
-            if (!detached)
-                return std::nullopt;
-            result = *detached;
-        }
-        // Tell its sound to stop
-        uint32_t link = memory.Load32(element + 12);
-        if (link != 0xFFFFFFFF)
-        {
-            uint32_t entry = memory.Load32(memory.Load32(tls + kTlsEffectLinks) + 68) + (link & 0xFFFF) * 28;
-            memory.Store16(entry + 4, uint16_t(memory.Load16(entry + 4) | 2));
-            memory.Store32(element + 12, 0xFFFFFFFF);
-        }
-        // 32: it comes to its end
-        memory.Store32(element + 4, memory.Load32(element + 4) | 32);
-        // How long may it still take? Without an object there is another number
-        uint32_t source = memory.Load32(element + 48) == 0xFFFFFFFF ? definition + 16 : definition + 88;
-        memory.Store32(element + 128, objects::FloatRegisterBits(memory.Load32(source)));
-        return result;
-    }
-}
-
-// Tells an effect to come to its end: no new particles, and its sound stops.
-//   In:  r3 effect; r4 1 when it also has to let go of its object
-//   Out: r3 is what the original leaves there
-// (name unconfirmed)
-H3_REPLACE_STORES(820F8140, effect_mark_stopping, {
-    h3::native::cseries::StoreOverlay memory(stores);
-    return EffectMarkStopping(memory, ctx, ctx.r1.u32, uint32_t(ctx.lr), ctx.r30.u64, ctx.r31.u64, ctx.r3.u32, ctx.r4.u32);
-})
-
-// Stops all effects and sounds that something has.
-//   In:  r3 owner {+56 and +64 sounds, +72 to +80 effects}; r5 1 the sounds, too
-//   Out: r3 is what the original leaves there
-// (name unconfirmed)
-H3_REPLACE_STORES(82249EE0, effect_links_stop, {
-    constexpr uint32_t kTlsEffectLinks = 4;
-    h3::native::cseries::StoreOverlay memory(stores);
-    uint32_t owner = ctx.r3.u32, sp = ctx.r1.u32, frame = sp - 112;
-    // What the original function leaves on the stack
-    memory.Store32(sp - 8, uint32_t(ctx.lr));
-    h3::native::cseries::StoreRegister(memory, sp - 24, ctx.r30.u64);
-    h3::native::cseries::StoreRegister(memory, sp - 16, ctx.r31.u64);
-    memory.Store32(frame, sp);
-    uint32_t tls = memory.Load32(ctx.r13.u32);
-    if ((ctx.r5.u32 & 0xFF) != 0)
-    {
-        // The caller wants its sounds stopped too: there are two places for one
-        for (uint32_t offset : { 56u, 64u })
-        {
-            // Tell the sound to stop, and forget it
-            uint32_t link = memory.Load32(owner + offset);
-            if (link == 0xFFFFFFFF)
-                continue;
-            uint32_t entry = (link & 0xFFFF) * 28 + memory.Load32(memory.Load32(tls + kTlsEffectLinks) + 68);
-            memory.Store16(entry + 4, uint16_t(memory.Load16(entry + 4) | 2));
-            memory.Store32(owner + offset, 0xFFFFFFFF);
-            memory.Store32(owner + offset + 4, 0xFFFFFFFF);
+            Store32(entry + 4, kNone);
+            break;
         }
     }
-    // Up to three effects can hang on it. These are the places in the original that each call comes back to, because
-    // it leaves them on the stack
-    const uint32_t returns[] = { 0x82249F94, 0x82249FAC, 0x82249FC4 };
+    return object;
+})
+
+// Tells an effect to come to its end: there are no new particles, and its sound stops.
+//   In:  r3 effect; r4 1 to take it off its object as well
+//   Out: r3 = what effect_detach_from_object has given, else r3 as it came
+// (name unconfirmed)
+H3_REPLACE_INT(820F8140, effect_mark_stopping, {
+    const uint32_t handle = ctx.r3.u32, isTakenOff = ctx.r4.u32;
+    constexpr uint32_t kEnds = 32;
+    GuestFrame frame(ctx, base, 32);
+    const uint32_t effect = cseries::DatumTryAndGet(TlsSlot(ctx, tls::kEffects), handle);
+    if (effect == 0)
+        return handle;
+    // First off its object, then its sound (+12), and then the effect itself
+    const uint32_t definition = TagData(Load32(effect + 8));
+    const uint32_t result = True(isTakenOff) ? Call(ctx, base, effect_detach_from_object, handle) : handle;
+    EndSound(ctx, effect + 12);
+    Store32(effect + 4, Load32(effect + 4) | kEnds);
+    // How long it may still take. On an object that is another number
+    StoreFloat(effect + 128, Real(Load32(effect + 48) == kNone ? definition + 16 : definition + 88));
+    return result;
+})
+
+// Stops all effects that a thing has, and its sounds.
+//   In:  r3 the thing's list {.., +56 and +64 sounds, +72, +76 and +80 effects}; r5 1 for the sounds as well
+//   Out: r3 is a leftover, which nobody uses
+// (name unconfirmed)
+H3_REPLACE_INT(82249EE0, effect_links_stop, {
+    const uint32_t list = ctx.r3.u32, withSounds = ctx.r5.u32;
+    GuestFrame frame(ctx, base, 32);
+    // Two places for sounds, 8 bytes each: {+0 the sound, +4 a number that is forgotten with it (its meaning isn't known)}
+    if (True(withSounds))
+        for (uint32_t place = list + 56; place < list + 72; place += 8)
+            if (Load32(place) != kNone)
+            {
+                EndSound(ctx, place);
+                Store32(place + 4, kNone);
+            }
+    // The effects end by themselves; the list only forgets them
     uint32_t result = 0;
-    for (uint32_t i = 0; i < 3; i++)
+    for (uint32_t place = list + 72; place < list + 84; place += 4)
     {
-        // The same for the effects
-        uint32_t effect = memory.Load32(owner + 72 + 4 * i);
-        result = effect;
-        if (effect == 0xFFFFFFFF)
+        result = Load32(place);
+        if (result == kNone)
             continue;
-        // Tell it to stop, and forget about it here
-        std::optional<uint32_t> marked =
-            EffectMarkStopping(memory, ctx, frame, returns[i], 0xFFFFFFFFFFFFFFFFull, ctx.r3.u64, effect, 1);
-        if (!marked)
-            return std::nullopt;
-        result = *marked;
-        memory.Store32(owner + 72 + 4 * i, 0xFFFFFFFF);
+        result = Call(ctx, base, effect_mark_stopping, result, 1u);
+        Store32(place, kNone);
     }
     return result;
 })
 
-#endif
-
-// Hides an effect that nobody can see. One that isn't looping is stopped then: it would be over before anybody
+// Hides an effect that nobody can see, or shows it again. One that ends by itself is stopped when nobody sees it: it would be over before anybody
 // comes.
 //   In:  r3 effect
 //   Out: r3 = 1 when it was stopped, else 0
 // (name unconfirmed)
-H3_REPLACE_STORES(82239350, effect_hidden_update, {
-    h3::native::cseries::StoreOverlay memory(stores);
-    namespace tls = h3::native::game::tls;
-    constexpr uint32_t kTlsEffects = 136;
-    uint32_t handle = ctx.r3.u32, frame = h3::native::cseries::PushFrame(memory, ctx, 32, 96);
-    uint32_t effect = memory.Load32(objects::TlsSlot(ctx, kTlsEffects) + 68) + (handle & 0xFFFF) * 156;
-    uint32_t definition = objects::RawTagAddress(memory.Load32(effect + 8)), flags = memory.Load32(effect + 4);
-    uint32_t globals = objects::TlsSlot(ctx, 184);
-    bool hidden = true;
-    // One in the player's own view (their gun's fire)
-    if ((flags & 0x10000) != 0)
-        hidden = memory.Load8(objects::TlsSlot(ctx, 284) + 3) == 0;
-    // Always seen: in a scene that is played (a cinematic), or when the definition says so
-    else if ((globals != 0 && memory.Load8(globals + 5) != 0) || (memory.Load32(definition) & 0x20) != 0)
-        hidden = false;
-    // Else: is its room seen by somebody? One bit for each room; >> 5 picks the word (32 bits in each), & 31 the bit
-    else if (memory.Load8(effect + 32) != 255)
-    {
-        uint32_t cluster = memory.Load8(effect + 33), sets = (memory.Load32(definition) & 0x200) != 0 ? 15886 : 16014;
-        uint32_t word = uint32_t(int32_t(int8_t(memory.Load8(effect + 32))) * 8) + (cluster >> 5) + sets;
-        hidden = (memory.Load32(objects::TlsSlot(ctx, tls::kGameGlobals) + word * 4) & (1u << (cluster & 31))) == 0;
-    }
-    // No change
-    if (hidden == ((flags & 4) != 0))
+H3_REPLACE_INT(82239350, effect_hidden_update, {
+    const uint32_t handle = ctx.r3.u32;
+    constexpr uint32_t kIsHidden = 4, kGoesOn = 0x201, kIsInOwnView = 0x10000;  // bits of the effect
+    constexpr uint32_t kIsAlwaysSeen = 0x20, kNearIsEnough = 0x200;  // bits of its definition
+    GuestFrame frame(ctx, base, 16);
+    const uint32_t effect = TlsElement(ctx, tls::kEffects, handle, 156), definition = TagData(Load32(effect + 8)), bits = Load32(effect + 4);
+    const auto IsSeen = [&] {
+        // Something in a player's own view, such as the fire of their gun
+        if ((bits & kIsInOwnView) != 0)
+            return Load8(TlsSlot(ctx, tls::kRasterizerGameStates) + 3) != 0;
+        // A cinematic shows everything
+        if (const uint32_t cinematics = TlsSlot(ctx, tls::kCinematics); cinematics != 0 && Load8(cinematics + 5) != 0)
+            return true;
+        if ((Load32(definition) & kIsAlwaysSeen) != 0)
+            return true;
+        // Is its room (cluster) seen by somebody, or near enough? +32 (byte) which part of the level, 255 none; +33 (byte) which room. The game has
+        // two lists for that, of 32 bytes for each part of the level: one bit for each room
+        const uint32_t levelPart = Load8(effect + 32), room = Load8(effect + 33);
+        if (levelPart == 255)
+            return false;
+        constexpr uint32_t kNearRooms = 63544, kSeenRooms = 64056;
+        const uint32_t rooms = TlsSlot(ctx, tls::kGameGlobals) + ((Load32(definition) & kNearIsEnough) != 0 ? kNearRooms : kSeenRooms);
+        return (Load32(rooms + Signed8(levelPart) * 32 + room / 32 * 4) & objects::ShiftBit(room % 32)) != 0;
+    };
+    const bool isSeen = IsSeen();
+    if (isSeen == ((bits & kIsHidden) == 0))
         return 0;
-    flags = hidden ? flags | 4 : flags & ~4u;
-    memory.Store32(effect + 4, flags);
-    // Seen again, or it is looping: it goes on when somebody comes
-    if (!hidden || (flags & 0x201) != 0)
+    const uint32_t newBits = isSeen ? bits & ~kIsHidden : bits | kIsHidden;
+    Store32(effect + 4, newBits);
+    // One that goes on without end is still there when somebody comes
+    if (isSeen || (newBits & kGoesOn) != 0)
         return 0;
-    if (!EffectMarkStopping(memory, ctx, frame, 0x8223950C, ctx.r30.u64, ctx.r31.u64, handle, 1))
-        return std::nullopt;
+    Call(ctx, base, effect_mark_stopping, handle, 1u);
     return 1;
 })

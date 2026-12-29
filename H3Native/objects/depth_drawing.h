@@ -7,14 +7,14 @@
 #include <bit>
 #include <cstdint>
 
-PPC_EXTERN_FUNC(sub_821689E8);
-PPC_EXTERN_FUNC(sub_82168A58);
-PPC_EXTERN_FUNC(sub_82168B00);
+PPC_EXTERN_FUNC(sub_821689E8);  // device_set_depth_test_enable
+PPC_EXTERN_FUNC(sub_82168A58);  // device_set_slope_scaled_depth_bias
+PPC_EXTERN_FUNC(sub_82168B00);  // device_set_depth_bias
 
 namespace h3::native::objects::call_helpers
 {
-    // Tells the graphics chip how the brightness of what is drawn is kept, unless it knows already. Pictures with small numbers
-    // hold only a part of the brightness
+    // Tells the graphics chip that what is drawn next isn't hidden by what is in front of it, unless it knows already. The same as
+    // rasterizer_set_depth_mode with way 2. (kIsSmall: 1 when depths are counted from far to near, then all signs are the other way)
     inline void PrepareDepthDrawing(PPCContext& ctx, uint8_t* base)
     {
         constexpr uint32_t kIsSmall = 0x828C46BC, kSetUpFor = 0x828C46AF, kState = 0x8281DAB0, kReady = 2;

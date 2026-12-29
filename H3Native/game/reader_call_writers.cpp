@@ -3,118 +3,77 @@
 //
 // Actors are the AI's soldiers (2700 bytes each); a prop reference is what an actor knows about somebody.
 //
-// These versions keep what they want to change in "stores", and it is written at the end.
 // H3Native/README.md explains how to read these functions; names are guesses.
 
-#include "cseries/call_frame.h"
 #include "cseries/data_array.h"
 #include "cseries/ppc_float.h"
-#include "cseries/store_overlay.h"
 #include "game/game_state_layout.h"
-#include "guest_call.h"
-#include "objects/object_reads.h"
+#include "objects/call_helpers.h"
 #include "replace.h"
+#include "types/variables_sound.h"
 
 #include <cmath>
 #include <cstdint>
-#include <cstring>
-#include <optional>
 
-PPC_EXTERN_FUNC(sub_820F9528);  // gain_to_decibels
-PPC_EXTERN_FUNC(sub_820F9390);  // sound_get_gain
-PPC_EXTERN_FUNC(sub_82087890);
-PPC_EXTERN_FUNC(sub_8233C698);  // object_region_is_destroyed
-PPC_EXTERN_FUNC(sub_820B3838);  // actor_weapon_class_get
-PPC_EXTERN_FUNC(sub_8231C7E0);  // object_try_and_get_2
-PPC_EXTERN_FUNC(sub_8253C398);
-PPC_EXTERN_FUNC(sub_820D5C20);  // user_next_controller_get
-PPC_EXTERN_FUNC(sub_821F7968);  // looping_sound_find
-PPC_EXTERN_FUNC(sub_820AFB40);  // actor_get_current_weapon_properties
-PPC_EXTERN_FUNC(sub_820B6668);  // actor_get_vehicle_properties
-PPC_EXTERN_FUNC(sub_8252FD48);  // actor_vehicle_range_get
-PPC_EXTERN_FUNC(sub_820AE250);  // object_get_scariness
-PPC_EXTERN_FUNC(sub_820AF9F0);  // prop_reference_position
+H3_GAME_FUNCTION(82087890, texture_count_levels);
+H3_GAME_FUNCTION(820AE250, object_get_scariness);
+H3_GAME_FUNCTION(820AF9F0, prop_reference_position);
+H3_GAME_FUNCTION(820AFB40, actor_get_current_weapon_properties);
+H3_GAME_FUNCTION(820B3838, actor_get_posture);
+H3_GAME_FUNCTION(820B6668, actor_get_vehicle_properties);
+H3_GAME_FUNCTION(820D5C20, player_next_user_get);
+H3_GAME_FUNCTION(820F9390, sound_get_gain);
+H3_GAME_FUNCTION(820F9528, gain_to_decibels);
+H3_GAME_FUNCTION(821F7968, looping_sound_find);
+H3_GAME_FUNCTION(8231C7E0, object_try_and_get_2);
+H3_GAME_FUNCTION(8233C698, object_region_is_destroyed);
+H3_GAME_FUNCTION(8252FD48, actor_vehicle_range_get);
+H3_GAME_FUNCTION(8253C398, actor_get_search_time_left);
 
 namespace
 {
-    namespace objects = h3::native::objects;
-    namespace cseries = h3::native::cseries;
-    namespace ppc = h3::native::cseries::ppc;
-    namespace tls = h3::native::game::tls;
-    using h3::native::Call;
-    using cseries::PushFrame;
-    using cseries::Store64;
-    using cseries::StoreOverlay;
+    using namespace h3::native;
+    using namespace h3::native::objects::call_helpers;
+    using objects::Load16;
+    using objects::Load32;
+    using objects::Load8;
     using objects::Single;
-    using objects::SingleBits;
+    using objects::TlsSlot;
+    namespace ppc = cseries::ppc;
+    using namespace h3::native::vars;
+    namespace tls = h3::native::game::tls;
 
-    constexpr uint32_t kNone = 0xFFFFFFFF;
-    constexpr uint32_t kDataOffset = 68;  // data array: the elements
-    constexpr uint32_t kMaximumSteps = 1u << 16;
-
-    constexpr uint32_t kSoundArray = 0x827E3650;  // the sounds that play, 292 bytes each
-    constexpr uint32_t kCountedArray = 0x827E364C;  // an array of what is counted, 28 bytes each
-    constexpr uint32_t kSoundManager = 0x827D1F10;  // the sound system: the listeners (80 bytes each) and its time
-    constexpr uint32_t kRealZero = 0x8202251C;  // 0.0
-    constexpr uint32_t kRealOne = 0x820221FC;  // 1.0
-    constexpr uint32_t kRealHalf = 0x82022DC0;  // 0.5
     constexpr uint32_t kRealThreeHalves = 0x82026484;  // 1.5
     constexpr uint32_t kRealFour = 0x8202A1A4;  // 4.0
-    constexpr uint32_t kPropStates = 0x820239F0;  // a byte in that table (20 bytes for each entry), by how well it is known
-
-    uint32_t Element(const StoreOverlay& memory, const PPCContext& ctx, uint32_t slot, uint32_t index, uint32_t bytes)
-    {
-        return memory.Load32(objects::TlsSlot(ctx, slot) + kDataOffset) + (index & 0xFFFF) * bytes;
-    }
-    uint32_t ObjectData(const StoreOverlay& memory, const PPCContext& ctx, uint32_t object)
-    {
-        return memory.Load32(memory.Load32(objects::TlsSlot(ctx, tls::kObjects) + kDataOffset) + ((object << 4) & 0x000FFFF0) + 12);
-    }
-    double FloatOf(uint32_t bits)
-    {
-        float value;
-        std::memcpy(&value, &bits, sizeof(value));
-        // The same bits, read as a number with a decimal point
-        return double(value);
-    }
-    // The high 20 bits of a packed word plus an amount, its low 12 kept.
-    // 0xFFFFF000 keeps the upper 20 bits, 0xFFF the lower 12
-    uint32_t AddHigh20(uint32_t word, uint32_t amount) { return (((word & 0xFFFFF000) + amount) & 0xFFFFF000) | (word & 0xFFF); }
+    constexpr uint32_t kPostureStays = 0x820239F0;  // in the table of postures, 20 bytes for each: a byte that is 1 for the injured and captured
 }
 
-// Sets how loud a sound is on each of four loudspeakers.
-//   In:  r3 sound; r4 definition; r5 source; r6 where to put it {+0 flags, +44 four times decibels}
+// Works out how loud each of the four loudspeakers plays a sound.
+//   In:  r3 sound; r4 its definition; r5 source {+4 (byte) which one of the sound's}; r6 where to write it {+0 bits, +44 four times decibels}
 //   Out: r3 = 1, or 0 when the sound isn't there any more
 // (name unconfirmed)
-H3_REPLACE_STORES(821F80E0, sound_channel_gains_set, {
-    if (ppc::FlushModeOn())
-        return std::nullopt;
-    StoreOverlay memory(stores);
-    uint32_t frame = PushFrame(memory, ctx, 26, 144), out = ctx.r6.u32, source = ctx.r5.u32, tagIndex = ctx.r4.u32;
-    uint32_t sound = cseries::DatumTryAndGet(memory.Load32(kSoundArray), ctx.r3.u32);
+H3_REPLACE_INT(821F80E0, sound_channel_gains_set, {
+    const uint32_t sound = ctx.r3.u32, definition = ctx.r4.u32, source = ctx.r5.u32, out = ctx.r6.u32;
+    constexpr uint32_t kIsRunning = 0x6000, kHasLoudness = 16, kSourceBytes = 36;
+    GuestFrame frame(ctx, base, 64);
+    ppc::FlushModeOff flushModeOff(ctx);
     // It has to be the same one still
-    if (sound == 0 || memory.Load32(sound + 8) != (memory.Load32(sound + 4) | 0x6000))
+    const uint32_t data = cseries::DatumTryAndGet(Load32(kLoopingSoundTable), sound);
+    if (data == 0 || Load32(data + 8) != (Load32(data + 4) | kIsRunning))
         return 0;
-    uint32_t record = sound + uint32_t(int32_t(int8_t(memory.Load8(source + 4))) * 36) + 168;
-    uint32_t tag = objects::RawTagAddress(tagIndex);
-    for (uint32_t i = 0; i < 4; i++)
+    const uint32_t loudness = data + 168 + Signed8(Load8(source + 4)) * kSourceBytes, tag = TagData(definition);
+    for (uint32_t i = 0; i < 4; ++i)
     {
         // From "0 to 1" to decibels
-        ctx.f1.f64 = double(memory.LoadFloat(record + i * 4));
-        uint32_t curve = Call(ctx, base, sub_820F9528);
-        ctx.f1.f64 = double(memory.LoadFloat(sound + 20));
-        uint32_t gain = Call(ctx, base, sub_820F9390, tag, curve);
-        uint32_t offset = memory.Load32(sound + 24);
-        memory.Store32(frame + 80, gain);
-        memory.Store32(frame + 84, offset);
-        // And the sound's own volume
-        double sum = Single(FloatOf(gain) + FloatOf(offset));
-        if (std::isnan(sum))
-            return std::nullopt;
-        memory.Store32(out + 44 + i * 4, SingleBits(sum));
+        ctx.f1.f64 = Real(loudness + i * 4);
+        const uint32_t decibels = Call(ctx, base, gain_to_decibels);
+        ctx.f1.f64 = Real(data + 20);
+        // In decibels a sum makes a sound louder: add the sound's own volume
+        Store32(frame.Address(0), Call(ctx, base, sound_get_gain, tag, decibels));
+        Store32(frame.Address(4), Load32(data + 24));
+        StoreFloat(out + 44 + i * 4, Single(Real(frame.Address(0)) + Real(frame.Address(4))));
     }
-    // 16: these four numbers are there
-    memory.Store32(out, memory.Load32(out) | 16);
+    Store32(out, Load32(out) | kHasLoudness);
     return 1;
 })
 
@@ -122,258 +81,217 @@ H3_REPLACE_STORES(821F80E0, sound_channel_gains_set, {
 //   In:  r3 texture {+32 address, +48 address of the smaller versions}; r4 and r5 how far
 //   Out: r3 = how many sizes there are
 // (name unconfirmed)
-H3_REPLACE_STORES(82087828, packed_sizes_add, {
-    StoreOverlay memory(stores);
-    uint32_t record = ctx.r3.u32, first = ctx.r4.u32, second = ctx.r5.u32;
-    PushFrame(memory, ctx, 30, 112);
-    memory.Store32(record + 32, AddHigh20(memory.Load32(record + 32), first));
-    uint32_t count = Call(ctx, base, sub_82087890, record);
+H3_REPLACE_INT(82087828, texture_addresses_move, {
+    const uint32_t texture = ctx.r3.u32, moved = ctx.r4.u32, smallerMoved = ctx.r5.u32;
+    // An address shares its word with other things: it has the upper 20 bits
+    constexpr uint32_t kAddressBits = 0xFFFFF000;
+    const auto Move = [&](uint32_t place, uint32_t bytes) {
+        const uint32_t word = Load32(place);
+        Store32(place, (((word & kAddressBits) + bytes) & kAddressBits) | (word & ~kAddressBits));
+    };
+    GuestFrame frame(ctx, base, 32);
+    Move(texture + 32, moved);
     // Are there smaller versions?
-    if (count > 1)
-        memory.Store32(record + 48, AddHigh20(memory.Load32(record + 48), second));
-    return count;
+    const uint32_t sizes = Call(ctx, base, texture_count_levels, texture);
+    if (sizes > 1)
+        Move(texture + 48, smallerMoved);
+    return sizes;
 })
 
-// Notes which things on an object are gone since the piece they were on is broken.
-//   In:  r3 owner {+8 object}; r4 things (28 bytes each); r5 where to put it, one bit each
-//   Out: r3 is what the original leaves there
+// Notes which links between the parts of a thing still hold. A link holds as long as one of the pieces that carry it is whole, and one that needs no
+// piece holds always.
+//   In:  r3 the thing's part of the physics {.., +8 object}; r4 its model {.., +72 how it can break {.., +76 how many links, +80 the links, 28
+//          bytes each {.., +8 how many pieces, +12 the pieces}}}; r5 where to write it: one bit for each link
+//   Out: r3 is a leftover, which nobody uses
 // (name unconfirmed)
-H3_REPLACE_STORES(822575A8, missing_piece_bits_update, {
-    StoreOverlay memory(stores);
-    PushFrame(memory, ctx, 22, 176);
-    uint32_t owner = ctx.r3.u32, set = ctx.r4.u32, bits = ctx.r5.u32, result = owner;
-    for (uint32_t i = 0; int32_t(i) < int32_t(memory.Load32(memory.Load32(set + 72) + 76)); i++)
+H3_REPLACE_INT(822575A8, object_links_note_intact, {
+    const uint32_t body = ctx.r3.u32, model = ctx.r4.u32, holds = ctx.r5.u32;
+    constexpr uint32_t kLinkBytes = 28, kPieceBytes = 36, kCarries = 1;
+    GuestFrame frame(ctx, base, 96);
+    for (uint32_t i = 0; int32_t(i) < int32_t(Load32(Load32(model + 72) + 76)); ++i)
     {
-        if (i == kMaximumSteps)
-            return std::nullopt;
-        // ">> 5" picks the word (32 bits in each), & 31 the bit
-        uint32_t entry = memory.Load32(memory.Load32(set + 72) + 80) + i * 28, word = bits + (i >> 5) * 4, bit = 1u << (i & 31);
-        memory.Store32(word, memory.Load32(word) & ~bit);
-        int32_t pieces = int32_t(memory.Load32(entry + 8));
-        // On no piece at all: gone, too
-        bool missing = pieces == 0;
-        // Is any of its pieces broken?
-        for (int32_t j = 0; j < pieces && !missing; j++)
+        const uint32_t link = Load32(Load32(model + 72) + 80) + i * kLinkBytes, pieces = Load32(link + 8);
+        // Take the bit away first, and set it again if anything still carries this link
+        const uint32_t word = holds + i / 32 * 4, bit = objects::ShiftBit(i % 32);
+        Store32(word, Load32(word) & ~bit);
+        // One whole piece is enough
+        bool isHeld = pieces == 0;
+        for (uint32_t j = 0; int32_t(j) < int32_t(pieces) && !isHeld; ++j)
         {
-            // A piece has 36 bytes. Without flag 1 it can't break
-            uint32_t piece = memory.Load32(entry + 12) + uint32_t(j) * 36;
-            if ((memory.Load32(piece + 4) & 1) == 0)
-                continue;
-            result = Call(ctx, base, sub_8233C698, memory.Load32(owner + 8), uint32_t(int32_t(int16_t(memory.Load16(piece)))),
-                uint32_t(int32_t(int16_t(memory.Load16(piece + 2)))));
-            missing = (result & 0xFF) == 0;
+            // {+0 which part of the object, +2 which version of it, +4 bits}
+            const uint32_t piece = Load32(link + 12) + j * kPieceBytes;
+            if ((Load32(piece + 4) & kCarries) != 0)
+                isHeld = !True(Call(ctx, base, object_region_is_destroyed, Load32(body + 8), SignedShort(piece), SignedShort(piece + 2)));
         }
-        // Note it with this one's bit
-        if (missing)
-            memory.Store32(word, memory.Load32(word) | bit);
+        if (isHeld)
+            Store32(word, Load32(word) | bit);
     }
-    return result;
+    return ctx.r3.u32;
 })
 
-// Whether an actor has existed for at least 1.5 seconds and has a weapon for it to do something.
+// Whether an actor may do something new: it exists for at least 1.5 seconds, and its posture isn't one in which it stays as it is (injured,
+// captured).
 //   In:  r3 actor
 //   Out: r3 = 1 or 0
 // (name unconfirmed)
-H3_REPLACE_STORES(8254FD10, actor_idle_long_enough, {
-    if (ppc::FlushModeOn())
-        return std::nullopt;
-    StoreOverlay memory(stores);
-    uint32_t frame = PushFrame(memory, ctx, 32, 96), time = objects::TlsSlot(ctx, tls::kGameTimeGlobals);
-    uint32_t index = ctx.r3.u32, actor = Element(memory, ctx, tls::kActors, index, 2700);
-    int32_t rate = int16_t(memory.Load16(time + 4));
-    int32_t age = int32_t(memory.Load32(time + 12) - memory.Load32(actor + 68));
-    // The original leaves its numbers on the stack; so do we
-    Store64(memory, frame + 80, uint64_t(int64_t(rate)));
-    // Seconds times ticks per second, plus a half to round to the nearest
-    int32_t wait = objects::TruncateToInt32(
-        Single(Single(double(rate)) * double(memory.LoadFloat(kRealThreeHalves)) + double(memory.LoadFloat(kRealHalf))));
-    memory.Store32(frame + 80, uint32_t(wait));
-    if (age < wait)
+H3_REPLACE_INT(8254FD10, actor_idle_long_enough, {
+    const uint32_t actor = ctx.r3.u32;
+    GuestFrame frame(ctx, base, 16);
+    ppc::FlushModeOff flushModeOff(ctx);
+    const uint32_t time = TlsSlot(ctx, tls::kGameTimeGlobals), age = Load32(time + 12) - Load32(Actor(ctx, actor) + 68);
+    // 1.5 seconds in ticks, to the nearest one. The original converts both numbers on its stack
+    const uint32_t ticksPerSecond = SignedShort(time + 4);
+    Store64(frame.Address(0), uint64_t(int64_t(int32_t(ticksPerSecond))));
+    const uint32_t wait = ToWhole(Single(ToReal(ticksPerSecond) * Real(kRealThreeHalves) + Real(kHalf)));
+    Store32(frame.Address(0), wait);
+    if (int32_t(age) < int32_t(wait))
         return 0;
-    // Some kinds of weapon don't allow it
-    int32_t state = int32_t(Call(ctx, base, sub_820B3838, index));
-    if (state <= 0)
-        return 1;
-    return memory.Load8(kPropStates + uint32_t(state) * 20) == 0 ? 1 : 0;
+    const uint32_t posture = Call(ctx, base, actor_get_posture, actor);
+    return int32_t(posture) <= 0 || Load8(kPostureStays + posture * 20) == 0 ? 1 : 0;
 })
 
-// Tells which object a unit has just been hit by or has touched, if that part of it is a special one.
-//   In:  r3 unit; r4 where to put the object, or NONE; r5 where to put which part
+// Tells which object a character aims at, if a weapon can follow the part of it that it aims at ("tracking"). Not every part of a model can be
+// followed; its file says which ones.
+//   In:  r3 unit {.., +536 what it aims at, +540 which part, +544 how surely, 1 completely}; r4 where to put the object, or NONE; r5 where to put
+//        which part
 //   Out: r3 = 1 or 0
 // (name unconfirmed)
-H3_REPLACE_STORES(82351028, unit_seat_entry_match, {
-    StoreOverlay memory(stores);
-    PushFrame(memory, ctx, 29, 112);
-    uint32_t out = ctx.r4.u32, outEntry = ctx.r5.u32, data = ObjectData(memory, ctx, ctx.r3.u32);
-    // Unless one is found
-    memory.Store8(outEntry, 0xFF);
-    memory.Store32(out, kNone);
-    // The object, its part, and how sure it is
-    uint32_t other = memory.Load32(data + 536);
-    if (other == kNone || double(memory.LoadFloat(data + 544)) < double(memory.LoadFloat(kRealOne)))
+H3_REPLACE_INT(82351028, unit_get_trackable_target, {
+    const uint32_t unit = ctx.r3.u32, out = ctx.r4.u32, partOut = ctx.r5.u32;
+    constexpr uint32_t kCanBeFollowed = 1, kPartBytes = 32;
+    GuestFrame frame(ctx, base, 32);
+    // Nothing, as long as nothing is found
+    Store8(partOut, 0xFF);
+    Store32(out, kNone);
+    const uint32_t data = Data(ctx, unit), target = Load32(data + 536), part = Load32(data + 540);
+    if (target == kNone || Real(data + 544) < Real(kOne))
         return 0;
-    // Is it still there?
-    uint32_t otherData = Call(ctx, base, sub_8231C7E0, other, kNone);
-    if (otherData == 0)
+    // Is it still there, and does it have a model?
+    const uint32_t targetData = Call(ctx, base, object_try_and_get_2, target, kNone);
+    if (targetData == 0 || int32_t(part) < 0)
         return 0;
-    int32_t entry = int32_t(memory.Load32(data + 540));
-    uint32_t index = memory.Load32(objects::RawTagAddress(memory.Load32(otherData)) + 64);
-    if (entry < 0 || index == kNone)
+    const uint32_t modelTag = Load32(TagData(Load32(targetData)) + 64);
+    if (modelTag == kNone)
         return 0;
-    // Does this part have the flag in the model?
-    uint32_t tag = objects::RawTagAddress(index);
-    if (entry >= int32_t(memory.Load32(tag + 148)) || (memory.Load32(memory.Load32(tag + 152) + uint32_t(entry) * 32 + 24) & 1) == 0)
+    // The model says for each part whether it can be followed {.., +148 how many parts, +152 the parts {.., +24 bits}}
+    const uint32_t model = TagData(modelTag);
+    if (int32_t(part) >= int32_t(Load32(model + 148)) || (Load32(Load32(model + 152) + part * kPartBytes + 24) & kCanBeFollowed) == 0)
         return 0;
-    memory.Store32(out, other);
-    memory.Store8(outEntry, uint8_t(entry));
+    Store32(out, target);
+    Store8(partOut, part);
     return 1;
 })
 
-// Whether two actors are within 4 units of each other, and the other one has done something in the last 4 seconds.
-//   In:  r3 and r4 actors; r5 where to put how far, or 0; r6 where to put how long ago, or 0
+// Whether two actors are within 4 units of each other, and the search of the other one ends in less than 4 seconds.
+//   In:  r3 and r4 actors; r5 where to put how far apart they are, or 0; r6 where to put the time of the search in ticks (2 bytes), or 0
 //   Out: r3 = 1 or 0
 // (name unconfirmed)
-H3_REPLACE_STORES(82542BB8, actors_near_and_recent, {
-    if (ppc::FlushModeOn())
-        return std::nullopt;
-    StoreOverlay memory(stores);
-    auto real = [&](uint32_t address) { return double(memory.LoadFloat(address)); };
-    uint32_t frame = PushFrame(memory, ctx, 28, 128), outDistance = ctx.r5.u32, outTicks = ctx.r6.u32, other = ctx.r4.u32;
-    uint32_t a = Element(memory, ctx, tls::kActors, ctx.r3.u32, 2700), b = Element(memory, ctx, tls::kActors, other, 2700);
-    // By Pythagoras
-    // +856 is where each of them is (x, y, z)
-    double dx = Single(real(b + 856) - real(a + 856));
-    double dz = Single(real(b + 864) - real(a + 864));
-    double dy = Single(real(b + 860) - real(a + 860));
-    double squared = Single(dz * dz);
-    squared = Single(dx * dx + squared);
-    squared = Single(dy * dy + squared);
-    double distance = Single(std::sqrt(squared)), four = real(kRealFour);
-    if (std::isnan(distance))
-        return std::nullopt;
-    // 32767 is the largest number: "not for a long time". It stays that when they are 4 units apart or more
-    uint32_t ticks = 32767, near = 0;
+H3_REPLACE_INT(82542BB8, actors_near_and_search_ending, {
+    const uint32_t actor = ctx.r3.u32, other = ctx.r4.u32, distanceOut = ctx.r5.u32, timeOut = ctx.r6.u32;
+    constexpr uint32_t kNoEnd = 0x7FFF;
+    GuestFrame frame(ctx, base, 48);
+    ppc::FlushModeOff flushModeOff(ctx);
+    // +856 where each of them is (x, y, z). The distance by Pythagoras
+    const uint32_t from = Actor(ctx, actor) + 856, to = Actor(ctx, other) + 856;
+    const double x = Single(Real(to) - Real(from)), y = Single(Real(to + 4) - Real(from + 4)), z = Single(Real(to + 8) - Real(from + 8));
+    const double distance = Single(std::sqrt(Single(y * y + Single(x * x + Single(z * z)))));
+    const double four = Real(kRealFour);
+    uint32_t time = kNoEnd;
+    bool isBoth = false;
     if (distance < four)
     {
-        // Only ask for the time when they are near
-        ticks = Call(ctx, base, sub_8253C398, other);
-        int32_t whole = int16_t(uint16_t(ticks));
-        Store64(memory, frame + 80, uint64_t(int64_t(whole)));
-        // Ticks times seconds per tick
-        double seconds = Single(real(objects::TlsSlot(ctx, tls::kGameTimeGlobals) + 8) * Single(double(whole)));
-        near = seconds < four ? 1 : 0;
+        // Only ask for the time when they are near. The original converts it on its stack
+        time = Call(ctx, base, actor_get_search_time_left, other);
+        const uint32_t ticks = Signed16(time);
+        Store64(frame.Address(0), uint64_t(int64_t(int32_t(ticks))));
+        const double secondsPerTick = Real(TlsSlot(ctx, tls::kGameTimeGlobals) + 8);
+        isBoth = Single(secondsPerTick * ToReal(ticks)) < four;
     }
-    if (outDistance != 0)
-        memory.Store32(outDistance, SingleBits(distance));
-    if (outTicks != 0)
-        memory.Store16(outTicks, uint16_t(ticks));
-    return near;
+    if (distanceOut != 0)
+        StoreFloat(distanceOut, distance);
+    if (timeOut != 0)
+        Store16(timeOut, time);
+    return isBoth ? 1 : 0;
 })
 
 // Goes on to the next controller that belongs to a player.
 //   In:  r3 cursor {player, controller}
 //   Out: r3 = 1, or 0 at the end
 // (name unconfirmed)
-H3_REPLACE_STORES(821F7700, player_controller_iterator_next, {
-    StoreOverlay memory(stores);
-    uint32_t iterator = ctx.r3.u32;
-    // What the original leaves on the stack
-    PushFrame(memory, ctx, 32, 96);
-    uint32_t player = memory.Load32(iterator);
-    // Look for the next controller after the one that the cursor is at (sub_820D5C20)
-    if (player != kNone)
-        memory.Store32(iterator + 4, Call(ctx, base, sub_820D5C20, player, memory.Load32(iterator + 4)));
-    return memory.Load32(iterator + 4) != kNone ? 1 : 0;
+H3_REPLACE_INT(821F7700, player_controller_iterator_next, {
+    const uint32_t cursor = ctx.r3.u32;
+    GuestFrame frame(ctx, base, 16);
+    // Look for the next one after the controller where the cursor is
+    if (const uint32_t player = Load32(cursor); player != kNone)
+        Store32(cursor + 4, Call(ctx, base, player_next_user_get, player, Load32(cursor + 4)));
+    return Load32(cursor + 4) != kNone ? 1 : 0;
 })
 
 // Notes that a looping sound is used once more; it goes on until nobody uses it.
 //   In:  r3 sound
 //   Out: r3 = its entry, or NONE
 // (name unconfirmed)
-H3_REPLACE_STORES(821F7A30, counted_sound_use_add, {
-    StoreOverlay memory(stores);
-    PushFrame(memory, ctx, 32, 96);
-    uint32_t manager = memory.Load32(kSoundManager), sound = ctx.r3.u32;
-    // The sound system isn't ready
-    if (memory.Load8(manager + 152) == 0 || memory.Load8(manager + 153) == 0 || memory.Load8(manager + 154) == 0 || sound == kNone)
-        return kNone;
-    uint32_t handle = Call(ctx, base, sub_821F7968, sound);
-    if (handle == kNone)
-        return kNone;
-    uint32_t uses = memory.Load32(memory.Load32(kCountedArray) + kDataOffset) + (handle & 0xFFFF) * 28 + 2;
-    // The lower two bits of the byte are something else, so one more use is 4
-    memory.Store8(uses, uint8_t(memory.Load8(uses) + 4));
-    return handle;
+H3_REPLACE_INT(821F7A30, counted_sound_use_add, {
+    const uint32_t sound = ctx.r3.u32;
+    GuestFrame frame(ctx, base, 16);
+    // The sound system says with three bytes whether it is ready
+    const uint32_t system = Load32(kSoundSystem);
+    const bool isReady = Load8(system + 152) != 0 && Load8(system + 153) != 0 && Load8(system + 154) != 0;
+    const uint32_t entry = isReady && sound != kNone ? Call(ctx, base, looping_sound_find, sound) : kNone;
+    if (entry != kNone)
+    {
+        // The lower two bits of the byte are something else, so one more use is 4
+        const uint32_t uses = Element(Load32(kSoundImpulses), entry, 28) + 2;
+        Store8(uses, Load8(uses) + 4);
+    }
+    return entry;
 })
 
 // Begins a charge with a vehicle: works out how close the actor has to come to its target before it rams it.
-//   In:  r3 actor; r4 the behavior's state {+36 the distance}
-//   Out: r3 = 1, or 0 without a target
-// (name from the game's own list of behaviors: "vehicle_charge")
-H3_REPLACE_STORES(82530010, behavior_vehicle_charge_begin, {
-    if (ppc::FlushModeOn())
-        return std::nullopt;
-    StoreOverlay memory(stores);
-    auto real = [&](uint32_t address) { return double(memory.LoadFloat(address)); };
-    uint32_t index = ctx.r3.u32, state = ctx.r4.u32, actor = Element(memory, ctx, tls::kActors, index, 2700);
-    PushFrame(memory, ctx, 27, 128);
-    // With some weapons, count down until it may shoot again
-    uint32_t weapon = Call(ctx, base, sub_820AFB40, index);
-    if (weapon != 0 && memory.Load16(weapon + 130) == 3)
-    {
-        int32_t left = int16_t(memory.Load16(actor + 2326));
-        if (left > 0)
-            memory.Store16(actor + 2326, uint16_t(left - 1));
-    }
-    if (memory.Load32(actor + 1196) == kNone)
+//   In:  r3 actor; r4 the behavior's state {.., +36 the distance}
+//   Out: r3 = 1, or 0 without a target (name from the game's own list of behaviors: "vehicle_charge")
+H3_REPLACE_INT(82530010, behavior_vehicle_charge_begin, {
+    const uint32_t index = ctx.r3.u32, state = ctx.r4.u32;
+    constexpr uint32_t kWaits = 3;
+    GuestFrame frame(ctx, base, 48);
+    ppc::FlushModeOff flushModeOff(ctx);
+    // With some weapons a time runs down first
+    const uint32_t actor = Actor(ctx, index), weapon = Call(ctx, base, actor_get_current_weapon_properties, index);
+    if (weapon != 0 && Load16(weapon + 130) == kWaits && Short(actor + 2326) > 0)
+        Store16(actor + 2326, Load16(actor + 2326) - 1);
+    if (Load32(actor + 1196) == kNone)
         return 0;
-    uint32_t definition = memory.Load32(ObjectData(memory, ctx, memory.Load32(actor + 904)));
-    // The character's definition has numbers for each vehicle
-    uint32_t vehicle = Call(ctx, base, sub_820B6668, index, definition);
-    if (vehicle == 0)
-        return std::nullopt;  // the original reads through null
-    Call(ctx, base, sub_8252FD48, index);
-    double time = ctx.f1.f64, least = real(vehicle + 156), spread = Single(real(vehicle + 160) - least), one = real(kRealOne);
-    if (std::isnan(time) || std::isnan(least) || std::isnan(spread))
-        return std::nullopt;
-    // At least the smallest distance; plus the span between both
-    time = least > time ? least : time;
-    spread = spread < one ? one : spread;
-    memory.Store32(state + 36, SingleBits(Single(spread + time)));
+    // The character's definition has numbers for each vehicle: {.., +156 the least distance, +160 the most}
+    const uint32_t vehicle = Load32(Data(ctx, Load32(actor + 904))), properties = Call(ctx, base, actor_get_vehicle_properties, index, vehicle);
+    Call(ctx, base, actor_vehicle_range_get, index);
+    const double range = ctx.f1.f64, least = Real(properties + 156), span = Single(Real(properties + 160) - least), one = Real(kOne);
+    // As far as its weapons reach, but not less than the least; and the span is at least 1
+    StoreFloat(state + 36, Single((span < one ? one : span) + (least > range ? least : range)));
     return 1;
 })
 
-// Gives how much more frightening an actor's target is than the actor itself.
-//   In:  r3 actor; r4 prop reference: the target; r5 state {+36 another actor, or NONE}; r6 where to put it {+68}
-//   Out: r3 is what the original leaves there
+// Gives how much more frightening somebody is than the actor itself.
+//   In:  r3 actor; r4 prop reference: who {.., +12 prop, +16 object}; r5 state {.., +36 their actor, or NONE}; r6 where to put it {.., +68}
+//   Out: r3 is a leftover, which nobody uses
 // (name unconfirmed)
-H3_REPLACE_STORES(825641C8, actor_target_fright_difference, {
-    if (ppc::FlushModeOn())
-        return std::nullopt;
-    StoreOverlay memory(stores);
-    uint32_t index = ctx.r3.u32, reference = ctx.r4.u32, state = ctx.r5.u32, out = ctx.r6.u32, result = index;
-    PushFrame(memory, ctx, 30, 112);
-    double zero = double(memory.LoadFloat(kRealZero)), height = zero;
-    // Only if it is an enemy who is still a danger
-    if (memory.Load8(Element(memory, ctx, tls::kProps, memory.Load32(reference + 12), 196) + 43) != 0)
+H3_REPLACE_INT(825641C8, actor_target_fright_difference, {
+    const uint32_t index = ctx.r3.u32, reference = ctx.r4.u32, state = ctx.r5.u32, out = ctx.r6.u32;
+    GuestFrame frame(ctx, base, 32);
+    ppc::FlushModeOff flushModeOff(ctx);
+    const double zero = Real(kZero);
+    double more = zero;
+    // Only an enemy who is still a danger counts
+    if (Load8(TlsElement(ctx, tls::kProps, Load32(reference + 12), 196) + 43) != 0
+        && Load8(Call(ctx, base, prop_reference_position, reference) + 100) == 0)
     {
-        result = Call(ctx, base, sub_820AF9F0, reference);
-        if (memory.Load8(result + 100) == 0)
-        {
-            // An actor knows how frightening it is; for others work it out
-            uint32_t other = memory.Load32(state + 36);
-            if (other != kNone)
-                ctx.f1.f64 = double(memory.LoadFloat(Element(memory, ctx, tls::kActors, other, 2700) + 1000));
-            else
-                result = Call(ctx, base, sub_820AE250, memory.Load32(reference + 16));
-            double own = double(memory.LoadFloat(Element(memory, ctx, tls::kActors, index, 2700) + 1000));
-            height = Single(ctx.f1.f64 - own);
-            if (std::isnan(height))
-                return std::nullopt;
-            // Not less than 0
-            height = height < zero ? zero : height;
-        }
+        // An actor knows how frightening it is (+1000); for others work it out
+        if (const uint32_t other = Load32(state + 36); other != kNone)
+            ctx.f1.f64 = Real(Actor(ctx, other) + 1000);
+        else
+            Call(ctx, base, object_get_scariness, Load32(reference + 16));
+        const double difference = Single(ctx.f1.f64 - Real(Actor(ctx, index) + 1000));
+        more = difference < zero ? zero : difference;
     }
-    memory.Store32(out + 68, SingleBits(height));
-    return result;
+    StoreFloat(out + 68, more);
+    return ctx.r3.u32;
 })

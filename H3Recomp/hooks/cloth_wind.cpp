@@ -62,7 +62,7 @@ namespace
 // Wind sample (sub_82369938): called by the cloth update (sub_82369CC0)
 // and the leaf systems' update (sub_8236B208, main thread, from
 // sub_82126DB8); in Tsavo only the leaves reach it (no active cloth).
-PPC_FUNC_IMPL(__imp__sub_82369938);
+PPC_EXTERN_FUNC(h3_game_sub_82369938);  // the native behind this hook
 PPC_FUNC(sub_82369938)
 {
     if (h3::hooks::FilmDeterminism())
@@ -76,10 +76,10 @@ PPC_FUNC(sub_82369938)
     if (LogRenderStep())
         fprintf(stderr, "[renderstep] wind thread %08X tick %u lr %08X frame %u\n", h3::kernel::CurrentThread()->kthread,
                 GameTick(ctx), uint32_t(ctx.lr), uint32_t(h3::GuestRef<uint32_t>(kFrameCounter)));
-    __imp__sub_82369938(ctx, base);
+    h3_game_sub_82369938(ctx, base);
 }
 
-PPC_FUNC_IMPL(__imp__sub_821A8480);
+PPC_EXTERN_FUNC(h3_game_sub_821A8480);  // the native behind this hook
 PPC_FUNC(sub_821A8480)
 {
     // Only for the log: which thread draws, and what the picture's number is
@@ -91,10 +91,10 @@ PPC_FUNC(sub_821A8480)
                 uint32_t(h3::GuestRef<uint32_t>(kRenderOwner)), uint32_t(h3::GuestRef<uint32_t>(tls + 116)),
                 uint32_t(h3::GuestRef<uint32_t>(kFrameCounter)));
     }
-    __imp__sub_821A8480(ctx, base);
+    h3_game_sub_821A8480(ctx, base);
 }
 
-PPC_FUNC_IMPL(__imp__sub_82126CE0);
+PPC_EXTERN_FUNC(h3_game_sub_82126CE0);  // the native behind this hook
 PPC_FUNC(sub_82126CE0)
 {
     // The same for cloth
@@ -102,5 +102,5 @@ PPC_FUNC(sub_82126CE0)
         fprintf(stderr, "[renderstep] cloth thread %08X tick %u lr %08X frame %u windlast %u\n",
                 h3::kernel::CurrentThread()->kthread, GameTick(ctx), uint32_t(ctx.lr),
                 uint32_t(h3::GuestRef<uint32_t>(kFrameCounter)), uint32_t(h3::GuestRef<uint32_t>(kWindLastFrame)));
-    __imp__sub_82126CE0(ctx, base);
+    h3_game_sub_82126CE0(ctx, base);
 }

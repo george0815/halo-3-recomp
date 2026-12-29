@@ -1,200 +1,133 @@
 // Values of objects that change bit by bit, and a flag of two animations.
 //
-// These versions keep what they want to change in "stores", and it is written at the end.
 // H3Native/README.md explains how to read these functions; names are guesses.
 
 #include "cseries/ppc_float.h"
-#include "cseries/store_overlay.h"
-#include "objects/object_reads.h"
+#include "game/game_state_layout.h"
+#include "objects/call_helpers.h"
 #include "replace.h"
+#include "types/variables_objects.h"
 
 #include <cstdint>
-#include <optional>
+#include <initializer_list>
 
 namespace
 {
-    namespace objects = h3::native::objects;
-    namespace ppc = h3::native::cseries::ppc;
-    using h3::native::cseries::StoreOverlay;
-    using objects::FloatRegisterBits;
+    using namespace h3::native;
+    using namespace h3::native::objects::call_helpers;
+    using objects::Load16;
+    using objects::Load32;
+    using objects::Load8;
     using objects::Single;
-    using objects::SingleBits;
+    using objects::TlsSlot;
+    namespace ppc = cseries::ppc;
+    using namespace h3::native::vars;
+    namespace tls = h3::native::game::tls;  // the list of each thread: where the parts of the game's state are
 
-    constexpr uint32_t kDataOffset = 68;  // data array: the elements
-    constexpr uint32_t kObjects = 168;
-    constexpr uint32_t kGameTime = 188;  // TLS 188: +8 real, +12 game time
-    constexpr uint32_t kMaximumSteps = 1u << 16;
-
-    constexpr uint32_t kRealTenth = 0x82022DBC;  // 0.1
-    constexpr uint32_t kRealFloor = 0x82022DB8;  // 0.4
-    constexpr uint32_t kRealZero = 0x8202251C;  // 0.0
-    constexpr uint32_t kRealMinusTenth = 0x8273A1C0;  // -0.1
-    constexpr uint32_t kRealOne = 0x820221FC;  // 1.0
-    constexpr uint32_t kRealFourFifths = 0x82022510;  // 0.8
-    constexpr uint32_t kAttachmentSets = 0x828C425C;  // the physics bodies, 144 bytes each
-
-    // Reads a float from the game's memory
-    double Real(uint32_t address) { return double(objects::LoadFloat(address)); }
-    double Real(const StoreOverlay& memory, uint32_t address) { return double(memory.LoadFloat(address)); }
-    uint32_t Object(const StoreOverlay& memory, const PPCContext& ctx, uint32_t handle)
-    {
-        uint32_t data = memory.Load32(objects::TlsSlot(ctx, kObjects) + kDataOffset);
-        return memory.Load32(data + ((handle << 4) & 0x000FFFF0) + 12);
-    }
+    constexpr uint32_t kTenth = 0x82022DBC;  // 0.1
+    constexpr uint32_t kLeastUpright = 0x82022DB8;  // 0.4
+    constexpr uint32_t kMinusTenth = 0x8273A1C0;  // -0.1
+    constexpr uint32_t kFourFifths = 0x82022510;  // 0.8
 }
 
 // Tells an animation to come to its end, or not to. There can be two, one that comes and one that fades out.
-//   In:  r3 channel {+0 this one, +52 the other: +50 flags}; r4 1 set, 0 clear
+//   In:  r3 channel {+0 this animation, +52 the other}; r4 1 to its end, 0 not
 //   Out: r3 as it came
 // (name unconfirmed)
-H3_REPLACE_STORES(820ED108, linked_flag_set, {
-    uint32_t record = ctx.r3.u32;
-    bool on = (ctx.r4.u32 & 0xFF) != 0;
-    StoreOverlay memory(stores);
-    // Is there an animation that plays?
-    auto live = [&](uint32_t block) {
-        return memory.Load8(block + 17) != 0 && memory.Load32(block + 0) != 0xFFFFFFFF && memory.Load16(block + 10) < 32768;
+H3_REPLACE_INT(820ED108, linked_flag_set, {
+    const uint32_t channel = ctx.r3.u32, isOn = ctx.r4.u32;
+    // An animation {+0 its definition, +10 where in the list of them it is, +12 what is special about it, +17 (byte) in use, +50 flags}
+    const auto IsPlaying = [](uint32_t animation) {
+        return Load8(animation + 17) != 0 && Load32(animation) != kNone && Load16(animation + 10) < 32768;
     };
     // Only some animations have this flag
-    auto set = [&](uint32_t block) {
-        if (!live(block) || (memory.Load16(block + 12) & 1) == 0)
-            return;
-        uint8_t flags = memory.Load8(block + 50);
-        memory.Store8(block + 50, on ? uint8_t(flags | 1) : uint8_t(flags & 0xFE));
+    const auto SetFlag = [&](uint32_t animation) {
+        if (IsPlaying(animation) && (Load16(animation + 12) & 1) != 0)
+            Store8(animation + 50, True(isOn) ? Load8(animation + 50) | 1 : Load8(animation + 50) & 0xFE);
     };
-    uint32_t linked = record + 52;
-    set(linked);
-    // Clearing: the first one only if there is no second
-    if (!on && live(linked))
-        return record;
-    set(record);
+    const uint32_t other = channel + 52;
+    SetFlag(other);
+    // "Not to" is only said to the first one if there is no second
+    if (True(isOn) || !IsPlaying(other))
+        SetFlag(channel);
+    return channel;
+})
+
+// Lets a number go to a goal bit by bit, by at most 0.1 in each tick: how strongly something hovers, by how many of its engines touch the
+// ground.
+//   In:  r3 record {+0 object, +4 definition, +276 a byte for each engine: something is under it}; r4 where the number is, is changed
+//   Out: r3 as it came
+// (name unconfirmed)
+H3_REPLACE_INT(82366C70, fade_toward_occupancy, {
+    const uint32_t record = ctx.r3.u32, number = ctx.r4.u32;
+    ppc::FlushModeOff flushModeOff(ctx);
+    constexpr uint32_t kEngineBytes = 172;
+    const uint32_t object = Data(ctx, Load32(record));
+    const double zero = Real(kZero);
+    // Which part of the engines has something under it?
+    const int32_t engines = int32_t(Load32(Load32(record + 4) + 60));
+    double part = zero;
+    if (engines > 0)
+    {
+        int32_t used = 0;
+        for (int32_t i = 0; i < engines; i++)
+            used += Load8(record + 276 + uint32_t(i) * kEngineBytes) != 0 ? 1 : 0;
+        // The original leaves both numbers below its part of the stack; so do we
+        Store64(ctx.r1.u32 - 16, uint64_t(int64_t(used)));
+        Store64(ctx.r1.u32 - 8, uint64_t(int64_t(engines)));
+        part = Single(Single(double(used)) / Single(double(engines)));
+    }
+    // Times how upright it is (at least 0.4); and not more than the object's own limit {+684}
+    const double upright = Real(object + 116) < Real(kLeastUpright) ? Real(kLeastUpright) : Real(object + 116);
+    const double product = Single(part * upright), wanted = product > zero ? product : zero;
+    const double goal = wanted < Real(object + 684) ? wanted : Real(object + 684);
+    // Go nearer to it. If it is too far to do it at once, only by 0.1 up or down
+    const double now = Real(number), way = Single(goal - now), step = Real(kTenth);
+    if (way > step)
+        StoreFloat(number, Single(now + step));
+    else
+        StoreFloat(number, way < Real(kMinusTenth) ? Single(now - step) : goal);
     return record;
 })
 
-// Lets a value go to a goal bit by bit, by at most 0.1 per tick: how strongly something hovers, by how many of its
-// engines touch the ground.
-//   In:  r3 record {+0 object, +4 definition, +276 a byte for each engine}; r4 where the value is, is changed
-//   Out: r3 as it came
-// (name unconfirmed)
-H3_REPLACE_STORES(82366C70, fade_toward_occupancy, {
-    if (ppc::FlushModeOn())
-        return std::nullopt;
-    uint32_t owner = ctx.r3.u32, value = ctx.r4.u32, sp = ctx.r1.u32;
-    StoreOverlay memory(stores);
-    uint32_t object = Object(memory, ctx, memory.Load32(owner + 0));
-    uint32_t definition = memory.Load32(owner + 4);
-    // How upright is it? At least 0.4
-    double base = Real(memory, object + 116);
-    uint32_t capBits = memory.Load32(object + 684);
-    double cap = Real(memory, object + 684);
-    double floor = Real(kRealFloor);
-    if (base < floor)
-        base = floor;
-    // Which part of the engines has something under it?
-    int32_t count = int32_t(memory.Load32(definition + 60));
-    double zero = Real(kRealZero);
-    double fill = zero;
-    if (count > 0)
-    {
-        if (uint32_t(count) > kMaximumSteps)
-            return std::nullopt;
-        // Count them; each has 172 bytes
-        int32_t occupied = 0;
-        for (int32_t i = 0; i < count; i++)
-            if (memory.Load8(owner + 276 + 172 * uint32_t(i)) != 0)
-                occupied++;
-        // The original leaves its numbers on the stack; so do we
-        stores.Store64(sp - 16, uint64_t(int64_t(occupied)));
-        stores.Store64(sp - 8, uint64_t(int64_t(count)));
-        fill = Single(Single(double(int64_t(occupied))) / Single(double(int64_t(count))));
-    }
-    // Both together; and not more than the object's own limit
-    double target = Single(fill * base);
-    double clamped = target > zero ? target : zero;
-    if (clamped < cap)
-    {
-        cap = clamped;
-        capBits = SingleBits(clamped);
-    }
-    else
-    {
-        capBits = FloatRegisterBits(capBits);
-    }
-    double current = Real(memory, value);
-    // Go nearer to it, but only by 0.1
-    double d = Single(cap - current);
-    double step = Real(kRealTenth);
-    // Too far to do it at once, up or down
-    if (d > step)
-        memory.Store32(value, SingleBits(current + step));
-    else if (d < Real(kRealMinusTenth))
-        memory.Store32(value, SingleBits(current - step));
-    else
-        // Near enough: take it as it is
-        memory.Store32(value, capBits);
-    return owner;
-})
-
 // Lets the joints of somebody who has just died get stiff bit by bit (or loose), so that they fall softly.
-//   In:  r3 biped {+160 physics body, +1218 how it moves, +1268 since when}
+//   In:  r3 biped {+160 physics body, +1218 how it moves, +1268 since which tick, or NONE}
 //   Out: r3 as it came
 // (name after what it does)
-H3_REPLACE_STORES(82387330, ragdoll_update_joints, {
-    if (ppc::FlushModeOn())
-        return std::nullopt;
-    StoreOverlay memory(stores);
-    uint32_t object = Object(memory, ctx, ctx.r3.u32);
-    // Only when the physics engine moves it
-    if (memory.Load8(object + 1218) != 3)
-        return ctx.r3.u32;
-    uint32_t handle = memory.Load32(object + 160);
-    if (handle == 0xFFFFFFFF)
-        return ctx.r3.u32;
-    uint32_t set = memory.Load32(memory.Load32(kAttachmentSets) + kDataOffset) + (handle & 0xFFFF) * 144;
-    if (((memory.Load32(set + 4) >> 8) & 1) == 0)
-        return ctx.r3.u32;
-    // How long ago was it? 0.8 per second, from 0 to 1
-    uint32_t tick = memory.Load32(object + 1268);
-    double one = Real(kRealOne);
-    double scale = one;
-    if (tick != 0xFFFFFFFF)
+H3_REPLACE_INT(82387330, ragdoll_update_joints, {
+    const uint32_t biped = ctx.r3.u32;
+    ppc::FlushModeOff flushModeOff(ctx);
+    const uint32_t object = Data(ctx, biped), body = Load32(object + 160);
+    // Only when the physics engine moves it (3)
+    if (Load8(object + 1218) != 3 || body == kNone)
+        return biped;
+    // {+4 flags: 256 it has joints, +116 those, 12 bytes each, +120 how many}
+    const uint32_t physics = Element(Load32(kPhysicsBodies), body, 144);
+    if ((Load32(physics + 4) & 0x100) == 0)
+        return biped;
+    // How long ago was it? 0.8 for each second, but not more than 1
+    double strength = Real(kOne);
+    if (const uint32_t since = Load32(object + 1268); since != kNone)
     {
-        uint32_t time = objects::TlsSlot(ctx, kGameTime);
-        int32_t elapsed = int32_t(memory.Load32(time + 12) - tick);
-        double rate = Real(memory, time + 8);
-        // The original leaves its numbers on the stack; so do we
-        stores.Store64(ctx.r1.u32 - 16, uint64_t(int64_t(elapsed)));
-        double f = Single(Single(double(int64_t(elapsed))) * rate);
-        f = Single(f * Real(kRealFourFifths));
-        double zero = Real(kRealZero);
-        if (f > zero)
-            scale = f < one ? f : one;
-        else
-            scale = zero;
+        const uint32_t time = TlsSlot(ctx, tls::kGameTimeGlobals);
+        const int32_t ticks = int32_t(Load32(time + 12) - since);
+        // The original leaves this number below its part of the stack; so do we
+        Store64(ctx.r1.u32 - 16, uint64_t(int64_t(ticks)));
+        strength = ClampToUnit(Single(Single(Single(double(ticks)) * Real(time + 8)) * Real(kFourFifths)));
     }
-    // The same for all its joints: one kind has one number for this, another three
-    uint32_t bits = SingleBits(scale);
-    for (int32_t i = 0; i < int32_t(memory.Load32(set + 120)); i++)
+    // The same for all its joints {+1 (byte) kind, +8 where to find the joint, with its data at +12}
+    for (uint32_t i = 0; int32_t(i) < int32_t(Load32(physics + 120)); i++)
     {
-        if (uint32_t(i) > kMaximumSteps)
-            return std::nullopt;
-        // The joint itself is two steps away from its entry
-        uint32_t entry = memory.Load32(set + 116) + 12 * uint32_t(i);
-        int32_t kind = int8_t(memory.Load8(entry + 1));
-        // One number
+        const uint32_t entry = Load32(physics + 116) + i * 12, kind = Load8(entry + 1);
+        if (kind != 1 && kind != 2)
+            continue;
+        // A hinge has one number for this. The other kind has three, one for each direction
+        const uint32_t joint = Load32(Load32(entry + 8) + 12);
         if (kind == 1)
-        {
-            uint32_t target = memory.Load32(memory.Load32(entry + 8) + 12);
-            memory.Store32(target + 204, bits);
-        }
-        // Three numbers, one for each direction
-        else if (kind == 2)
-        {
-            uint32_t target = memory.Load32(memory.Load32(entry + 8) + 12);
-            memory.Store32(target + 268, bits);
-            memory.Store32(target + 288, bits);
-            memory.Store32(target + 308, bits);
-        }
+            StoreFloat(joint + 204, strength);
+        else
+            for (const uint32_t direction : {268u, 288u, 308u})
+                StoreFloat(joint + direction, strength);
     }
-    return ctx.r3.u32;
+    return biped;
 })

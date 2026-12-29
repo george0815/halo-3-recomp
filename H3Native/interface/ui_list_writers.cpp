@@ -1,315 +1,242 @@
 // Small functions about lists and tables. Most belong to the menus or to drawing; one of them asks whether there is a
 // network session.
 //
-// These versions keep what they want to change in "stores", and it is written at the end.
 // H3Native/README.md explains how to read these functions; names are guesses.
 
 #include "cseries/ppc_float.h"
-#include "cseries/store_overlay.h"
-#include "objects/object_reads.h"
+#include "game/game_state_layout.h"
+#include "objects/call_helpers.h"
 #include "replace.h"
+#include "types/variables_drawing.h"
+#include "types/variables_menus.h"
+#include "types/variables_network.h"
 
+#include <algorithm>
 #include <cstdint>
-#include <optional>
+
+H3_GAME_FUNCTION(82482AD8, triple_agrees);
 
 namespace
 {
-    namespace objects = h3::native::objects;
-    namespace ppc = h3::native::cseries::ppc;
-    using h3::native::cseries::StoreOverlay;
+    using namespace h3::native;
+    using namespace h3::native::objects::call_helpers;
+    using objects::Load16;
+    using objects::Load32;
+    using objects::Load8;
+    using objects::TlsSlot;
+    namespace ppc = cseries::ppc;
+    using namespace h3::native::vars;
+    namespace tls = h3::native::game::tls;  // the list of each thread: where the parts of the game's state are
 
-    constexpr uint32_t kListGlobals = 0x83142A68;  // the list of texts
-    // A longer list can't be right: then the original function handles it
-    constexpr uint32_t kMaxListSteps = 0x10000;
-    constexpr uint32_t kStateGlobals = 0x82F11308;  // the network games: whether there are any, +88 the first
-    constexpr uint32_t kStateWord = 0x679F8;
-    constexpr uint32_t kSlotTables = 0x830F5D70;  // tables for drawing: entries, and how many
-    constexpr uint32_t kSlotCounter = 0x47008;
-    constexpr uint32_t kSlotBase = 0x47024;
-    constexpr uint32_t kSlots = 0x2F008;
-    constexpr int32_t kSlotCapacity = 12288;
-    constexpr uint32_t kLineCount = 0x828C46F8;  // how many lines there are, 128 at most
-    constexpr uint32_t kLineCapacity = 128;
-    constexpr uint32_t kMaskPointer = 0x828C4694;  // the graphics chip's data
-    constexpr int32_t kEntryCapacity = 1024;
-    constexpr uint32_t kEntryCount = 16384;
-    constexpr uint32_t kEntryFlag = 0x3C008;
-    constexpr uint32_t kEntryWord = 0x3C004;
+    // The messages to the menus stand in a ring of lines {+0 next, +4 previous, +8 the message, or 0}. Those from the first to the marker wait,
+    // those from the marker on are free
+    constexpr uint32_t kFirstWaiting = kMenuMessages + 192, kFirstFree = kMenuMessages + 196;
+    constexpr uint32_t kSessionState = 0x679F8;  // in a session: how far it is. 0: there is none
+
+    // The party's session. Puts its address to "out" (unless that is 0) and says whether there is one
+    bool FindPartySession(uint32_t out)
+    {
+        // The network doesn't run
+        if (Load8(kLifeCycle) == 0)
+            return false;
+        const uint32_t session = Load32(kLifeCycle + 88);
+        if (Load32(session + kSessionState) == 0)
+            return false;
+        if (out != 0)
+            Store32(out, session);
+        return true;
+    }
 }
 
 // Gives whether something is ready, and if wanted whether it is still in one of its first states.
-//   In:  r3 state {+8 number, +12 flag}; r4 where to put the second answer, or 0
-//   Out: r3 = the flag
+//   In:  r3 {+8 state, +12 whether it is ready}; r4 where to put the second answer, or 0
+//   Out: r3 = whether it is ready
 // (name unconfirmed)
-H3_REPLACE_STORES(8248BD90, ui_state_get_ready_flag, {
-    uint32_t state = ctx.r3.u32, out = ctx.r4.u32;
-    int32_t mode = int32_t(objects::Load32(state + 8));
-    uint8_t flag = objects::Load8(state + 12);
+H3_REPLACE_INT(8248BD90, ui_state_get_ready_flag, {
+    const uint32_t it = ctx.r3.u32, out = ctx.r4.u32;
     // States 0, 1 and 2 are the first ones
     if (out != 0)
-        stores.Store8(out, (mode == 0 || mode == 1 || mode == 2) ? 1 : 0);
-    return flag;
+        Store8(out, Load32(it + 8) <= 2);
+    return Load8(it + 12);
 })
 
-// Empties a line of a list, and moves it to the list's end so that it can be used again.
-//   In:  r4 the line {+0 next, +4 previous, +8 what it holds}
-//   Out: r3 = what it held
+// Takes a message to the menus out of the ones that wait. Its line in the ring becomes free.
+//   In:  r4 the line {+0 next, +4 previous, +8 the message}
+//   Out: r3 = the message
 // (name unconfirmed)
-H3_REPLACE_STORES(82482B08, list_node_move_to_tail, {
-    uint32_t node = ctx.r4.u32;
-    StoreOverlay memory(stores);
-    uint32_t result = memory.Load32(node + 8);
-    uint32_t cursor = memory.Load32(kListGlobals + 192);
+H3_REPLACE_INT(82482B08, menu_message_take_out_waiting, {
+    const uint32_t line = ctx.r4.u32;
+    const uint32_t message = Load32(line + 8);
     // It was the first: now the next one is
-    if (node == cursor)
-        memory.Store32(kListGlobals + 192, memory.Load32(cursor));
-    // Take it out: its two neighbours now point at each other
-    uint32_t prev = memory.Load32(node + 4);
-    memory.Store32(memory.Load32(node + 0) + 4, prev);
-    memory.Store32(prev + 0, memory.Load32(node + 0));
-    // It is empty
-    memory.Store32(node + 8, 0);
-    // Hang it in at the end. The end is marked by a line of its own (+196), which is never used
-    uint32_t first = memory.Load32(memory.Load32(kListGlobals + 196));
-    memory.Store32(first + 4, node);
-    memory.Store32(memory.Load32(kListGlobals + 196), node);
-    // Now the line itself has to know its new neighbours
-    uint32_t sentinel = memory.Load32(kListGlobals + 196);
-    memory.Store32(node + 0, first);
-    memory.Store32(node + 4, sentinel);
-    return result;
+    if (line == Load32(kFirstWaiting))
+        Store32(kFirstWaiting, Load32(line));
+    // Take it out of the ring: its two neighbors now point at each other
+    const uint32_t previous = Load32(line + 4);
+    Store32(Load32(line) + 4, previous);
+    Store32(previous, Load32(line));
+    Store32(line + 8, 0);
+    // Hang it in behind the first free one
+    const uint32_t after = Load32(Load32(kFirstFree));
+    Store32(after + 4, line);
+    Store32(Load32(kFirstFree), line);
+    const uint32_t marker = Load32(kFirstFree);
+    Store32(line, after);
+    Store32(line + 4, marker);
+    return message;
 })
 
-// Adds an entry to the table of what is to be drawn in this frame (1024 at most).
-//   In:  nothing (the table is in TLS 740)
-//   Out: r3 = the new entry's index, or -1 when the table is full
+// Adds an entry to the list of what is to be drawn in this frame.
+//   In:  nothing (the list {1024 entries of 16 bytes, +16384 how many} is the slot 740 of the thread)
+//   Out: r3 = the new entry's index, or NONE when the list is full
 // (name unconfirmed)
-H3_REPLACE_STORES(82468F00, render_object_append, {
-    uint32_t table = objects::TlsSlot(ctx, 740);
-    StoreOverlay memory(stores);
-    int32_t count = int32_t(memory.Load32(table + kEntryCount));
-    memory.Store8(table + kEntryFlag, 1);
-    // No room
-    if (count >= kEntryCapacity)
-        return 0xFFFFFFFF;
-    // 16 bytes for each: << 4 multiplies by 16
-    uint32_t entry = table + (uint32_t(count) << 4);
-    uint32_t word = memory.Load32(table + kEntryWord);
-    memory.Store32(entry + 8, 0);
-    memory.Store32(entry + 12, 0);
+H3_REPLACE_INT(82468F00, render_object_append, {
+    constexpr uint32_t kEntries = 1024, kEntryBytes = 16, kCount = 16384, kPresentObject = 0x3C004, kIsUsed = 0x3C008;
+    const uint32_t list = TlsSlot(ctx, tls::kRenderObject), count = Load32(list + kCount);
+    Store8(list + kIsUsed, 1);
+    if (int32_t(count) >= int32_t(kEntries))
+        return kNone;
     // The upper half gets the number of the present object, the lower half only keeps its last bit
-    memory.Store16(entry + 0, uint16_t(word));
-    memory.Store32(entry + 0, memory.Load32(entry + 0) & 0xFFFF0001);
-    uint32_t index = memory.Load32(table + kEntryCount);
-    memory.Store32(table + kEntryCount, index + 1);
+    const uint32_t entry = list + count * kEntryBytes, object = Load32(list + kPresentObject);
+    Store32(entry + 8, 0);
+    Store32(entry + 12, 0);
+    Store16(entry, object);
+    Store32(entry, Load32(entry) & 0xFFFF0001);
+    // Read it again: the places could be the same when the count is below 0
+    const uint32_t index = Load32(list + kCount);
+    Store32(list + kCount, index + 1);
     return index;
 })
 
-// Whether there is a network session, and it has come far enough to be used (state 4 or more).
+// Whether the party's session has come far enough to be used (state 4 or more).
 //   In:  r3 where to put the session's address, or 0
 //   Out: r3 = 1 or 0
 // (name unconfirmed)
-H3_REPLACE_STORES(8246DDD8, ui_state_table_ready, {
-    uint32_t out = ctx.r3.u32;
-    StoreOverlay memory(stores);
-    bool found = false;
-    // The network is running
-    if (memory.Load8(kStateGlobals) != 0)
-    {
-        uint32_t table = memory.Load32(kStateGlobals + 88);
-        // State 0 is "no session"
-        if (memory.Load32(table + kStateWord) != 0)
-        {
-            if (out != 0)
-                memory.Store32(out, table);
-            found = true;
-        }
-    }
-    if (!found)
-        return 0;
-    // Read the address back from where it was put, even when that is 0: the original does so too
-    uint32_t table = memory.Load32(out);
-    return memory.Load32(table + kStateWord) >= 4 ? 1 : 0;
+H3_REPLACE_INT(8246DDD8, session_get_active, {
+    const uint32_t out = ctx.r3.u32;
+    constexpr uint32_t kIsReady = 4;
+    // The original reads the address back from where it was put, even when that is 0
+    return FindPartySession(out) && Load32(Load32(out) + kSessionState) >= kIsReady;
 })
 
-// Gives the network session, if there is one. It doesn't matter how far it is.
+// Gives the party's session, if there is one. It doesn't matter how far it is.
 //   In:  r3 where to put its address, or 0
 //   Out: r3 = 1 or 0
 // (name unconfirmed)
-H3_REPLACE_STORES(8208B8A0, ui_state_table_get, {
-    uint32_t out = ctx.r3.u32;
-    // The network isn't running
-    if (objects::Load8(kStateGlobals) == 0)
-        return 0u;
-    uint32_t table = objects::Load32(kStateGlobals + 88);
-    // State 0 is "no session"
-    if (objects::Load32(table + kStateWord) == 0)
-        return 0u;
-    if (out != 0)
-        stores.Store32(out, table);
-    return 1u;
+H3_REPLACE_INT(8208B8A0, party_session_find, {
+    return FindPartySession(ctx.r3.u32);
 })
 
-// Sets three numbers to the same value.
-//   In:  r3 the three; r4 value
+// Sets the three copies of a protected value.
+//   In:  r3 the three copies; r4 value
 //   Out: r3 = 1
 // (name unconfirmed)
-H3_REPLACE_STORES(8248E050, triple_reset, {
-    uint32_t triple = ctx.r3.u32, value = ctx.r4.u32, sp = ctx.r1.u32;
-    // The original leaves its registers on the stack; so do we
-    stores.Store32(sp - 8, uint32_t(ctx.lr));
-    stores.Store64(sp - 24, ctx.r30.u64);
-    stores.Store64(sp - 16, ctx.r31.u64);
-    stores.Store32(sp - 112, sp);
-    StoreOverlay memory(stores);
-    // The original does it again until all three are the same. (Another thread could change them in between.) The
-    // first time is enough; if not, let the original function handle it
-    for (int attempt = 0;; attempt++)
-    {
-        if (attempt > 1)
-            return std::nullopt;
-        memory.Store32(triple + 0, value);
-        memory.Store32(triple + 4, value);
-        memory.Store32(triple + 8, value);
-        uint32_t a = memory.Load32(triple + 0);
-        if (a == memory.Load32(triple + 4) && a == memory.Load32(triple + 8))
-            return 1;
-    }
+H3_REPLACE_INT(8248E050, triple_reset, {
+    const uint32_t copies = ctx.r3.u32, value = ctx.r4.u32;
+    GuestFrame frame(ctx, base, 32);
+    // Again if they don't agree (another thread could have written in between)
+    do
+        FillWords(copies, value, 3);
+    while (!True(Call(ctx, base, triple_agrees, copies)));
+    return ctx.r3.u32;
 })
 
-// Takes the next free place (8 bytes) in one of two tables.
+// Takes the next free place (8 bytes) in one of two tables, for a recorded command that must be filled in later.
 //   In:  r4 who wants it {+12 flags, +16 where its places begin, +18 how many it has}
 //   Out: r3 = the place's address, or 0 when the table is full
 // (name unconfirmed)
-H3_REPLACE_STORES(824572C8, slot_table_allocate, {
-    uint32_t owner = ctx.r4.u32;
-    StoreOverlay memory(stores);
-    uint32_t slots = kSlotTables + kSlots;
-    // Without these flags: from the common table, and count one more for the owner
-    if ((memory.Load32(owner + 12) & 0x03800000) == 0)
+H3_REPLACE_INT(824572C8, slot_table_allocate, {
+    const uint32_t owner = ctx.r4.u32;
+    constexpr uint32_t kPlaces = kShaderRecords + 0x2F008, kTaken = kShaderRecords + 0x47008, kTakenByOwners = kShaderRecords + 0x47024;
+    constexpr uint32_t kMost = 12288, kPlaceBytes = 8, kHasItsOwn = 0x03800000;
+    if ((Load32(owner + 12) & kHasItsOwn) != 0)
     {
-        int32_t counter = int32_t(memory.Load32(kSlotTables + kSlotCounter));
-        if (counter >= kSlotCapacity)
-            return 0;
-        memory.Store32(kSlotTables + kSlotCounter, uint32_t(counter + 1));
-        // Can't be right, but the original checks it too
-        if (counter == -1)
-            return 0;
-        memory.Store16(owner + 18, uint16_t(memory.Load16(owner + 18) + 1));
-        return (uint32_t(counter) << 3) + slots;
+        // From the owner's own part. (Whether there is still room isn't checked here)
+        const uint32_t taken = Load32(kTakenByOwners), index = Load16(owner + 16) + taken;
+        Store32(kTakenByOwners, taken + 1);
+        return kPlaces + index * kPlaceBytes;
     }
-    // With them: from the owner's own part. << 3 multiplies by 8, the size of a place
-    uint32_t first = memory.Load16(owner + 16);
-    uint32_t base = memory.Load32(kSlotTables + kSlotBase);
-    uint32_t index = first + base;
-    memory.Store32(kSlotTables + kSlotBase, base + 1);
-    return (index << 3) + slots;
+    // From the common table, and count one more for the owner
+    const uint32_t taken = Load32(kTaken);
+    if (int32_t(taken) >= int32_t(kMost))
+        return 0;
+    Store32(kTaken, taken + 1);
+    // It can't be NONE, but the original checks that too
+    if (taken == kNone)
+        return 0;
+    Store16(owner + 18, Load16(owner + 18) + 1);
+    return kPlaces + taken * kPlaceBytes;
 })
 
-// Adds a triangle to a table (128 at most).
-//   In:  r3 a value that belongs to it; r4, r5 and r6 its three corners
+// Adds a ripple to those that begin on the water in this frame (128 at most).
+//   In:  r3 its definition; r4 where; r5 in which direction; r6 the water's surface there
 //   Out: r3 as it came
 // (name unconfirmed)
-H3_REPLACE_STORES(8244AD78, line_table_add, {
-    StoreOverlay memory(stores);
-    uint32_t count = memory.Load32(kLineCount);
-    // No room
-    if (count >= kLineCapacity)
-        return ctx.r3.u32;
-    memory.Store32(kLineCount, count + 1);
-    // 40 bytes for each: three points of 12 bytes, then the value
-    uint32_t entry = memory.Load32(memory.Load32(ctx.r13.u32) + 480) + count * 40;
-    memory.Store32(entry + 36, ctx.r3.u32);
-    const uint32_t points[] = { ctx.r4.u32, ctx.r5.u32, ctx.r6.u32 };
-    for (uint32_t p = 0; p < 3; p++)
-        for (uint32_t o = 0; o < 12; o += 4)
-            memory.Store32(entry + 12 * p + o, memory.Load32(points[p] + o));
-    return ctx.r3.u32;
+H3_REPLACE_INT(8244AD78, water_ripple_add, {
+    const uint32_t definition = ctx.r3.u32, place = ctx.r4.u32, direction = ctx.r5.u32, surface = ctx.r6.u32;
+    constexpr uint32_t kMost = 128, kRippleBytes = 40;
+    const uint32_t count = Load32(kLineCount);
+    // No room: then this ripple isn't seen
+    if (count >= kMost)
+        return definition;
+    Store32(kLineCount, count + 1);
+    // Three times three numbers, then the definition
+    const uint32_t ripple = TlsSlot(ctx, tls::kRipples) + count * kRippleBytes;
+    Store32(ripple + 36, definition);
+    Copy(ripple, place, 12);
+    Copy(ripple + 12, direction, 12);
+    Copy(ripple + 24, surface, 12);
+    return definition;
 })
 
-// Marks which of the GPU's constants have changed, so that they are sent to it before the next thing is drawn.
+// Marks which of the graphics chip's constants have changed, so that they are sent to it before the next thing is drawn.
 //   In:  r3 the first one; r4 how many
 //   Out: r3 as it came
 // (name unconfirmed)
-H3_REPLACE_STORES(8244CC78, range_mask_mark, {
-    // One bit stands for 4 constants: >> 2 divides by 4
-    uint32_t first = ctx.r3.u32 >> 2;
-    uint32_t last = uint32_t(ctx.r3.u64 + ctx.r4.u64 - 1) >> 2;
-    uint64_t count = uint64_t(last - first) & 0x7F;
-    // There are 64 bits in all
-    if (count > 0x3F)
-        count = 0x3F;
-    // So many bits in a row, beginning at the top...
-    uint64_t span = uint64_t(int64_t(0x8000000000000000ull) >> count);
-    uint32_t mask = objects::Load32(kMaskPointer);
-    // ... moved to where they belong, and added to those that are set already
-    uint64_t bits = ppc::Srd(span, first & 0x7F) | ppc::Load64(mask);
-    stores.Store64(mask, bits);
-    return ctx.r3.u32;
+H3_REPLACE_INT(8244CC78, range_mask_mark, {
+    const uint32_t first = ctx.r3.u32, count = ctx.r4.u32;
+    // One bit stands for 4 constants, and there are 64 bits. The first constants have the highest bits
+    const uint32_t firstBit = first / 4, more = (first + count - 1) / 4 - firstBit;
+    // So many bits in a row, beginning at the top (this shift copies the highest bit), are then moved to where they belong
+    const uint32_t changed = Load32(kGraphicsDevice);
+    const uint64_t row = uint64_t(INT64_MIN >> std::min(more & 0x7F, 63u));
+    Store64(changed, Load64(changed) | ppc::Srd(row, firstBit & 0x7F));
+    return first;
 })
 
-// Goes through a list for one that fits. Called again and again, it gives them all, one after the other.
-//   In:  r4 which owner, or -1 for any; r6 which kind, or 255 or -1 for any; r7 {the last one found, or 0 to begin}
-//   Out: r7 = the next one, or 0 when there is none; r3 is the last value that was looked at
+// Goes through the messages to the menus that wait, for one that fits. Called again and again, it gives them all, one after the other.
+//   In:  r4 for which screen (its name), or NONE for any; r6 in which window, or 255 or NONE for any; r7 {the last one found, or 0 to begin}
+//   Out: r7 = the next one, or 0 when there is none
 // (name unconfirmed)
-H3_REPLACE_STORES(82089828, ui_list_find_next, {
-    uint32_t cursor = ctx.r7.u32, result = ctx.r3.u32;
-    int32_t key = int32_t(ctx.r4.u32), kind = int32_t(ctx.r6.u32);
-    uint32_t sentinel = objects::Load32(kListGlobals + 196);
-    uint32_t start = objects::Load32(cursor);
-    uint32_t node;
-    // Begin with the first
-    if (start == 0)
-        node = objects::Load32(kListGlobals + 192);
-    else
+H3_REPLACE_INT(82089828, ui_list_find_next, {
+    const uint32_t screen = ctx.r4.u32, window = ctx.r6.u32, place = ctx.r7.u32;
+    uint32_t leftover = ctx.r3.u32;
+    const uint32_t last = Load32(place), end = Load32(kFirstFree);
+    uint32_t line = Load32(kFirstWaiting);
+    const auto IsLine = [&] { return line != 0 && line != end; };
+    if (last != 0)
     {
-        uint32_t at = objects::Load32(kListGlobals + 192);
-        for (uint32_t step = 0;; step++)
-        {
-            // Otherwise look for the last one first. It isn't in the list any more
-            if (at == 0 || at == sentinel)
-            {
-                stores.Store32(cursor, 0);
-                return result;
-            }
-            // Too many: the list must be going round in a circle
-            if (step >= kMaxListSteps)
-                return std::nullopt;
-            uint32_t item = objects::Load32(at + 8);
-            if (item != 0 && item == start)
-                break;
-            at = objects::Load32(at + 0);
-        }
-        // Go on behind it
-        node = objects::Load32(at + 0);
+        // Look for the last one first, and go on behind it. If it isn't in the list any more, there is no next one
+        while (IsLine() && Load32(line + 8) != last)
+            line = Load32(line);
+        if (IsLine())
+            line = Load32(line);
     }
-    // Now look for one that fits
-    uint32_t found = 0;
-    for (uint32_t step = 0; node != 0 && node != sentinel; step++)
+    // Now to the next one that fits. A line without a message is skipped
+    for (; IsLine(); line = Load32(line))
     {
-        if (step >= kMaxListSteps)
-            return std::nullopt;
-        uint32_t item = objects::Load32(node + 8);
-        if (item != 0)
-        {
-            bool match = true;
-            // Does it belong to the right owner?
-            if (key != -1)
-            {
-                result = objects::Load32(item + 12);
-                match = int32_t(result) == key;
-            }
-            // And is it of the right kind?
-            if (match && kind != 255 && kind != -1)
-                match = int32_t(objects::Load32(item + 20)) == kind;
-            if (match)
-            {
-                found = item;
-                break;
-            }
-        }
-        node = objects::Load32(node + 0);
+        const uint32_t message = Load32(line + 8);
+        if (message == 0)
+            continue;
+        // Is it for the right screen, and for the right window?
+        if (screen != kNone)
+            leftover = Load32(message + 12);
+        if (screen != kNone && leftover != screen)
+            continue;
+        if (window != 255 && window != kNone && Load32(message + 20) != window)
+            continue;
+        Store32(place, message);
+        return leftover;
     }
-    stores.Store32(cursor, found);
-    return result;
+    Store32(place, 0);
+    return leftover;
 })

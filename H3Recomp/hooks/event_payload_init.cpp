@@ -34,12 +34,12 @@
 
 #include <cstdint>
 
-PPC_FUNC_IMPL(__imp__sub_8251E3B0);
+PPC_EXTERN_FUNC(h3_game_sub_8251E3B0);  // the native behind this hook
 PPC_FUNC(sub_8251E3B0)
 {
     static const bool off = h3::EnvFlag("H3_NO_EVENT_PAYLOAD_FIX");
     uint32_t record = ctx.r3.u32, payload = ctx.r9.u32;
-    __imp__sub_8251E3B0(ctx, base);
+    h3_game_sub_8251E3B0(ctx, base);
     if (off)
         return;
     // The original has written most of the record. These two bytes it never writes
@@ -59,13 +59,13 @@ PPC_FUNC(sub_8251E3B0)
 // from its first tick whenever a decompiled replacement left other bytes
 // there; the original's own leftovers were 0 in the film references).
 // Zeroed on every copy.
-PPC_FUNC_IMPL(__imp__sub_8229FEC0);
+PPC_EXTERN_FUNC(h3_game_sub_8229FEC0);  // the native behind this hook
 PPC_FUNC(sub_8229FEC0)
 {
     static const bool off = h3::EnvFlag("H3_NO_EVENT_PAYLOAD_FIX");
     if (!off)
         h3::GuestRef<uint16_t>(ctx.r3.u32 + 38) = 0;
-    __imp__sub_8229FEC0(ctx, base);
+    h3_game_sub_8229FEC0(ctx, base);
 }
 
 // The same in a projectile's target (names unconfirmed): sub_8234EBA0 fires
@@ -79,11 +79,36 @@ PPC_FUNC(sub_8229FEC0)
 // object and the index.
 // Zeroed before the call: only this function's own code writes there
 // (sub_8251C360, which also gets the address, sets the object alone).
-PPC_FUNC_IMPL(__imp__sub_8234EBA0);
+PPC_EXTERN_FUNC(h3_game_sub_8234EBA0);  // the native behind this hook
 PPC_FUNC(sub_8234EBA0)
 {
     static const bool off = h3::EnvFlag("H3_NO_EVENT_PAYLOAD_FIX");
     if (!off)
         h3::GuestRef<uint16_t>(ctx.r1.u32 - 9024 + 110) = 0;
-    __imp__sub_8234EBA0(ctx, base);
+    h3_game_sub_8234EBA0(ctx, base);
+}
+
+// The same in the marks that the display shows over people and places (names unconfirmed): sub_82133240(r3 the marks, r4 a mark of 44
+// bytes) copies the mark into a table in the game state. At +24 it has a name of up to three letters (16 bits each) and a 0. Ten functions
+// build such marks on their stacks; for a mark without a name they write only the first 0, so that the other three letters are whatever
+// the stack held. Nobody reads them. In Floodgate, a mark that a script asks for (sub_82132CD0) had the half of a saved real number there,
+// from tick 8451 on. Everything behind the first 0 becomes 0.
+PPC_EXTERN_FUNC(h3_game_sub_82133240);  // the native behind this hook
+PPC_FUNC(sub_82133240)
+{
+    static const bool off = h3::EnvFlag("H3_NO_EVENT_PAYLOAD_FIX");
+    if (!off)
+    {
+        constexpr uint32_t kName = 24, kLetters = 4;
+        bool isOver = false;
+        for (uint32_t i = 0; i < kLetters; ++i)
+        {
+            auto& letter = h3::GuestRef<uint16_t>(ctx.r4.u32 + kName + i * 2);
+            if (isOver)
+                letter = 0;
+            else if (letter == 0)
+                isOver = true;
+        }
+    }
+    h3_game_sub_82133240(ctx, base);
 }

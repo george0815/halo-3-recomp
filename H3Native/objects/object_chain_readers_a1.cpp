@@ -10,56 +10,43 @@
 #include "guest_call.h"
 #include "objects/object_reads.h"
 #include "replace.h"
+#include "types/variables_levels.h"
 
 #include <cstdint>
-#include <optional>
 
-PPC_EXTERN_FUNC(sub_820AC2E8);  // attachment_get_world_matrix
-PPC_EXTERN_FUNC(sub_8209FB10);  // matrix4x3_inverse_transform_point
+H3_GAME_FUNCTION(8209FB10, matrix4x3_inverse_transform_point);
+H3_GAME_FUNCTION(820AC2E8, attachment_get_world_matrix);
 
 namespace
 {
+    using namespace h3::native::vars;
     namespace objects = h3::native::objects;
-    namespace tls = h3::native::game::tls;
-    using h3::native::Call;
-    using objects::kNone;
     using objects::Load16;
     using objects::Load32;
     using objects::Load8;
     using objects::ObjectData;
+    namespace tls = h3::native::game::tls;
+    using objects::kNone;
+    using h3::native::Call;
 
     constexpr uint32_t kParent = 16;
-    constexpr uint32_t kMaxChain = 4096;
 
     // Goes up as long as an object has a certain flag: gives the first without it, or NONE when even the
-    // outermost has it. No value when the way up doesn't end
-    std::optional<uint32_t> FlaggedParentEnd(const PPCContext& ctx, uint32_t object)
+    // outermost has it
+    uint32_t FlaggedParentEnd(const PPCContext& ctx, uint32_t object)
     {
-        for (uint32_t steps = 0; object != kNone; steps++)
-        {
-            // Too many: they must be going round in a circle
-            if (steps > kMaxChain)
-                return std::nullopt;
-            uint32_t data = ObjectData(ctx, object);
-            // >> 26 moves the flag to the lowest bit, & 1 drops the others
-            if (((Load32(data + 4) >> 26) & 1) == 0)
-                break;
-            object = Load32(data + kParent);
-        }
+        // >> 26 moves the flag to the lowest bit, & 1 drops the others
+        while (object != kNone && ((Load32(ObjectData(ctx, object) + 4) >> 26) & 1) != 0)
+            object = Load32(ObjectData(ctx, object) + kParent);
         return object;
     }
 
     // The outermost object: go up until there is none above. NONE for NONE
-    std::optional<uint32_t> RootObject(const PPCContext& ctx, uint32_t object)
+    uint32_t RootObject(const PPCContext& ctx, uint32_t object)
     {
         uint32_t root = kNone;
-        for (uint32_t steps = 0; object != kNone; steps++)
-        {
-            if (steps > kMaxChain)
-                return std::nullopt;
+        for (; object != kNone; object = Load32(ObjectData(ctx, object) + kParent))
             root = object;
-            object = Load32(ObjectData(ctx, object) + kParent);
-        }
         return root;
     }
 }
@@ -75,10 +62,8 @@ H3_REPLACE_INT(820AE108, object_get_first_independent_parent, { return FlaggedPa
 //   Out: r3 = the vehicle (type 1), or the object
 // (name unconfirmed)
 H3_REPLACE_INT(820AE098, object_or_carrying_vehicle, {
-    std::optional<uint32_t> end = FlaggedParentEnd(ctx, ctx.r3.u32);
-    if (!end)
-        return std::nullopt;
-    return Load8(objects::ObjectHeader(ctx, *end) + 3) == 1 ? *end : ctx.r3.u32;
+    uint32_t end = FlaggedParentEnd(ctx, ctx.r3.u32);
+    return Load8(objects::ObjectHeader(ctx, end) + 3) == 1 ? end : ctx.r3.u32;
 })
 
 // Whether the object at the top (attached to nothing) is in a state in which it can stay as it is.
@@ -86,10 +71,7 @@ H3_REPLACE_INT(820AE098, object_or_carrying_vehicle, {
 //   Out: r3 = 1 or 0
 // (name unconfirmed)
 H3_REPLACE_INT(820B3180, object_root_is_settled, {
-    std::optional<uint32_t> root = RootObject(ctx, ctx.r3.u32);
-    if (!root)
-        return std::nullopt;
-    uint32_t data = ObjectData(ctx, *root);
+    uint32_t data = ObjectData(ctx, RootObject(ctx, ctx.r3.u32));
     uint32_t type = Load8(data + 154);
     // Two types can be: number 11, by a byte and a flag...
     if (type == 11)
@@ -105,17 +87,16 @@ H3_REPLACE_INT(820B3180, object_root_is_settled, {
 //   Out: r3 = 1 or 0
 // (name unconfirmed)
 H3_REPLACE_INT(820AC230, marker_volume_contains_point, {
-    constexpr uint32_t kScenario = 0x827CFF08;  // the level's definition (the "scenario")
     constexpr uint32_t kRealZero = 0x8202251C;  // 0.0
     uint32_t offset = ctx.r3.u32 * 68, point = ctx.r4.u32, scenario = Load32(kScenario);
     h3::native::GuestFrame frame(ctx, base, 112);
     uint32_t local = frame.Address(0), matrix = frame.Address(16);
     // Where is the box now? Without its object it is nowhere
-    if ((Call(ctx, base, sub_820AC2E8, offset + Load32(scenario + 612), matrix) & 0xFF) == 0)
+    if ((Call(ctx, base, attachment_get_world_matrix, offset + Load32(scenario + 612), matrix) & 0xFF) == 0)
         return 0;
     uint32_t record = offset + Load32(scenario + 612);
     // Look at the point from the box's corner: then x, y and z have to be between 0 and the box's size
-    Call(ctx, base, sub_8209FB10, matrix, point, local);
+    Call(ctx, base, matrix4x3_inverse_transform_point, matrix, point, local);
     double zero = objects::LoadFloat(kRealZero);
     for (uint32_t axis = 0; axis < 12; axis += 4)
     {

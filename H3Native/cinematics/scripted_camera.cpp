@@ -3,6 +3,7 @@
 // H3Native/README.md explains how to read these functions; names are guesses.
 
 #include "cseries/ppc_float.h"
+#include "game/game_state_layout.h"
 #include "guest_call.h"
 #include "native_helpers.h"
 #include "objects/object_reads.h"
@@ -10,12 +11,13 @@
 
 #include <cstdint>
 
-PPC_EXTERN_FUNC(sub_82291AB0);  // texture_camera_set_from_scripted_view
+H3_GAME_FUNCTION(82291AB0, texture_camera_set_from_scripted_view);
 
 namespace
 {
     using namespace h3::native::helpers;
     namespace objects = h3::native::objects;
+    namespace tls = h3::native::game::tls;  // the list of each thread: where the parts of the game's state are
     namespace ppc = h3::native::cseries::ppc;
     using h3::native::Call;
 }
@@ -28,7 +30,7 @@ namespace
 // (name unconfirmed)
 H3_REPLACE_INT(82290F80, scripted_camera_update, {
     uint32_t r3 = ctx.r3.u32;
-    uint32_t game = objects::TlsSlot(ctx, 140), time = objects::TlsSlot(ctx, 188);
+    uint32_t game = objects::TlsSlot(ctx, tls::kScriptedCamera), time = objects::TlsSlot(ctx, tls::kGameTimeGlobals);
     // The countdown stops at 0
     int32_t countdown = int32_t(Load32(game + 20) - 1);
     if (countdown < 0)
@@ -74,13 +76,13 @@ H3_REPLACE_INT(82290F80, scripted_camera_update, {
         if (frameIndex >= frames && int32_t(Load32(tag + 72)) > index + 1)
             Store32(chapter + 8, uint32_t(frames - 1));
         // Not while a certain picture is shown on the HUD
-        bool skip = Load32(objects::TlsSlot(ctx, 248)) == 0xFFFFFFFF && Load8(chapter + 20) == 0;
+        bool skip = Load32(objects::TlsSlot(ctx, tls::kCortanaEffect)) == 0xFFFFFFFF && Load8(chapter + 20) == 0;
         if (!skip)
         {
             // Each frame of the shot has 68 bytes: where the camera is
             int32_t count = int32_t(Load32(entry + 152)), current = int32_t(Load32(chapter + 8));
             if (count > 0 && current >= 0 && current < count)
-                r3 = Call(ctx, base, sub_82291AB0, Load32(entry + 156) + uint32_t(current) * 68);
+                r3 = Call(ctx, base, texture_camera_set_from_scripted_view, Load32(entry + 156) + uint32_t(current) * 68);
         }
         // Move on by as many frames as have passed since the last time
         uint32_t position = Load32(chapter + 8), last = Load32(chapter + 12), now = Load32(frame.Address(0));

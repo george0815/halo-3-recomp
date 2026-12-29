@@ -4,79 +4,86 @@
 // They call other functions of the game or change its memory, in the same order as the original.
 // H3Native/README.md explains how to read these functions; names are guesses.
 
-#include "cseries/data_array.h"
 #include "cseries/ppc_float.h"
+#include "cseries/whole_numbers.h"
 #include "game/game_state_layout.h"
 #include "guest_call.h"
 #include "objects/object_reads.h"
 #include "replace.h"
+#include "types/motor_names.h"
 #include "types/string_names.h"
+#include "types/variables_drawing.h"
+#include "types/variables_levels.h"
+#include "types/variables_menus.h"
+#include "types/variables_network.h"
+#include "types/variables_objects.h"
 
-#include <cmath>
 #include <cstdint>
-#include <optional>
+#include <initializer_list>
 
 namespace names = h3::native::names;  // the game's own names for parts, animations and values
 
-PPC_EXTERN_FUNC(sub_8208B288);
-PPC_EXTERN_FUNC(sub_8208B4F8);
-PPC_EXTERN_FUNC(sub_8208B8E8);
-PPC_EXTERN_FUNC(sub_8209D1A0);
-PPC_EXTERN_FUNC(sub_820B4560);  // actor_weapon_lacks_flag_24
-PPC_EXTERN_FUNC(sub_820C3C40);  // prop_has_vehicle
-PPC_EXTERN_FUNC(sub_820DD8D8);
-PPC_EXTERN_FUNC(sub_820E0ED0);
-PPC_EXTERN_FUNC(sub_820EDA90);  // animation_part_frame
-PPC_EXTERN_FUNC(sub_820F0D58);  // unit_update_boosting_flag
-PPC_EXTERN_FUNC(sub_820F0E68);
-PPC_EXTERN_FUNC(sub_82151DF0);
-PPC_EXTERN_FUNC(sub_82152178);
-PPC_EXTERN_FUNC(sub_82152328);
-PPC_EXTERN_FUNC(sub_82152610);  // particle_system_lists_build
-PPC_EXTERN_FUNC(sub_8218E800);  // rectangle2d_scale
-PPC_EXTERN_FUNC(sub_82198EF8);
-PPC_EXTERN_FUNC(sub_8221D818);  // physics_body_release_pairs
-PPC_EXTERN_FUNC(sub_8221FB88);  // shader_visit_object
-PPC_EXTERN_FUNC(sub_8221FCC0);  // shader_visit
-PPC_EXTERN_FUNC(sub_8222D830);
-PPC_EXTERN_FUNC(sub_822388A0);
-PPC_EXTERN_FUNC(sub_822402A0);  // screen_get_letterbox
-PPC_EXTERN_FUNC(sub_822DFC60);
-PPC_EXTERN_FUNC(sub_822FBBA0);  // effect_color_block_get
-PPC_EXTERN_FUNC(sub_822FC408);  // animation_graph_get_animation
-PPC_EXTERN_FUNC(sub_82301B60);
-PPC_EXTERN_FUNC(sub_82302918);
-PPC_EXTERN_FUNC(sub_8234B158);  // weapon_can_be_dual_wielded
-PPC_EXTERN_FUNC(sub_823549A8);
-PPC_EXTERN_FUNC(sub_82366800);  // vehicle_throttle_speed_get
-PPC_EXTERN_FUNC(sub_823FDBD8);
-PPC_EXTERN_FUNC(sub_823FE4A8);
-PPC_EXTERN_FUNC(sub_82482628);
-PPC_EXTERN_FUNC(sub_82482A48);  // triple_value_get
-PPC_EXTERN_FUNC(sub_82488B10);  // screen_update_aspect_scale
-PPC_EXTERN_FUNC(sub_82491048);
-PPC_EXTERN_FUNC(sub_8249BA60);
-PPC_EXTERN_FUNC(sub_8249C6E8);
-PPC_EXTERN_FUNC(sub_8249D718);  // rectangle_from_center_extents
-PPC_EXTERN_FUNC(sub_8249EC38);  // chud_widget_get_matrix
-PPC_EXTERN_FUNC(sub_82501738);  // actor_squad_has_low_rank_member
-PPC_EXTERN_FUNC(sub_8258DEF0);
+H3_GAME_FUNCTION(8208B288, menu_page_find_for_controller);
+H3_GAME_FUNCTION(8208B4F8, game_end_should_start);
+H3_GAME_FUNCTION(8208B8E8, screen_close_current);
+H3_GAME_FUNCTION(8209D1A0, matrix4x3_multiply);
+H3_GAME_FUNCTION(820B4560, actor_has_weapon_that_shoots);
+H3_GAME_FUNCTION(820C3C40, prop_has_vehicle);
+H3_GAME_FUNCTION(820DD8D8, motor_slot_interrupt);
+H3_GAME_FUNCTION(820E0ED0, biped_turn_on_ground);
+H3_GAME_FUNCTION(820EDA90, animation_part_frame);
+H3_GAME_FUNCTION(820F0D58, unit_update_boosting_flag);
+H3_GAME_FUNCTION(820F0E68, vehicle_steer_towards);
+H3_GAME_FUNCTION(82151DF0, render_set_view_part);
+H3_GAME_FUNCTION(82152178, device_set_rectangle);
+H3_GAME_FUNCTION(82152328, device_set_camera);
+H3_GAME_FUNCTION(82152610, particle_system_lists_build);
+H3_GAME_FUNCTION(8218E800, rectangle2d_scale);
+H3_GAME_FUNCTION(82198EF8, scenario_object_name_find);
+H3_GAME_FUNCTION(8221D818, block_release_resources);
+H3_GAME_FUNCTION(8221FB88, object_visit_what_it_shows);
+H3_GAME_FUNCTION(8221FCC0, object_definition_visit);
+H3_GAME_FUNCTION(8222D830, part_reader_next);
+H3_GAME_FUNCTION(822388A0, effect_part_next_phase);
+H3_GAME_FUNCTION(822402A0, screen_get_letterbox);
+H3_GAME_FUNCTION(822DFC60, shared_store_create);
+H3_GAME_FUNCTION(822FBBA0, effect_color_block_get);
+H3_GAME_FUNCTION(822FC408, animation_graph_get_animation);
+H3_GAME_FUNCTION(82301B60, pose_mix_animation);
+H3_GAME_FUNCTION(82302918, node_masks_combine);
+H3_GAME_FUNCTION(8234B158, weapon_can_be_dual_wielded);
+H3_GAME_FUNCTION(823549A8, unit_begin_plain_task);
+H3_GAME_FUNCTION(82366800, vehicle_throttle_speed_get);
+H3_GAME_FUNCTION(823FDBD8, system_session_update_players);
+H3_GAME_FUNCTION(823FE4A8, session_descriptions_count_ready);
+H3_GAME_FUNCTION(82482628, online_request_get_next);
+H3_GAME_FUNCTION(82482A48, triple_value_get);
+H3_GAME_FUNCTION(82488B10, screen_update_aspect_scale);
+H3_GAME_FUNCTION(82491048, pause_menu_open);
+H3_GAME_FUNCTION(8249BA60, display_get_anchor_matrix);
+H3_GAME_FUNCTION(8249C6E8, chud_piece_animate);
+H3_GAME_FUNCTION(8249D718, rectangle_from_center_extents);
+H3_GAME_FUNCTION(8249EC38, chud_widget_get_matrix);
+H3_GAME_FUNCTION(82501738, actor_squad_has_low_rank_member);
+H3_GAME_FUNCTION(8258DEF0, memory_move);
 
 namespace
 {
+    namespace actions = h3::native::actions;
+    using namespace h3::native::vars;
     namespace objects = h3::native::objects;
-    namespace ppc = h3::native::cseries::ppc;
-    namespace tls = h3::native::game::tls;
-    using h3::native::Call;
-    using h3::native::GuestFrame;
     using objects::Load16;
     using objects::Load32;
     using objects::Load8;
+    namespace ppc = h3::native::cseries::ppc;
+    namespace tls = h3::native::game::tls;
+    using h3::native::cseries::whole_numbers::ShiftLeft;
+    using h3::native::Call;
+    using h3::native::GuestFrame;
 
     constexpr uint32_t kNone = 0xFFFFFFFF;
     constexpr uint32_t kZero = 0x8202251C;  // 0.0
     constexpr uint32_t kOne = 0x820221FC;  // 1.0
-    constexpr uint32_t kScenario = 0x827CFF08;  // the level's definition (the "scenario")
     // Reads a float from the game's memory
     double Real(uint32_t address) { return double(objects::LoadFloat(address)); }
     // Reads a 16-bit number that can be below 0
@@ -128,14 +135,14 @@ namespace
             return parent;
         // First only the direct children, then their children (the function calls itself for each)
         for (bool deep : {false, true})
-            for (uint32_t child = Call(ctx, base, sub_82482A48, parent + 28), found = 0; child != 0;)
+            for (uint32_t child = Call(ctx, base, triple_value_get, parent + 28), found = 0; child != 0;)
             {
                 // In the second round each child looks through its own children
                 if (deep)
                     found = FindChild(ctx, base, child, kind, name);
                 else if (Load32(child + 8) == kind && Load32(child + 64) == name)
                     found = child;
-                child = Call(ctx, base, sub_82482A48, child + 40);
+                child = Call(ctx, base, triple_value_get, child + 40);
                 if (found != 0)
                     return found;
             }
@@ -176,7 +183,7 @@ H3_REPLACE_INT(8222D758, cluster_iterator_next_cluster, {
     uint32_t count = Load32(instances + 52);
     Store32(iterator + 12, index + 1);
     Store32(iterator + 28, count);
-    return Call(ctx, base, sub_8222D830, iterator);
+    return Call(ctx, base, part_reader_next, iterator);
 })
 
 // Has an effect jump to one of its events (an effect is a list of events that follow each other).
@@ -184,18 +191,18 @@ H3_REPLACE_INT(8222D758, cluster_iterator_next_cluster, {
 //   Out: r3 is what sub_822388A0 left, or the effect
 // (name unconfirmed)
 H3_REPLACE_INT(82235650, effect_set_event, {
-    uint32_t handle = ctx.r3.u32, event = ctx.r4.u32, effect = DataAt(objects::TlsSlot(ctx, 136), handle);
+    uint32_t handle = ctx.r3.u32, event = ctx.r4.u32, effect = DataAt(objects::TlsSlot(ctx, tls::kEffects), handle);
     int32_t index = int16_t(uint16_t(event));
     // It is gone, or has no such event
     if (effect == 0 || index < 0 || index >= int32_t(Load32(objects::RawTagAddress(Load32(effect + 8)) + 44)))
         return handle;
-    uint32_t location = TlsElement(ctx, 200, Load32(effect + 72), 20);
+    uint32_t location = TlsElement(ctx, tls::kEffectEvents, Load32(effect + 72), 20);
     // A new one: 251 turns flag 4 off
     if (int32_t(Load8(location + 3)) != index)
         Store8(location + 2, Load8(location + 2) & 251u);
     Store8(location + 3, event);
     Store8(location + 2, Load8(location + 2) | 1u);
-    return Call(ctx, base, sub_822388A0, handle, Load32(effect + 72));
+    return Call(ctx, base, effect_part_next_phase, handle, Load32(effect + 72));
 })
 
 // Has everything loaded that will be seen in a shot of a cutscene.
@@ -213,13 +220,13 @@ H3_REPLACE_INT(822413A0, cinematic_objects_mark_resources, {
         // The cutscene makes this one itself: go by its definition
         if ((Load32(entry + 72) & 3) == 0)
         {
-            result = Call(ctx, base, sub_8221FCC0, resources, Load32(entry + 68));
+            result = Call(ctx, base, object_definition_visit, resources, Load32(entry + 68));
             continue;
         }
         // This one is the level's own: find it by name
-        int32_t name = int16_t(uint16_t(Call(ctx, base, sub_82198EF8, Load32(kScenario), entry)));
-        uint32_t object = name >= 0 && name < 2048 ? Load32(objects::TlsSlot(ctx, 560) + uint32_t(name) * 4) : kNone;
-        result = Call(ctx, base, sub_8221FB88, resources, object);
+        int32_t name = int16_t(uint16_t(Call(ctx, base, scenario_object_name_find, Load32(kScenario), entry)));
+        uint32_t object = name >= 0 && name < 2048 ? Load32(objects::TlsSlot(ctx, tls::kNamedObjects) + uint32_t(name) * 4) : kNone;
+        result = Call(ctx, base, object_visit_what_it_shows, resources, object);
     }
     return result;
 })
@@ -229,21 +236,20 @@ H3_REPLACE_INT(822413A0, cinematic_objects_mark_resources, {
 //   Out: r3 is what the setup function left
 // (name unconfirmed)
 H3_REPLACE_INT(8225E680, static_heap_initialize, {
-    constexpr uint32_t kGlobals = 0x82A430E0;  // the memory for the buffers
-    constexpr uint32_t kHeap = kGlobals + 0x3AA4A0, kBuffer = kGlobals + 0x3AB9A8;
+    constexpr uint32_t kHeap = kPhysicsMemory + 0x3AA4A0, kBuffer = kPhysicsMemory + 0x3AB9A8;
     // The first time
     if (Load32(kBuffer) == 0)
     {
         Store32(kBuffer + 4, 0xC8000);
-        Store32(kBuffer, kGlobals + 0x3AB9B0);
+        Store32(kBuffer, kPhysicsMemory + 0x3AB9B0);
     }
     // Begin at a multiple of 16 bytes
     uint32_t buffer = Load32(kBuffer), size = Load32(kBuffer + 4), padding = (0u - buffer) & 15;
-    uint32_t result = Call(ctx, base, sub_822DFC60, kHeap, buffer + padding, size - padding, 0u);
+    uint32_t newSharedStore = Call(ctx, base, shared_store_create, kHeap, buffer + padding, size - padding);
     // A C++ object begins with the address of its table of functions
     Store32(kHeap, 0x82002110);  // its functions
-    Store32(kGlobals + 0x3AB9A0, kHeap);
-    return result;
+    Store32(kPhysicsMemory + 0x3AB9A0, kHeap);
+    return newSharedStore;
 })
 
 // Moves a block of a cache to another place in memory, to close a gap.
@@ -253,19 +259,16 @@ H3_REPLACE_INT(8225E680, static_heap_initialize, {
 H3_REPLACE_INT(822ACB98, cache_block_move, {
     uint32_t cache = ctx.r3.u32, block = ctx.r4.u32, from = ctx.r5.u32, to = ctx.r6.u32, pages = Load32(cache + 12);
     uint32_t shift = Load32(pages + 60), element = Element(Load32(cache), block, 20), result = cache;
-    // Can't be right: let the original function handle it
-    if (shift > 31)
-        return std::nullopt;
-    // << shift multiplies by the size of a page, which is a power of 2
-    uint32_t size = Load32(Element(Load32(pages + 112), block, 24) + 4) << shift, start = Load32(cache + 16);
-    from = start + (from << shift);
-    to = start + (to << shift);
+    // Shifting to the left multiplies by the size of a page, which is a power of 2
+    uint32_t size = ShiftLeft(Load32(Element(Load32(pages + 112), block, 24) + 4), shift), start = Load32(cache + 16);
+    from = start + ShiftLeft(from, shift);
+    to = start + ShiftLeft(to, shift);
     // In use: tell its user first
     if (Load8(element + 3) >= 3)
-        result = Call(ctx, base, sub_8221D818, Load32(Load32(cache + 52)), block, ctx.r5.u32, ctx.r6.u32);
+        result = Call(ctx, base, block_release_resources, Load32(Load32(cache + 52)), block);
     // It is loaded: move what is in it
     if (Load8(element + 3) == 3)
-        result = Call(ctx, base, sub_8258DEF0, to, from, size);
+        result = Call(ctx, base, memory_move, to, from, size);
     Store32(element + 12, to);
     Store32(element + 16, size);
     return result;
@@ -283,19 +286,19 @@ H3_REPLACE_INT(8249B830, gui_model_node_matrix, {
     // Room on the stack for the places of all nodes, and for what the animation says
     GuestFrame buffer(ctx, base, 6416 - 80);
     uint32_t local = buffer.Address(0), spec = buffer.Address(64);
-    if ((Call(ctx, base, sub_8249BA60, ctx.r3.u32, model, uint32_t(Load16(first)), local) & 0xFF) == 0)
+    if ((Call(ctx, base, display_get_anchor_matrix, ctx.r3.u32, model, uint32_t(Load16(first)), local) & 0xFF) == 0)
         return 0;
     for (uint32_t i = 52; i < 68; i += 4)
         StoreFloat(spec + i, Real(kZero));
     Store32(spec + 44, kNone);
-    Call(ctx, base, sub_8249D718, first, spec);
+    Call(ctx, base, rectangle_from_center_extents, first, spec);
     // Pretend for a moment that this part is the present one, and put it back afterwards
     uint32_t saved = Load32(model + 16);
     Store32(model + 16, Load32(model + 12));
-    Call(ctx, base, sub_8249C6E8, model, local, spec, 0u);
+    Call(ctx, base, chud_piece_animate, model, local, spec, 0u);
     Store32(model + 16, saved);
-    Call(ctx, base, sub_8249EC38, spec, matrix);
-    Call(ctx, base, sub_8209D1A0, local, matrix, matrix);
+    Call(ctx, base, chud_widget_get_matrix, spec, matrix);
+    Call(ctx, base, matrix4x3_multiply, local, matrix, matrix);
     return 1;
 })
 
@@ -306,18 +309,18 @@ H3_REPLACE_INT(8249B830, gui_model_node_matrix, {
 H3_REPLACE_INT(82533278, behavior_fight_wants, {
     uint32_t actor = ctx.r3.u32, data = Actor(ctx, actor);
     // It has to be one that can
-    if ((Call(ctx, base, sub_820B4560, actor) & 0xFF) == 0 && (Call(ctx, base, sub_82501738, actor) & 0xFF) == 0)
-        return 0;
+    if ((Call(ctx, base, actor_has_weapon_that_shoots, actor) & 0xFF) == 0
+        && (Call(ctx, base, actor_squad_has_low_rank_member, actor) & 0xFF) == 0) return 0;
     // Whom does it fight against?
     uint32_t target = Load32(data + 1196);
     if (target == kNone)
         return 0;
-    uint32_t reference = TlsElement(ctx, 104, target, 60);
+    uint32_t reference = TlsElement(ctx, tls::kPropReferences, target, 60);
     // It must know where it is (1 and 2), and see it well enough. (>> 4 takes the upper half of the byte)
     if (Byte(reference + 28) < 1 || Byte(reference + 28) > 2 || Byte(reference + 30) >> 4 < (Load8(data + 822) == 0 ? 2 : 1))
         return 0;
     // Not somebody in a vehicle
-    return (Call(ctx, base, sub_820C3C40, target) & 0xFF) == 0 ? 3u : 0u;
+    return (Call(ctx, base, prop_has_vehicle, target) & 0xFF) == 0 ? 3u : 0u;
 })
 
 // Plays the events (footsteps, sounds) an animation has between two moments, which are given as parts of its
@@ -332,23 +335,23 @@ H3_REPLACE_INT(822FB6B8, animation_channel_process_events, {
     GuestFrame buffer(ctx, base, 144);
     uint32_t blended = buffer.Address(48);
     // Which bones does it move? Only the events for those count
-    uint32_t result = Call(ctx, base, sub_822FBBA0, channel, ctx.r5.u32, callback);
-    result = Call(ctx, base, sub_82302918, result, before, blended);
+    uint32_t result = Call(ctx, base, effect_color_block_get, channel);
+    result = Call(ctx, base, node_masks_combine, result, before, blended);
     if ((result & 0xFF) == 0)
         blended = 0;
     uint32_t tag = Load32(channel);
     // Nobody wants to know
     if (callback == 0)
         return result;
-    uint32_t frames = Call(ctx, base, sub_822FC408, objects::RawTagAddress(tag), animation);
+    uint32_t frames = Call(ctx, base, animation_graph_get_animation, objects::RawTagAddress(tag), animation);
     ctx.f1.f64 = from;
     Store32(buffer.Address(32), 1);
     // Which frame is that? The answer is left in f1, for the next call
-    Call(ctx, base, sub_820EDA90, frames);
+    Call(ctx, base, animation_part_frame, frames);
     ctx.f2.f64 = to;
     ctx.f3.f64 = ctx.f4.f64 = Real(kZero);
     Store8(buffer.Address(7), 0);
-    return Call(ctx, base, sub_82301B60, tag, animation, callback, 0u, 0u, blended, data, 1u);
+    return Call(ctx, base, pose_mix_animation, tag, animation, callback, 0u, 0u, blended, data, 1u);
 })
 
 // Has a unit drop its second weapon if the two can't be held together.
@@ -363,11 +366,11 @@ H3_REPLACE_INT(8232E278, unit_check_dual_weapons, {
     // +608 is 152 words
     uint32_t first = Load32(data + uint32_t(Byte(data + 602) + 152) * 4);
     uint32_t second = Load32(data + uint32_t(Byte(data + 603) + 152) * 4);
-    if ((Call(ctx, base, sub_8234B158, first) & 0xFF) != 0)
-        if (uint32_t result = Call(ctx, base, sub_8234B158, second); (result & 0xFF) != 0)
-            return result;
+    if ((Call(ctx, base, weapon_can_be_dual_wielded, first) & 0xFF) != 0)
+        if (uint32_t canBeDualWielded = Call(ctx, base, weapon_can_be_dual_wielded, second); (canBeDualWielded & 0xFF) != 0)
+            return canBeDualWielded;
     // 47 says why
-    return Call(ctx, base, sub_823549A8, unit, 47u);
+    return Call(ctx, base, unit_begin_plain_task, unit, actions::kSecondaryWeaponDrop);
 })
 
 // Stops some of what a unit does at the moment: the slots that use certain channels (parts of the body).
@@ -388,7 +391,7 @@ H3_REPLACE_INT(82355A60, motor_stop_slots, {
         int32_t flags = Short(function + 24);
         // Does it use one of the wanted channels, and no other than allowed?
         if (int16_t(uint16_t(kinds & uint32_t(flags))) != 0 && (within == 0 || (flags & ~within) == 0))
-            result = Call(ctx, base, sub_820DD8D8, object, function, 1u);
+            result = Call(ctx, base, motor_slot_interrupt, object, function, 1u);
     }
     return result;
 })
@@ -401,9 +404,9 @@ H3_REPLACE_INT(82377540, chopper_update_steering, {
     uint32_t input = ctx.r3.u32, vehicle = ctx.r4.u32, data = Data(ctx, vehicle);
     uint32_t definition = Load32(objects::RawTagAddress(Load32(data)) + 884);
     GuestFrame buffer(ctx, base, 96);
-    Call(ctx, base, sub_820F0D58, vehicle, 0u, definition, data);
+    Call(ctx, base, unit_update_boosting_flag, vehicle, 0u);
     // How fast does it want to go? The answer is left in f1
-    Call(ctx, base, sub_82366800, vehicle);
+    Call(ctx, base, vehicle_throttle_speed_get, vehicle);
     ctx.f2.f64 = Real(kZero);
     // The function has more arguments than registers; the rest go over the stack
     Store8(buffer.Address(15), Load8(input + 12) == 0 ? 1 : 0);
@@ -412,7 +415,7 @@ H3_REPLACE_INT(82377540, chopper_update_steering, {
     Store8(buffer.Address(23), 0);
     Store32(buffer.Address(36), 0);
     Store32(buffer.Address(44), 0);
-    uint32_t result = Call(ctx, base, sub_820F0E68, vehicle, data + 96, data + 108, data, vehicle, definition, definition + 8, 0u);
+    uint32_t result = Call(ctx, base, vehicle_steer_towards, vehicle, data + 96, data + 108, data, vehicle, definition, definition + 8, 0u);
     // The driver pulls the handbrake: flag 11
     Store8(input + 58, Load32(Data(ctx, vehicle) + 392) >> 11 & 1);
     return result;
@@ -433,7 +436,7 @@ H3_REPLACE_INT(8238A788, biped_update_lean, {
     }
     // How strongly? By the definition, or a fixed number while flag 8 is on
     ctx.f1.f64 = Real((Load32(data + 392) & 8) != 0 ? kZero + 26320 : tag + 876);
-    Call(ctx, base, sub_820E0ED0, biped, tag + 1040, data + 400, data + 496, time, state + 16);
+    Call(ctx, base, biped_turn_on_ground, biped, tag + 1040, data + 400, data + 496, time, state + 16);
     return 0;
 })
 
@@ -449,10 +452,10 @@ H3_REPLACE_INT(823CBBB0, user_storage_flush, {
     uint32_t user = Load32(session + 0x682F0);
     // The first time wait until the connection is ready
     if (Load8(state + 19053) == 0 && user != kNone
-        && (Load32(0x827ADCC8 + 16 + user * 1592) >> 1 & 1) != 0
-        && Call(ctx, base, sub_823FE4A8) != 1)
+        && (Load32(kSystemSessionTasks + 16 + user * 1592) >> 1 & 1) != 0
+        && Call(ctx, base, session_descriptions_count_ready) != 1)
         return 1;
-    uint32_t result = Call(ctx, base, sub_823FDBD8, Load32(session + 0x682F0), state);
+    uint32_t result = Call(ctx, base, system_session_update_players, Load32(session + 0x682F0), state);
     Store8(state + 19053, 1);
     Store8(state + 19054, 0);
     return result;
@@ -463,31 +466,30 @@ H3_REPLACE_INT(823CBBB0, user_storage_flush, {
 //   Out: r3 is what the last function left
 // (name unconfirmed)
 H3_REPLACE_INT(8244CDC0, interface_view_begin, {
-    constexpr uint32_t kRectangles = 0x8281DA20;  // the part of the picture that is drawn to now
-    uint32_t view = ctx.r3.u32, state = objects::TlsSlot(ctx, 184);
+    uint32_t view = ctx.r3.u32, state = objects::TlsSlot(ctx, tls::kCinematics);
     GuestFrame buffer(ctx, base, 64);
     uint32_t window = buffer.Address(0), rectangle = buffer.Address(8);
     Store64(window, ppc::Load64(view + 52));
     // In a cutscene without the black bars of a wide picture the rectangle is smaller
     if (state != 0 && Load8(state + 5) != 0 && Load8(0x8272CD3F) != 0)
     {
-        Call(ctx, base, sub_822402A0, window, buffer.Address(16), rectangle);
-        Call(ctx, base, sub_82488B10);
-        Store64(rectangle, ppc::Load64(0x8273042C));
-        Call(ctx, base, sub_8218E800, window, rectangle);
+        Call(ctx, base, screen_get_letterbox, window, buffer.Address(16), rectangle);
+        Call(ctx, base, screen_update_aspect_scale);
+        Store64(rectangle, ppc::Load64(kPictureScale));
+        Call(ctx, base, rectangle2d_scale, window, rectangle);
     }
     // A rectangle has four numbers of 16 bits: 64 bits together
     uint64_t scaled = ppc::Load64(window), whole = ppc::Load64(view + 52);
     Store64(rectangle, whole);
     ctx.f2.f64 = Real(kOne);
     ctx.f1.f64 = Real(kOne + 800);
-    Call(ctx, base, sub_82151DF0, rectangle);
+    Call(ctx, base, render_set_view_part, rectangle);
     // Remember both, for all who draw later
-    Store64(kRectangles + 8, whole);
-    Call(ctx, base, sub_82152178, window);
-    Store64(kRectangles, scaled);
-    Call(ctx, base, sub_82152328, view + 4, view + 140);
-    return Call(ctx, base, sub_82152610, Load32(view + 10688));
+    Store64(kDrawnArea + 8, whole);
+    Call(ctx, base, device_set_rectangle, window);
+    Store64(kDrawnArea, scaled);
+    Call(ctx, base, device_set_camera, view + 4, view + 140);
+    return Call(ctx, base, particle_system_lists_build, Load32(view + 10688));
 })
 
 // Keeps the loading screen up to date: opens it, closes it, and notes how far loading is.
@@ -497,17 +499,17 @@ H3_REPLACE_INT(8244CDC0, interface_view_begin, {
 H3_REPLACE_INT(8246F498, loading_screen_update, {
     double progress = Real(kZero);
     // 255 stands for "no certain player". The element that is looked for has the name "title"
-    if (uint32_t window = Call(ctx, base, sub_8208B288, 255u); window != 0)
+    if (uint32_t window = Call(ctx, base, menu_page_find_for_controller, 255u); window != 0)
         if (uint32_t widget = FindChild(ctx, base, window, 0, names::kTitle); widget != 0)
             progress = Real(widget + 112);
     StoreFloat(0x828C4944, progress);
     // It isn't needed: close it
-    if ((Call(ctx, base, sub_8208B4F8, 0u) & 0xFF) == 0)
-        return Call(ctx, base, sub_8208B8E8, 255u);
+    if ((Call(ctx, base, game_end_should_start, 0u) & 0xFF) == 0)
+        return Call(ctx, base, screen_close_current, 255u);
     // It is there already
-    if (uint32_t window = Call(ctx, base, sub_8208B288, 255u); window != 0)
-        if (uint32_t found = Call(ctx, base, sub_82482628, 0x83142940u, 4u, window); found != 0)  // lists of what the menu shows
+    if (uint32_t window = Call(ctx, base, menu_page_find_for_controller, 255u); window != 0)
+        if (uint32_t found = Call(ctx, base, online_request_get_next, kMenus, 4u, window); found != 0)  // lists of what the menu shows
             return found;
     // Open it
-    return Call(ctx, base, sub_82491048, 255u, 0u);
+    return Call(ctx, base, pause_menu_open, 255u, 0u);
 })

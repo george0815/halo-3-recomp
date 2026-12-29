@@ -59,7 +59,7 @@ namespace
 }
 
 // Animation playback rate (r3 = animation channel, f1 = rate).
-PPC_FUNC_IMPL(__imp__sub_8228EF98);
+PPC_EXTERN_FUNC(h3_game_sub_8228EF98);  // the native behind this hook
 PPC_FUNC(sub_8228EF98)
 {
     // H3_LOG_FP_WEAPONS=<first>-<last level time> (research): every call.
@@ -73,12 +73,12 @@ PPC_FUNC(sub_8228EF98)
     }
     if (uint32_t(ctx.lr) == kPutAwayRateCall && h3::hooks::ContentFixes())
         ctx.f1.f64 = double(float(ctx.f1.f64 * double(h3::hooks::TicksPerOriginalTick())));
-    __imp__sub_8228EF98(ctx, base);
+    h3_game_sub_8228EF98(ctx, base);
 }
 
 // First-person weapon blend start (r3 = user, r4 = weapon slot, f1 = blend
 // time).
-PPC_FUNC_IMPL(__imp__sub_82474C60);
+PPC_EXTERN_FUNC(h3_game_sub_82474C60);  // the native behind this hook
 PPC_FUNC(sub_82474C60)
 {
     static const char* range = h3::EnvString("H3_LOG_FP_WEAPONS");
@@ -100,12 +100,12 @@ PPC_FUNC(sub_82474C60)
         !keepReadyBlend && h3::hooks::ContentFixes())
     {
         ctx.f1.f64 = 0.0;
-        __imp__sub_82474C60(ctx, base);
+        h3_game_sub_82474C60(ctx, base);
         return;
     }
     if (uint32_t(ctx.lr) == kMovementBlendCall && h3::hooks::ContentFixes())
         ctx.f1.f64 = double(float(ctx.f1.f64 / double(h3::hooks::TicksPerOriginalTick())));
-    __imp__sub_82474C60(ctx, base);
+    h3_game_sub_82474C60(ctx, base);
 }
 
 // Research (H3_LOG_FP_WEAPONS=<first>-<last level time>): the per-tick
@@ -126,7 +126,7 @@ namespace
     }
 }
 
-PPC_FUNC_IMPL(__imp__sub_82474FF0);
+PPC_EXTERN_FUNC(h3_game_sub_82474FF0);  // the native behind this hook
 // The per-tick first-person update: logs it (H3_LOG_FP_WEAPONS) and
 // clears the "ready started" bits after it.
 PPC_FUNC(sub_82474FF0)
@@ -134,11 +134,11 @@ PPC_FUNC(sub_82474FF0)
     uint32_t frame;
     if (LogFrame(frame))
         fprintf(stderr, "[fp] lt %u tick update r3=%08X\n", frame, ctx.r3.u32);
-    __imp__sub_82474FF0(ctx, base);
+    h3_game_sub_82474FF0(ctx, base);
     t_readyStarted = 0;
 }
 
-PPC_FUNC_IMPL(__imp__sub_82474178);
+PPC_EXTERN_FUNC(h3_game_sub_82474178);  // the native behind this hook
 // A first-person animation starts: notes ready (raise) animations by slot
 // for the movement blend fix, and logs it.
 PPC_FUNC(sub_82474178)
@@ -149,5 +149,5 @@ PPC_FUNC(sub_82474178)
             ctx.r3.u32, ctx.r4.u32, ctx.r5.u32, ctx.r6.u32, ctx.r7.u32);
     if (ctx.r5.u32 == kReadyAnimation && ctx.r4.u32 < 32)
         t_readyStarted |= 1u << ctx.r4.u32;
-    __imp__sub_82474178(ctx, base);
+    h3_game_sub_82474178(ctx, base);
 }

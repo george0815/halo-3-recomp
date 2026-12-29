@@ -134,7 +134,7 @@ namespace
 }
 
 // The render loops claim a frame (before they clear its ring slot).
-PPC_FUNC_IMPL(__imp__sub_821D5A08);
+PPC_EXTERN_FUNC(h3_game_sub_821D5A08);  // the native behind this hook
 PPC_FUNC(sub_821D5A08)
 {
     uint32_t lr = uint32_t(ctx.lr);
@@ -143,68 +143,68 @@ PPC_FUNC(sub_821D5A08)
         t_claimed = true;
         g_claimedFrames.fetch_add(1);
     }
-    __imp__sub_821D5A08(ctx, base);
+    h3_game_sub_821D5A08(ctx, base);
 }
 
 // ... and are done with it (both loops always get here after a claim).
-PPC_FUNC_IMPL(__imp__sub_821D6D48);
+PPC_EXTERN_FUNC(h3_game_sub_821D6D48);  // the native behind this hook
 PPC_FUNC(sub_821D6D48)
 {
     if (uint32_t(ctx.lr) == kDoneLoop1)
         FrameDone();
-    __imp__sub_821D6D48(ctx, base);
+    h3_game_sub_821D6D48(ctx, base);
 }
 
-PPC_FUNC_IMPL(__imp__sub_821D6C70);
+PPC_EXTERN_FUNC(h3_game_sub_821D6C70);  // the native behind this hook
 PPC_FUNC(sub_821D6C70)
 {
     if (uint32_t(ctx.lr) == kDoneLoop2)
         FrameDone();
-    __imp__sub_821D6C70(ctx, base);
+    h3_game_sub_821D6C70(ctx, base);
 }
 
 // Start of a render frame's body.
-PPC_FUNC_IMPL(__imp__sub_821B4220);
+PPC_EXTERN_FUNC(h3_game_sub_821B4220);  // the native behind this hook
 PPC_FUNC(sub_821B4220)
 {
     g_renderBodies.fetch_add(1);
-    __imp__sub_821B4220(ctx, base);
+    h3_game_sub_821B4220(ctx, base);
 }
 
 // Its end (only the two frame loops call it).
-PPC_FUNC_IMPL(__imp__sub_821B4298);
+PPC_EXTERN_FUNC(h3_game_sub_821B4298);  // the native behind this hook
 PPC_FUNC(sub_821B4298)
 {
-    __imp__sub_821B4298(ctx, base);
+    h3_game_sub_821B4298(ctx, base);
     if (g_renderBodies.load() > 0)
         g_renderBodies.fetch_sub(1);
 }
 
 // The main thread's per-tick drain of the effect requests.
-PPC_FUNC_IMPL(__imp__sub_82116310);
+PPC_EXTERN_FUNC(h3_game_sub_82116310);  // the native behind this hook
 PPC_FUNC(sub_82116310)
 {
     if (h3::hooks::FilmDeterminism())
         WaitForRenderFrames();
-    __imp__sub_82116310(ctx, base);
+    h3_game_sub_82116310(ctx, base);
 }
 
 // The main thread's drain of the queued sound requests.
 // H3_NO_SOUND_DRAIN_WAIT=1 (testing): without the wait, to show the race.
-PPC_FUNC_IMPL(__imp__sub_821A83E8);
+PPC_EXTERN_FUNC(h3_game_sub_821A83E8);  // the native behind this hook
 PPC_FUNC(sub_821A83E8)
 {
     static const bool wait = h3::hooks::FilmDeterminism() && !h3::EnvFlag("H3_NO_SOUND_DRAIN_WAIT");
     if (wait)
         WaitForRenderFrames();
-    __imp__sub_821A83E8(ctx, base);
+    h3_game_sub_821A83E8(ctx, base);
 }
 
 // Queues a sound request (off the main thread; on it, starts the sound).
 // H3_DELAY_SOUND_PUSH_MS=<n> (testing): every third request is queued n ms
 // late, a slow render thread, to provoke the race with the drain.
 // H3_LOG_SOUND_STARTS=1: the queued ones, as [sndpush] lines.
-PPC_FUNC_IMPL(__imp__sub_820F83A8);
+PPC_EXTERN_FUNC(h3_game_sub_820F83A8);  // the native behind this hook
 PPC_FUNC(sub_820F83A8)
 {
     static const uint32_t delayMs = h3::EnvNumber("H3_DELAY_SOUND_PUSH_MS");
@@ -220,5 +220,5 @@ PPC_FUNC(sub_820F83A8)
         if (delayMs && push % 3 == 0)
             std::this_thread::sleep_for(std::chrono::milliseconds(delayMs));
     }
-    __imp__sub_820F83A8(ctx, base);
+    h3_game_sub_820F83A8(ctx, base);
 }

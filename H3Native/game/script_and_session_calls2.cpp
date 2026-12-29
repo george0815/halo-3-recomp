@@ -5,10 +5,15 @@
 
 #include "cseries/ppc_float.h"
 #include "game/game_state_layout.h"
+#include "game/start_status.h"
 #include "guest_call.h"
 #include "objects/object_reads.h"
 #include "replace.h"
 #include "types/network_names.h"
+#include "types/variables_levels.h"
+#include "types/variables_network.h"
+#include "types/variables_objects.h"
+#include "types/variables_program.h"
 
 #include <cmath>
 #include <cstdint>
@@ -18,46 +23,47 @@
 
 namespace life_cycle = h3::native::life_cycle;
 
-PPC_EXTERN_FUNC(sub_82081E90);  // map_get_load_state
+H3_GAME_FUNCTION(82081E90, map_get_load_state);
 PPC_EXTERN_FUNC(sub_82082070);  // csstrncpy
-PPC_EXTERN_FUNC(sub_8208A3C0);  // ustrncpy
-PPC_EXTERN_FUNC(sub_820AB8A0);  // hs_thread_return
-PPC_EXTERN_FUNC(sub_821380E0);
-PPC_EXTERN_FUNC(sub_82140AA8);  // hash_table_find_triple_key
-PPC_EXTERN_FUNC(sub_821963B0);
-PPC_EXTERN_FUNC(sub_821BFEB8);  // wchar_string_copy_1024
-PPC_EXTERN_FUNC(sub_821F54C8);
-PPC_EXTERN_FUNC(sub_821F5D50);
-PPC_EXTERN_FUNC(sub_8221E0F0);
-PPC_EXTERN_FUNC(sub_8224DAC0);
-PPC_EXTERN_FUNC(sub_82251F00);
-PPC_EXTERN_FUNC(sub_8225E680);  // static_heap_initialize
-PPC_EXTERN_FUNC(sub_822870A0);
-PPC_EXTERN_FUNC(sub_8228E8C0);  // animation_choose
-PPC_EXTERN_FUNC(sub_822BA2C8);
+H3_GAME_FUNCTION(8208A3C0, ustrncpy);
+H3_GAME_FUNCTION(820AB8A0, hs_thread_return);
+PPC_EXTERN_FUNC(sub_821380E0);  // voice_stop
+H3_GAME_FUNCTION(82140AA8, hash_table_find_triple_key);
+H3_GAME_FUNCTION(821963B0, actor_get_direction_to_goal);
+H3_GAME_FUNCTION(821BFEB8, wchar_string_copy_1024);
+H3_GAME_FUNCTION(821F54C8, file_thread_ask_for_start);
+H3_GAME_FUNCTION(821F5D50, map_names_are_same);
+H3_GAME_FUNCTION(8221E0F0, resource_chain_find_or_add);
+H3_GAME_FUNCTION(8224DAC0, script_arguments_evaluate);
+H3_GAME_FUNCTION(82251F00, physics_object_set_moving);
+H3_GAME_FUNCTION(8225E680, static_heap_initialize);
+H3_GAME_FUNCTION(822870A0, keyed_table_find);
+H3_GAME_FUNCTION(8228E8C0, animation_choose);
+H3_GAME_FUNCTION(822BA2C8, volume_contains_objects_of_list);
 PPC_EXTERN_FUNC(sub_822BA420);  // objects_can_see_object
-PPC_EXTERN_FUNC(sub_822FC408);  // animation_graph_get_animation
-PPC_EXTERN_FUNC(sub_82315408);
-PPC_EXTERN_FUNC(sub_82315B70);
-PPC_EXTERN_FUNC(sub_82316A00);
-PPC_EXTERN_FUNC(sub_82316DC0);
-PPC_EXTERN_FUNC(sub_8235B190);  // vehicle_test_seat
-PPC_EXTERN_FUNC(sub_8235B280);  // vehicle_test_seat_list
-PPC_EXTERN_FUNC(sub_8237E9A8);  // unit_holster_weapon
-PPC_EXTERN_FUNC(sub_823B5238);  // network_session_get_map_variant
-PPC_EXTERN_FUNC(sub_8246CBE0);  // network_get_online_state
-PPC_EXTERN_FUNC(sub_8246DD68);  // squad_session_is_ready
-PPC_EXTERN_FUNC(sub_82482A48);  // triple_value_get
-PPC_EXTERN_FUNC(sub_824926A8);
+H3_GAME_FUNCTION(822FC408, animation_graph_get_animation);
+PPC_EXTERN_FUNC(sub_82315408);  // inflate_codes_into_window
+PPC_EXTERN_FUNC(sub_82315B70);  // inflate_codes
+PPC_EXTERN_FUNC(sub_82316A00);  // inflate_make_codes
+PPC_EXTERN_FUNC(sub_82316DC0);  // inflate_make_distance_codes
+H3_GAME_FUNCTION(8235B190, vehicle_test_seat);
+H3_GAME_FUNCTION(8235B280, object_is_occupied_by);  // vehicle_test_seat_list
+H3_GAME_FUNCTION(8237E9A8, unit_holster_weapon);
+H3_GAME_FUNCTION(823B5238, active_session_get_film);
+H3_GAME_FUNCTION(8246CBE0, lobby_get_start_status);
+H3_GAME_FUNCTION(8246DD68, squad_session_is_ready);
+H3_GAME_FUNCTION(82482A48, triple_value_get);
+PPC_EXTERN_FUNC(sub_824926A8);  // picture_file_get_name
 PPC_EXTERN_FUNC(sub_82505EB0);  // squad_starting_location_find_object
-PPC_EXTERN_FUNC(sub_82507CB8);
-PPC_EXTERN_FUNC(sub_82507EC0);  // ai_task_body_count_get
-PPC_EXTERN_FUNC(sub_8250F640);
-PPC_EXTERN_FUNC(sub_82568CC0);
-PPC_EXTERN_FUNC(sub_8258E090);
+H3_GAME_FUNCTION(82507CB8, ai_reference_count);
+H3_GAME_FUNCTION(82507EC0, ai_task_body_count_get);
+H3_GAME_FUNCTION(8250F640, task_get_distance_to_squad);
+H3_GAME_FUNCTION(82568CC0, actor_can_turn_to_direction);
+H3_GAME_FUNCTION(8258E090, memory_copy);
 
 namespace
 {
+    using namespace h3::native::vars;
     namespace objects = h3::native::objects;
     namespace ppc = h3::native::cseries::ppc;
     namespace tls = h3::native::game::tls;
@@ -124,15 +130,12 @@ namespace
     // A script value's first bytes hold a bool or a s16.
     uint32_t ScriptBool(uint32_t value) { return value << 24; }
     uint32_t ScriptShort(uint32_t value) { return value << 16; }
-
-    // The network games: whether there are any, what they do, and where the first one is
-    constexpr uint32_t kSessions = 0x82F11308;  // the network games: whether there are any, +88 the first
 }
 
 // The script function "not": turns true into false and false into true.
 // (name from the game's own list of script functions)
 H3_REPLACE_INT(822BC1C0, script_not, {
-    return ScriptCall(ctx, base, sub_8224DAC0, sub_820AB8A0, [&](uint32_t arguments) {
+    return ScriptCall(ctx, base, script_arguments_evaluate, hs_thread_return, [&](uint32_t arguments) {
         return ScriptBool(Load8(arguments) == 0 ? 1 : 0);
     });
 })
@@ -141,40 +144,40 @@ H3_REPLACE_INT(822BC1C0, script_not, {
 // bits.
 // (name from the game's own list of script functions)
 H3_REPLACE_INT(822C67B0, script_ai_body_count, {
-    return ScriptCall(ctx, base, sub_8224DAC0, sub_820AB8A0, [&](uint32_t arguments) {
-        return ScriptShort(Call(ctx, base, sub_82507EC0, Load32(arguments)));
+    return ScriptCall(ctx, base, script_arguments_evaluate, hs_thread_return, [&](uint32_t arguments) {
+        return ScriptShort(Call(ctx, base, ai_task_body_count_get, Load32(arguments)));
     });
 })
 
 // A script function that gives how many actors of a squad (or another AI reference) are alive, as 16 bits.
 // (name from the game's own list of script functions)
 H3_REPLACE_INT(822C65E0, script_ai_living_count, {
-    return ScriptCall(ctx, base, sub_8224DAC0, sub_820AB8A0, [&](uint32_t arguments) {
-        return ScriptShort(Call(ctx, base, sub_82507CB8, Load32(arguments), 0u, 0u, 0u));
+    return ScriptCall(ctx, base, script_arguments_evaluate, hs_thread_return, [&](uint32_t arguments) {
+        return ScriptShort(Call(ctx, base, ai_reference_count, Load32(arguments), 0u, 0u, 0u));
     });
 })
 
 // A script function: is one of a list of objects inside a volume? Volumes are boxes that the level's author has placed.
 // (name from the game's own list of script functions)
 H3_REPLACE_INT(822BC908, script_volume_test_objects, {
-    return ScriptCall(ctx, base, sub_8224DAC0, sub_820AB8A0, [&](uint32_t arguments) {
-        return ScriptBool(Call(ctx, base, sub_822BA2C8, uint32_t(Load16(arguments)), Load32(arguments + 4), 0u));
+    return ScriptCall(ctx, base, script_arguments_evaluate, hs_thread_return, [&](uint32_t arguments) {
+        return ScriptBool(Call(ctx, base, volume_contains_objects_of_list, uint32_t(Load16(arguments)), Load32(arguments + 4), 0u));
     });
 })
 
 // A script function: does somebody of a list sit in a certain seat of a vehicle?
 // (name from the game's own list of script functions)
 H3_REPLACE_INT(822C2760, script_vehicle_test_seat_list, {
-    return ScriptCall(ctx, base, sub_8224DAC0, sub_820AB8A0, [&](uint32_t arguments) {
-        return ScriptBool(Call(ctx, base, sub_8235B280, Load32(arguments), Load32(arguments + 4), Load32(arguments + 8)));
+    return ScriptCall(ctx, base, script_arguments_evaluate, hs_thread_return, [&](uint32_t arguments) {
+        return ScriptBool(Call(ctx, base, object_is_occupied_by, Load32(arguments), Load32(arguments + 4), Load32(arguments + 8)));
     });
 })
 
 // A script function: does a unit sit in a certain seat of a vehicle?
 // (name from the game's own list of script functions)
 H3_REPLACE_INT(822C27E0, script_vehicle_test_seat, {
-    return ScriptCall(ctx, base, sub_8224DAC0, sub_820AB8A0, [&](uint32_t arguments) {
-        return ScriptBool(Call(ctx, base, sub_8235B190, Load32(arguments), Load32(arguments + 4), Load32(arguments + 8)));
+    return ScriptCall(ctx, base, script_arguments_evaluate, hs_thread_return, [&](uint32_t arguments) {
+        return ScriptBool(Call(ctx, base, vehicle_test_seat, Load32(arguments), Load32(arguments + 4), Load32(arguments + 8)));
     });
 })
 
@@ -184,9 +187,9 @@ H3_REPLACE_INT(822C27E0, script_vehicle_test_seat, {
 // (name unconfirmed)
 H3_REPLACE_INT(823B3110, network_session_get_class, {
     // The network code isn't up
-    if (Load8(kSessions) == 0)
+    if (Load8(kLifeCycle) == 0)
         return kNone;
-    uint32_t session = Load32(kSessions + 88);
+    uint32_t session = Load32(kLifeCycle + 88);
     return Load32(session + 0x679F8) != 0 && SessionIsEstablished(session) ? Load32(session + 24) : kNone;
 })
 
@@ -215,28 +218,27 @@ H3_REPLACE_INT(823D16C8, party_status_get_text_index, {
     }
 })
 
-// Notes that somebody has stopped speaking. There is room for two speakers at once.
-//   In:  r3 address of who it is
+// Gives back one of the two large buffers that shared_buffer_take lends to somebody who needs a lot of memory for a short time.
+//   In:  r3 where the buffer's address is
 //   Out: r3 is what the last function left, or as it came
 // (name unconfirmed)
-H3_REPLACE_INT(8250C960, speech_slot_release, {
-    constexpr uint32_t kSlots = 0x82897E00;  // buffers, 12 bytes each; the first byte says whether it is free
-    constexpr uint32_t kPlaying = 0x828C4949;  // whether the buffers are set up
-    uint32_t release = ctx.r3.u32, owner = Load32(release);
+H3_REPLACE_INT(8250C960, shared_buffer_release, {
+    constexpr uint32_t kBuffers = 0x82897E00;  // buffers, 12 bytes each; the first byte says whether it is free
+    uint32_t release = ctx.r3.u32, buffer = Load32(release);
     bool left = false;
-    // Free the slot (12 bytes) that is theirs, and see whether any other is still in use
-    for (uint32_t slot = kSlots; slot < kSlots + 24; slot += 12)
+    // Free that buffer, and see whether any other is still in use
+    for (uint32_t slot = kBuffers; slot < kBuffers + 24; slot += 12)
     {
-        if (Load8(slot) != 0 && Load32(slot + 4) == owner)
+        if (Load8(slot) != 0 && Load32(slot + 4) == buffer)
             Store8(slot, 0);
         left = left || Load8(slot) != 0;
     }
     if (left)
         return release;
-    // Nobody speaks any more: end what was playing
-    uint32_t playing = Load8(kPlaying);
-    Store8(kPlaying + 1, 0);
-    return playing != 0 ? Call(ctx, base, sub_8225E680, release) : release;
+    // None is in use any more: give the memory back too
+    uint32_t wereReady = Load8(kSharedBuffersAreReady);
+    Store8(kSharedBuffersAreReady + 1, 0);
+    return wereReady != 0 ? Call(ctx, base, static_heap_initialize) : release;
 })
 
 // Looks up a value in the table of TLS 576.
@@ -244,7 +246,7 @@ H3_REPLACE_INT(8250C960, speech_slot_release, {
 //   Out: r3 = the value, or NONE
 // (name unconfirmed: what the table is for isn't known)
 H3_REPLACE_INT(82562630, area_find_value, {
-    uint32_t table = objects::TlsSlot(ctx, 576), entry = Call(ctx, base, sub_822870A0, table, ctx.r3.u32);
+    uint32_t table = objects::TlsSlot(ctx, tls::kActorFiringPositions), entry = Call(ctx, base, keyed_table_find, table, ctx.r3.u32);
     if (entry == 0)
         return kNone;
     GuestFrame buffer(ctx, base, 32);
@@ -252,7 +254,7 @@ H3_REPLACE_INT(82562630, area_find_value, {
     // bytes
     uint32_t value = buffer.Address(0);
     Store32(value, kNone);
-    Call(ctx, base, sub_8258E090, value, entry + 12, Load32(table + 40));
+    Call(ctx, base, memory_copy, value, entry + 12, Load32(table + 40));
     return Load32(value);
 })
 
@@ -261,10 +263,10 @@ H3_REPLACE_INT(82562630, area_find_value, {
 //   Out: r3 = 1 or 0
 // (name unconfirmed)
 H3_REPLACE_INT(8246DAD8, life_cycle_game_is_running, {
-    // Ask what the menus are showing, and the life cycle if the network code runs (see types/network_names.h)
-    uint32_t mode = Call(ctx, base, sub_8246CBE0, 0u, 0u);
-    uint32_t state = Load8(0x827FC4F8) != 0 && Load8(kSessions) != 0 ? Load32(kSessions + 8) : 0;
-    return mode == 6 || state == life_cycle::kInGame || state == life_cycle::kStartGame ? 1u : 0u;
+    // Ask what the lobby does, and the life cycle if the network code runs (see types/network_names.h)
+    uint32_t mode = Call(ctx, base, lobby_get_start_status, 0u, 0u);
+    uint32_t state = Load8(kNetworkIsReady) != 0 && Load8(kLifeCycle) != 0 ? Load32(kLifeCycle + life_cycle::kState) : 0;
+    return mode == h3::native::game::start_status::kCountdownRuns || state == life_cycle::kInGame || state == life_cycle::kStartGame ? 1u : 0u;
 })
 
 // Compares two widgets to find which one is drawn first.
@@ -286,11 +288,12 @@ H3_REPLACE_INT(824829C0, widget_compare_depth, {
     return orders[0] < orders[1] ? 1u : orders[0] > orders[1] ? kNone : 0u;
 })
 
-// Gives a value for a pair of numbers, and works it out only once.
-//   In:  r3 to r7 what sub_8250F640 needs (r4 and r5 are the pair); r8 table of values; r9 which of them are known
-//   Out: f1 = the value
+// Tells how far a squad is from a task (see task_get_distance_to_squad), and works it out only once for each pair of the two.
+//   In:  r3 to r7 what task_get_distance_to_squad needs: r3 the objective, r4 the task, r5 the squad, r6 how many are wanted, r7 the
+//        counts of the tasks; r8 the table of distances; r9 which of them are known
+//   Out: f1 = the distance
 // (name unconfirmed)
-H3_REPLACE_FLOAT(8250F880, pair_value_get, {
+H3_REPLACE_FLOAT(8250F880, task_get_distance_to_squad_once, {
     // One number for the pair, as in a table with 100 columns
     uint32_t pair = ((ctx.r5.u32 & 0xFFFF) * 100 + (ctx.r4.u32 & 0xFFFF)) & 0xFFFF;
     uint32_t value = ctx.r8.u32 + pair * 4, known = ctx.r9.u32 + (pair >> 5) * 4, bit = 1u << (pair & 31);
@@ -298,7 +301,7 @@ H3_REPLACE_FLOAT(8250F880, pair_value_get, {
     if ((Load32(known) & bit) != 0)
         return objects::LoadFloat(value);
     // Work it out and remember it
-    Call(ctx, base, sub_8250F640);
+    Call(ctx, base, task_get_distance_to_squad);
     StoreFloat(value, ctx.f1.f64);
     Store32(known, Load32(known) | bit);
     return float(ctx.f1.f64);
@@ -313,9 +316,9 @@ H3_REPLACE_INT(82568C40, path_smooth_to, {
     GuestFrame buffer(ctx, base, 64);
     uint32_t found = buffer.Address(0);
     // Is there a way?
-    if (!True(Call(ctx, base, sub_821963B0, from, path, True(exact) ? 3u : 2u, 0u, found, 0u, 0u)))
+    if (!True(Call(ctx, base, actor_get_direction_to_goal, from, path, True(exact) ? 3u : 2u, 0u, found, 0u, 0u)))
         return 0;
-    return Call(ctx, base, sub_82568CC0, path, to, exact, found);
+    return Call(ctx, base, actor_can_turn_to_direction, path, to, exact, found);
 })
 
 // Finds the animation an object would play for three names (such as "combat", "rifle", "idle").
@@ -327,10 +330,10 @@ H3_REPLACE_INT(8228E838, object_animation_find_entry, {
     GuestFrame buffer(ctx, base, 32);
     // The answer is a graph and an index, 16 bits each; a negative index means none
     uint32_t id = buffer.Address(0);
-    Call(ctx, base, sub_8228E8C0, id, state, ctx.r4.u32, ctx.r5.u32, ctx.r6.u32);
+    Call(ctx, base, animation_choose, id, state, ctx.r4.u32, ctx.r5.u32, ctx.r6.u32);
     if (Short(id + 2) < 0)
         return 0;
-    return Call(ctx, base, sub_822FC408, objects::RawTagAddress(Load32(state + 124)), Load32(id));
+    return Call(ctx, base, animation_graph_get_animation, objects::RawTagAddress(Load32(state + 124)), Load32(id));
 })
 
 // Wakes an object that has come to rest, so that it moves again.
@@ -341,7 +344,7 @@ H3_REPLACE_INT(8231ACF8, object_wake_physics, {
     uint32_t object = ctx.r3.u32, data = Data(ctx, object), hierarchy = Load32(data + 160), result = object;
     // Its physics part has 144 bytes
     if (hierarchy != kNone)
-        result = Call(ctx, base, sub_82251F00, Element(Load32(0x828C425C), hierarchy, 144));
+        result = Call(ctx, base, physics_object_set_moving, Element(Load32(kPhysicsBodies), hierarchy, 144));
     // Flag 0x80, and forget how long it has been still
     Store32(data + 172, Load32(data + 172) | 0x80);
     Store16(data + 180, 0x8000);
@@ -358,7 +361,7 @@ H3_REPLACE_INT(82396430, motor_task_weapon_stow_begin, {
     int32_t slot = int8_t(Load8(data + 602));
     if (slot == -1 || Load32(data + uint32_t(slot + 152) * 4) == kNone)
         return 0;
-    return True(Call(ctx, base, sub_8237E9A8, unit, 1u)) ? 1u : 0u;
+    return True(Call(ctx, base, unit_holster_weapon, unit, 1u)) ? 1u : 0u;
 })
 
 // Looks for a resource in a chain of tables.
@@ -370,12 +373,12 @@ H3_REPLACE_INT(8221CBB8, resource_chain_find, {
     if (chain == 0)
         return kNone;
     // Look in this table first (16 bytes for each entry)
-    uint32_t entries = Load32(chain), index = Call(ctx, base, sub_82140AA8, entries, a, b, c);
+    uint32_t entries = Load32(chain), index = Call(ctx, base, hash_table_find_triple_key, entries, a, b, c);
     if (index != kNone && Load32(entries + index * 16 + 4) != kNone)
         return Load32(entries + index * 16 + 4);
     // Not here: try the next one in the chain
     uint32_t next = Load32(chain + 4);
-    return next != 0 ? Call(ctx, base, sub_8221E0F0, next, a, b, c) : kNone;
+    return next != 0 ? Call(ctx, base, resource_chain_find_or_add, next, a, b, c) : kNone;
 })
 
 // Whether this console is in matchmaking: from the search for opponents until the end of the match.
@@ -383,8 +386,8 @@ H3_REPLACE_INT(8221CBB8, resource_chain_find, {
 //   Out: r3 = 1 or 0
 // (name unconfirmed)
 H3_REPLACE_INT(823B08F8, life_cycle_is_matchmaking, {
-    uint32_t state = Load32(kSessions + 8);
-    return Load8(kSessions) != 0 && state >= life_cycle::kMatchmakingStart && state <= life_cycle::kPostMatch ? 1u : 0u;
+    uint32_t state = Load32(kLifeCycle + life_cycle::kState);
+    return Load8(kLifeCycle) != 0 && state >= life_cycle::kMatchmakingStart && state <= life_cycle::kPostMatch ? 1u : 0u;
 })
 
 // Empties a session's settings for all 16 players.
@@ -414,7 +417,7 @@ H3_REPLACE_INT(8246C170, squad_player_is_at_host, {
     // The function writes the session's address to the stack
     uint32_t holder = buffer.Address(0);
     Store32(holder, 0);
-    if (!True(Call(ctx, base, sub_8246DD68, holder)))
+    if (!True(Call(ctx, base, squad_session_is_ready, holder)))
         return 0;
     uint32_t membership = Load32(holder) + 32;
     // Is there such a player? (>> 5 picks the word, & 31 the bit; the bits begin at word 1131)
@@ -424,14 +427,14 @@ H3_REPLACE_INT(8246C170, squad_player_is_at_host, {
     return Load32(membership + 19060) == Load32(membership + uint32_t(player) * 312 + 4540) ? 1u : 0u;
 })
 
-// Finds a widget's text. A text is a widget of type 8.
-//   In:  r3 widget
-//   Out: r3 = the text, or 0
+// Finds the screen on which a widget is. A screen is a widget of kind 8.
+//   In:  r3 the widget
+//   Out: r3 = the screen, or 0
 // (name unconfirmed)
-H3_REPLACE_INT(8248B648, widget_find_text_child, {
+H3_REPLACE_INT(8248B648, widget_find_own_screen, {
     uint32_t widget = ctx.r3.u32;
     // Go through those above it, and then look at the widget itself
-    for (uint32_t child = Call(ctx, base, sub_82482A48, widget + 16); child != 0; child = Call(ctx, base, sub_82482A48, child + 16))
+    for (uint32_t child = Call(ctx, base, triple_value_get, widget + 16); child != 0; child = Call(ctx, base, triple_value_get, child + 16))
         if (Load32(child + 8) == 8)
             return child;
     return Load32(widget + 8) == 8 ? widget : 0u;
@@ -447,11 +450,11 @@ H3_REPLACE_INT(824C72B0, message_get_text, {
     // Build it on the stack; empty at first
     uint32_t text = buffer.Address(0);
     Store16(text, 0);
-    uint32_t message = Call(ctx, base, sub_823B5238, ctx.r3.u32);
+    uint32_t message = Call(ctx, base, active_session_get_film);
     // There is no text in states 0 and 6
     if (message != 0 && Load32(message) != 0 && Load32(message) != 6)
-        Call(ctx, base, sub_821BFEB8, text, message + 272);
-    Call(ctx, base, sub_8208A3C0, out, text, size > 1024 ? 1024u : size);
+        Call(ctx, base, wchar_string_copy_1024, text, message + 272);
+    Call(ctx, base, ustrncpy, out, text, size > 1024 ? 1024u : size);
     return 1;
 })
 
@@ -460,16 +463,15 @@ H3_REPLACE_INT(824C72B0, message_get_text, {
 //   Out: r3 is what the last function left
 // (name unconfirmed)
 H3_REPLACE_INT(821F43D0, music_stop, {
-    constexpr uint32_t kMusic = 0x829DC200;  // what is being loaded: the level, and how far
-    uint32_t name = ctx.r3.u32, state = Call(ctx, base, sub_82081E90);
+    uint32_t name = ctx.r3.u32, state = Call(ctx, base, map_get_load_state);
     // Only while a map is loading or loaded
     if (state != 2 && state != 1)
         return state;
     // Is it the one that is playing?
-    if (True(Call(ctx, base, sub_821F5D50, name, kMusic + 12616)))
-        return Call(ctx, base, sub_821F54C8);
+    if (True(Call(ctx, base, map_names_are_same, name, kLevelCopying + 12616)))
+        return Call(ctx, base, file_thread_ask_for_start);
     // Or the one that comes next?
-    if (True(Call(ctx, base, sub_821F5D50, name, kMusic + 12876)))
-        Store32(kMusic + 13132, 0);
+    if (True(Call(ctx, base, map_names_are_same, name, kLevelCopying + 12876)))
+        Store32(kLevelCopying + 13132, 0);
     return ctx.r3.u32;
 })

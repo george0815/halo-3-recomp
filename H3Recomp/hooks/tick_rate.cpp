@@ -117,7 +117,7 @@ namespace
 }
 
 // game_time_initialize (a level or the menu starts).
-PPC_FUNC_IMPL(__imp__sub_821D6F30);
+PPC_EXTERN_FUNC(h3_game_sub_821D6F30);  // the native behind this hook
 namespace
 {
     uint32_t g_gameTimeInits = 0;  // game_time_initialize calls (1: menu, 2: first level)
@@ -261,7 +261,7 @@ namespace
 // an order that varies from run to run; its old messages stay behind until
 // overwritten. In film determinism mode the used entries are zeroed too:
 // nothing reads them after the reset.
-PPC_FUNC_IMPL(__imp__sub_8223CB20);
+PPC_EXTERN_FUNC(h3_game_sub_8223CB20);  // the native behind this hook
 PPC_FUNC(sub_8223CB20)
 {
     const bool film = hooks::FilmDeterminism();
@@ -274,7 +274,7 @@ PPC_FUNC(sub_8223CB20)
             std::memset(GuestPtr<uint8_t>(queue + kQueueEntries), 0, used * kQueueEntryBytes);
         }
     }
-    __imp__sub_8223CB20(ctx, base);
+    h3_game_sub_8223CB20(ctx, base);
 }
 
 // Runs with the configured tick rate in place, and resets the local
@@ -286,15 +286,15 @@ PPC_FUNC(sub_821D6F30)
     const bool film = hooks::FilmDeterminism();
     if (film && g_gameTimeInits >= 2)
         ClearMenuLeftovers(ctx);
-    WithTickRate(ctx, base, __imp__sub_821D6F30);
+    WithTickRate(ctx, base, h3_game_sub_821D6F30);
     hooks::ResetLocalRandomSeed();
 }
 
 // Game time speed change (f1 = speed).
-PPC_FUNC_IMPL(__imp__sub_821D7098);
+PPC_EXTERN_FUNC(h3_game_sub_821D7098);  // the native behind this hook
 PPC_FUNC(sub_821D7098)
 {
-    WithTickRate(ctx, base, __imp__sub_821D7098);
+    WithTickRate(ctx, base, h3_game_sub_821D7098);
 }
 
 // The main loop's real seconds since the last frame (sub_821A8ED8 takes
@@ -329,7 +329,7 @@ namespace
     uint64_t g_vblankShift = 0, g_vblankShifted = 0;  // the last shift, and +16 after it
 }
 
-PPC_FUNC_IMPL(__imp__sub_82088640);
+PPC_EXTERN_FUNC(h3_game_sub_82088640);  // the native behind this hook
 PPC_FUNC(sub_82088640)
 {
     const bool lockstep = hooks::FilmDeterminism();
@@ -342,7 +342,7 @@ PPC_FUNC(sub_82088640)
         for (uint32_t field : kCountFields)
             GuestRef<uint64_t>(timing + field) = uint64_t(GuestRef<uint64_t>(timing + field)) - shift;
     shift = 0;
-    __imp__sub_82088640(ctx, base);
+    h3_game_sub_82088640(ctx, base);
     // In film tests a tick is always equally long, however long it really took
     if (lockstep)
     {
@@ -473,10 +473,10 @@ bool h3::hooks::FilmDeterminism()
 
 // A level load sets the volumes of the sound groups to 0 (54 records of 68
 // bytes): from here on their fades wait (g_groupFadesWait).
-PPC_FUNC_IMPL(__imp__sub_821FAFE8);
+PPC_EXTERN_FUNC(h3_game_sub_821FAFE8);  // the native behind this hook
 PPC_FUNC(sub_821FAFE8)
 {
-    __imp__sub_821FAFE8(ctx, base);
+    h3_game_sub_821FAFE8(ctx, base);
     if (h3::hooks::FilmDeterminism())
         g_groupFadesWait = true;
 }
@@ -485,10 +485,10 @@ PPC_FUNC(sub_821FAFE8)
 // storage idle?") just before it reads how many seconds to move the group fades on
 // by (sound globals +608). With 0 seconds they stay as they are. The wait ends
 // in RestartSoundClock, which every level start reaches.
-PPC_FUNC_IMPL(__imp__sub_8208E2A8);
+PPC_EXTERN_FUNC(h3_game_sub_8208E2A8);  // the native behind this hook
 PPC_FUNC(sub_8208E2A8)
 {
-    __imp__sub_8208E2A8(ctx, base);
+    h3_game_sub_8208E2A8(ctx, base);
     uint32_t sound = GuestRef<uint32_t>(0x827D1F10u);
     if (g_groupFadesWait && sound)
         GuestRef<float>(sound + 608) = 0.0f;
@@ -501,15 +501,15 @@ uint32_t h3::hooks::CurrentGameTick()
 }
 
 // Observer update (f1 = seconds), once per frame: see ClearObserverOffsets.
-PPC_FUNC_IMPL(__imp__sub_8212BCE0);
+PPC_EXTERN_FUNC(h3_game_sub_8212BCE0);  // the native behind this hook
 PPC_FUNC(sub_8212BCE0)
 {
-    __imp__sub_8212BCE0(ctx, base);
+    h3_game_sub_8212BCE0(ctx, base);
     if (g_levelFirstFrame)
         ClearObserverOffsets(ctx);
 }
 
-PPC_FUNC_IMPL(__imp__sub_820983E0);
+PPC_EXTERN_FUNC(h3_game_sub_820983E0);  // the native behind this hook
 // game_time_update (see above).
 PPC_FUNC(sub_820983E0)
 {
@@ -589,7 +589,7 @@ PPC_FUNC(sub_820983E0)
         fprintf(stderr, "[localseed] tick %u seed %08X\n", gameTime ? uint32_t(GuestRef<uint32_t>(gameTime + 12)) : 0u,
                 uint32_t(GuestRef<uint32_t>(0x827E3648u)));
     }
-    __imp__sub_820983E0(ctx, base);
+    h3_game_sub_820983E0(ctx, base);
 
     // H3_CAPTURE_LEVEL_TICK=<n>[,<n>...] (testing): an F9 capture (F10
     // with H3_CAPTURE_DEEP) once the first level's game time reaches each

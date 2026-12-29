@@ -13,27 +13,32 @@
 #ifdef H3_HAVE_TAG_LAYOUTS
 
 #include "game/game_state_layout.h"
+#include "game_function.h"
 #include "guest_call.h"
 #include "memory.h"
 #include "objects/object_reads.h"
 #include "replace.h"
 #include "tags/tag_cache.h"
+#include "types/variables_sound.h"
 
-PPC_EXTERN_FUNC(sub_82127B38);  // structure_cluster_pair_audibility
-PPC_EXTERN_FUNC(sub_820B5108);  // exp: f1 -> f1 (math; dB to amplitude presumably), pure
-PPC_EXTERN_FUNC(sub_820F9528);  // gain_to_decibels: f1 -> r3 real bits, pure
-PPC_EXTERN_FUNC(sub_820F9810);  // r3 sound class -> r3 real bits, pure
+H3_GAME_FUNCTION(82127B38, structure_cluster_pair_audibility);
+H3_GAME_FUNCTION(820B5108, game_exp);  // exp: f1 -> f1 (math; dB to amplitude presumably), pure
+H3_GAME_FUNCTION(820F9528, gain_to_decibels);
+H3_GAME_FUNCTION(820F9810, sound_class_get_gain);  // r3 sound class -> r3 real bits, pure
+H3_GAME_FUNCTION(821F6A88, sound_permutation_get_language_duration);
+H3_GAME_FUNCTION(8223DFF8, sound_permutation_get_duration);
+H3_GAME_FUNCTION(8223E0F0, sound_permutation_reference_valid);
 
 namespace
 {
+    using namespace h3::native::vars;
     namespace host = h3::native::tags::host;
     using h3::GuestRef;
     using h3::native::objects::Load32;
     constexpr uint32_t kNone = 0xFFFFFFFF;
 
     // The file with what is known about all sounds; +4 says in which bits the number of variants is kept
-    constexpr uint32_t kSoundGestaltGlobals = 0x827E3640;  // the file with what is known about all sounds; +4 which way its numbers are stored
-    constexpr uint32_t kSoundGestaltHighCounts = kSoundGestaltGlobals + 4;
+    constexpr uint32_t kSoundGestaltHighCounts = kSoundTags + 4;
 
     constexpr uint32_t kSoundGestaltGroup = host::sound_cache_file_gestalt_tag::kGroup;
     constexpr uint32_t kSoundGroup = host::sound_tag::kGroup;
@@ -42,7 +47,7 @@ namespace
     // address. The slot is looked up once per map load and gestalt address (per thread: no locking).
     const host::sound_cache_file_gestalt_tag* SoundGestalt()
     {
-        uint32_t address = Load32(kSoundGestaltGlobals);
+        uint32_t address = Load32(kSoundTags);
         uint32_t identity = h3::native::tags::LoadedTagsIdentity();
         if (!address || !identity)
             return nullptr;
@@ -425,7 +430,6 @@ H3_REPLACE_INT(821FC7D0, sound_flag_5_applies_to_object, {
 //   Out: r3 = 1 or 0
 // (name unconfirmed)
 H3_REPLACE_INT(820F9050, sound_source_audible_from_listener, {
-    constexpr uint32_t kListeners = 0x827D1F10;  // guest address of the listeners (game state)
     constexpr uint32_t kListenerBytes = 80;
     constexpr uint32_t kListenerCluster = 176;
     constexpr uint32_t kSourceCluster = 52;
@@ -444,7 +448,7 @@ H3_REPLACE_INT(820F9050, sound_source_audible_from_listener, {
     if ((uint8_t(GuestRef<uint8_t>(source + 3)) & 0xF0) != 0x10)
         return 0u;
     // In which area is each? 0xFF is "outside"
-    uint32_t listenerCluster = Load32(kListeners) + listener * kListenerBytes + kListenerCluster;
+    uint32_t listenerCluster = Load32(kSoundSystem) + listener * kListenerBytes + kListenerCluster;
     if (uint8_t(GuestRef<uint8_t>(source + kSourceCluster)) == 0xFF)
         return 1u;
     if (uint8_t(GuestRef<uint8_t>(listenerCluster)) == 0xFF)
@@ -469,7 +473,7 @@ H3_REPLACE_INT(820F9050, sound_source_audible_from_listener, {
         if (!data)
             return std::nullopt;
         // The level has a table that says how much each area hears of each other one
-        h3::native::Call(ctx, base, sub_82127B38, data, listenerReference & 0xFF, sourceReference & 0xFF);
+        h3::native::Call(ctx, base, structure_cluster_pair_audibility, data, listenerReference & 0xFF, sourceReference & 0xFF);
         audibility = float(ctx.f1.f64);
     }
     return audibility * volume < LoadFloat(kRealAudibleThreshold) ? 0u : 1u;
@@ -491,7 +495,7 @@ H3_REPLACE_INT(820F9390, sound_get_gain, {
     if (!soundClass)
         return std::nullopt;
     // The settings that belong to this sound, in the big file about all sounds
-    uint32_t gestalt = Load32(kSoundGestaltGlobals);
+    uint32_t gestalt = Load32(kSoundTags);
     int32_t index = int16_t(GuestRef<uint16_t>(sound + 14));
     uint32_t entry = Load32(gestalt + kGestaltEntries) + uint32_t(index) * kGestaltEntryBytes;
     auto real = [](uint32_t address) { return double(h3::native::objects::LoadFloat(address)); };
@@ -501,15 +505,15 @@ H3_REPLACE_INT(820F9390, sound_get_gain, {
     double minimum = double(float(real(entry) + double(soundClass->gain_bounds[0])));
     // Decibels can't be mixed well: change them into how strong the sound is, mix, and change it back
     ctx.f1.f64 = double(float(minimum * scale));
-    h3::native::Call(ctx, base, sub_820B5108);
+    h3::native::Call(ctx, base, game_exp);
     double low = double(float(ctx.f1.f64));
     ctx.f1.f64 = double(float(maximum * scale));
-    h3::native::Call(ctx, base, sub_820B5108);
+    h3::native::Call(ctx, base, game_exp);
     double high = double(float(ctx.f1.f64));
     double span = double(float(high - low));
     ctx.f1.f64 = double(float(span * interpolation + low));
-    uint32_t a = h3::native::Call(ctx, base, sub_820F9528);
-    uint32_t b = h3::native::Call(ctx, base, sub_820F9810, uint32_t(int32_t(int8_t(GuestRef<uint8_t>(sound + 2)))));
+    uint32_t a = h3::native::Call(ctx, base, gain_to_decibels);
+    uint32_t b = h3::native::Call(ctx, base, sound_class_get_gain, uint32_t(int32_t(int8_t(GuestRef<uint8_t>(sound + 2)))));
     // These functions give their answer as a number's bits in r3
     auto bitsReal = [](uint32_t bits) {
         float value;
@@ -522,7 +526,7 @@ H3_REPLACE_INT(820F9390, sound_get_gain, {
     return result;
 })
 
-PPC_EXTERN_FUNC(sub_82290230);  // scenario_single_bsp_value_positive
+H3_GAME_FUNCTION(82290230, scenario_single_bsp_value_positive);
 
 // Gives how far apart two areas of the level are for sounds that go around corners.
 //   In:  r3 address of the BSP; r4 and r5 the two areas
@@ -539,7 +543,7 @@ H3_REPLACE_FLOAT(82127B38, structure_cluster_pair_audibility, {
     float zero = objects::LoadFloat(kRealZero);
     if (a == b)
         return zero;
-    if ((h3::native::Call(ctx, base, sub_82290230, data) & 0xFF) == 0)
+    if ((h3::native::Call(ctx, base, scenario_single_bsp_value_positive, data) & 0xFF) == 0)
         return zero;
     uint32_t table = objects::Load32(data + 716);
     // The table has each pair only once, the smaller number first: it looks like a triangle
@@ -562,8 +566,8 @@ H3_REPLACE_FLOAT(82127B38, structure_cluster_pair_audibility, {
 
 namespace objects = h3::native::objects;
 
-PPC_EXTERN_FUNC(sub_820F8500);  // sound_class_get
-PPC_EXTERN_FUNC(sub_821F6600);  // f1 duration of an unpitched permutation
+H3_GAME_FUNCTION(820F8500, sound_class_get);
+H3_GAME_FUNCTION(821F6600, sound_permutation_get_milliseconds);  // f1 duration of an unpitched permutation
 
 // Gives how long a recording of speech is in a certain language, at the pitch at which it is played.
 //   In:  r3 sound; r4 pitch range; r5 recording; r6 language
@@ -574,7 +578,7 @@ H3_REPLACE_FLOAT(821F6A88, sound_permutation_get_language_duration, {
     constexpr uint32_t kRealPitchScale = 0x82058804;  // -0.0005776227
     constexpr uint32_t kRealResultScale = 0x820336F0;  // 1000.0
     auto real = [](uint32_t address) { return double(objects::LoadFloat(address)); };
-    uint32_t gestalt = Load32(kSoundGestaltGlobals);
+    uint32_t gestalt = Load32(kSoundTags);
     // 28 bytes for each language: +8 all durations, +20 where those of each pitch range begin
     uint32_t languages = Load32(gestalt + 100);
     uint32_t pitchRanges = Load32(gestalt + 64);
@@ -591,7 +595,7 @@ H3_REPLACE_FLOAT(821F6A88, sound_permutation_get_language_duration, {
     int32_t value = objects::LoadS16(parameters + uint32_t(parameter) * 14);
     // A higher pitch makes it shorter
     ctx.f1.f64 = double(float(double(float(double(int64_t(value)))) * real(kRealPitchScale)));
-    h3::native::Call(ctx, base, sub_820B5108);
+    h3::native::Call(ctx, base, game_exp);
     double pitch = double(float(ctx.f1.f64));
     double product = double(float(pitch * scaledDuration));
     return float(product * real(kRealResultScale));
@@ -611,23 +615,23 @@ H3_REPLACE_FLOAT(8223DFF8, sound_permutation_get_duration, {
     if (datum == kNone)
         return float(double(objects::LoadFloat(kRealZero)) * scale);
     uint32_t sound = objects::RawTagAddress(datum);
-    if ((h3::native::Call(ctx, base, sub_8223E0F0, datum, pair, sound) & 0xFF) == 0)
+    if ((h3::native::Call(ctx, base, sound_permutation_reference_valid, datum, pair) & 0xFF) == 0)
     {
         // No such recording: the longest one of the sound
         double ticks = double(float(double(int64_t(int32_t(Load32(sound + 20))))));
         return float(ticks * scale);
     }
-    uint32_t soundClass = h3::native::Call(ctx, base, sub_820F8500, uint32_t(int32_t(objects::LoadS8(sound + 2))));
+    uint32_t soundClass = h3::native::Call(ctx, base, sound_class_get, uint32_t(int32_t(objects::LoadS8(sound + 2))));
     uint32_t pitchRange = uint32_t(int32_t(objects::LoadS8(pair)));
     uint32_t permutation = uint32_t(int32_t(objects::LoadS8(pair + 1)));
     // Speech is different in each language
     if ((objects::Load16(soundClass + 8) >> 7) & 1)
     {
         uint32_t language = Load32(objects::TlsSlot(ctx, tls::kGameGlobals) + 36);
-        h3::native::Call(ctx, base, sub_821F6A88, datum, pitchRange, permutation, language);
+        h3::native::Call(ctx, base, sound_permutation_get_language_duration, datum, pitchRange, permutation, language);
     }
     else
-        h3::native::Call(ctx, base, sub_821F6600, datum, pitchRange, permutation);
+        h3::native::Call(ctx, base, sound_permutation_get_milliseconds, datum, pitchRange, permutation);
     return float(ctx.f1.f64 * scale);
 })
 
@@ -645,7 +649,7 @@ H3_REPLACE_INT(82352538, sound_get_duration_ticks, {
     if (datum != kNone)
     {
         // It has a definition: that says how long
-        h3::native::Call(ctx, base, sub_8223DFF8, datum, ctx.r5.u32);
+        h3::native::Call(ctx, base, sound_permutation_get_duration, datum, ctx.r5.u32);
         seconds = ctx.f1.f64;
     }
     // No definition: half a second for kind 12, otherwise the usual time
@@ -660,8 +664,8 @@ H3_REPLACE_INT(82352538, sound_get_duration_ticks, {
     return uint32_t(int32_t(int16_t(uint16_t(uint32_t(objects::TruncateToInt32(ticks))))));
 })
 
-PPC_EXTERN_FUNC(sub_821A53C8);  // sound_class_get_promoted_priority: (r3 s32, r4 s16 sound class) -> s16 priority 0-8
-PPC_EXTERN_FUNC(sub_820F8E38);  // (r3 s8, r4 sound source) -> f1 distance
+H3_GAME_FUNCTION(821A53C8, sound_class_get_promoted_priority);
+H3_GAME_FUNCTION(820F8E38, sound_get_distance);  // (r3 s8, r4 sound source) -> f1 distance
 
 // Whether one sound that plays is more important than another: the less important one has to stop when there are
 // too many.
@@ -669,10 +673,9 @@ PPC_EXTERN_FUNC(sub_820F8E38);  // (r3 s8, r4 sound source) -> f1 distance
 //   Out: r3 = 1 or 0
 // (name unconfirmed)
 H3_REPLACE_INT(821A5498, sound_source_more_important, {
-    constexpr uint32_t kPlayingSounds = 0x827D1F0C;  // the looping sounds, 192 bytes each
     constexpr uint32_t kPlayingSoundBytes = 192;
     double distance = ctx.f1.f64;
-    uint32_t elements = Load32(Load32(kPlayingSounds) + 68);
+    uint32_t elements = Load32(Load32(kPlayedSounds) + 68);
     uint32_t first = elements + (ctx.r3.u32 & 0xFFFF) * kPlayingSoundBytes;
     uint32_t second = elements + (ctx.r4.u32 & 0xFFFF) * kPlayingSoundBytes;
     // Which sounds are they, and of which class?
@@ -682,11 +685,13 @@ H3_REPLACE_INT(821A5498, sound_source_more_important, {
     uint32_t firstClass = soundClass(firstSound);
     uint32_t secondClass = soundClass(secondSound);
     // How important a sound is depends on its class and on how far away it is
-    int32_t ours = int32_t(h3::native::Call(ctx, base, sub_821A53C8, uint32_t(objects::TruncateToInt32(distance)), firstClass));
+    int32_t ours = int32_t(h3::native::Call(ctx, base, sound_class_get_promoted_priority, uint32_t(objects::TruncateToInt32(distance)),
+        firstClass));
     uint32_t selector = uint32_t(int32_t(objects::LoadS8(second + 169)));
-    h3::native::Call(ctx, base, sub_820F8E38, selector, second + 24);
+    h3::native::Call(ctx, base, sound_get_distance, selector, second + 24);
     double theirDistance = ctx.f1.f64;
-    int32_t theirs = int32_t(h3::native::Call(ctx, base, sub_821A53C8, uint32_t(objects::TruncateToInt32(theirDistance)), secondClass));
+    int32_t theirs = int32_t(h3::native::Call(ctx, base, sound_class_get_promoted_priority,
+        uint32_t(objects::TruncateToInt32(theirDistance)), secondClass));
     if (ours > theirs)
         return 1u;
     if (ours < theirs)
@@ -700,7 +705,7 @@ H3_REPLACE_INT(821A5498, sound_source_more_important, {
         if (a < b)
             return 0u;
     }
-    h3::native::Call(ctx, base, sub_820F8E38, selector, second + 24);
+    h3::native::Call(ctx, base, sound_get_distance, selector, second + 24);
     // Still the same: the nearer one
     return distance < ctx.f1.f64 ? 1u : 0u;
 })

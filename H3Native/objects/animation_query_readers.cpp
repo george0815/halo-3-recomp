@@ -8,81 +8,65 @@
 // mistake, so even that has to be the same. H3Native/README.md explains how to read these functions; names are
 // guesses.
 
-#include "cseries/call_frame.h"
 #include "cseries/ppc_float.h"
-#include "cseries/store_overlay.h"
 #include "game/game_state_layout.h"
-#include "guest_call.h"
-#include "objects/object_reads.h"
+#include "objects/call_helpers.h"
 #include "replace.h"
+#include "types/simulation_kinds.h"
 #include "types/string_names.h"
+#include "types/variables_matches.h"
+#include "types/variables_objects.h"
 
-#include <cmath>
 #include <cstdint>
+#include <initializer_list>
 #include <optional>
 
 namespace names = h3::native::names;  // the game's own names for parts, animations and values
+namespace simulation = h3::native::simulation;  // how this console works together with others
 
-PPC_EXTERN_FUNC(sub_820AFAF0);  // prop_reference_get_visibility_record: a target's flags
-PPC_EXTERN_FUNC(sub_820CA4E0);  // team_difficulty_value_get
-PPC_EXTERN_FUNC(sub_820D93F8);  // vector3d_normalize_with_fallback
-PPC_EXTERN_FUNC(sub_820E20F8);  // animation_movement_open
-PPC_EXTERN_FUNC(sub_820E84A8);  // object_animation_find
-PPC_EXTERN_FUNC(sub_820F82A8);  // quaternion_from_vectors
-PPC_EXTERN_FUNC(sub_820F95E0);  // log10: logarithm to base 10
-PPC_EXTERN_FUNC(sub_820F9790);  // decibels_clamp
-PPC_EXTERN_FUNC(sub_8211F818);  // pathfinding_link_iterator_next
-PPC_EXTERN_FUNC(sub_822626A0);  // object_havok_component_get_flag_9
-PPC_EXTERN_FUNC(sub_8232FF10);  // fade_value_get
+H3_GAME_FUNCTION(820AFAF0, prop_reference_get_visibility_record);
+H3_GAME_FUNCTION(820CA4E0, team_difficulty_value_get);
+H3_GAME_FUNCTION(820D93F8, vector3d_normalize_with_fallback);
+H3_GAME_FUNCTION(820E20F8, animation_movement_open);
+H3_GAME_FUNCTION(820E84A8, object_animation_find);
+H3_GAME_FUNCTION(820F82A8, quaternion_from_vectors);
+H3_GAME_FUNCTION(820F95E0, game_log10);  // log10: logarithm to base 10
+H3_GAME_FUNCTION(820F9790, decibels_clamp);
+H3_GAME_FUNCTION(8211F818, pathfinding_link_iterator_next);
+H3_GAME_FUNCTION(822626A0, object_havok_component_get_flag_9);
+H3_GAME_FUNCTION(8232FF10, fade_value_get);
+H3_GAME_FUNCTION(8258E090, memory_copy);
+H3_GAME_FUNCTION(821036D0, memory_pool_is_full);
 
 namespace
 {
-    namespace objects = h3::native::objects;
-    namespace ppc = h3::native::cseries::ppc;
-    namespace tls = h3::native::game::tls;
-    using h3::native::Call;
-    using h3::native::GuestFrame;
-    using h3::native::cseries::PushFrame;
-    using h3::native::cseries::Store64;
-    using h3::native::cseries::StoreOverlay;
+    using namespace h3::native;
+    using namespace h3::native::objects::call_helpers;
     using objects::Load16;
     using objects::Load32;
     using objects::Load8;
+    using objects::LoadFloat;
+    using objects::RawTagAddress;
     using objects::Single;
-
-    constexpr uint32_t kNone = 0xFFFFFFFF;
-
-    // Reads a float from the game's memory
-    double Real(uint32_t address) { return double(objects::LoadFloat(address)); }
-    // Reads a 16-bit number that can be below 0
-    int32_t Short(uint32_t address) { return int16_t(Load16(address)); }
-    // Reads an 8-bit number that can be below 0
-    int32_t Byte(uint32_t address) { return int8_t(Load8(address)); }
-    // An object's entry in the table of all objects: 16 bytes, with its type at +3 and the address of its data at +12
-    uint32_t Header(const PPCContext& ctx, uint32_t object)
-    {
-        return Load32(objects::TlsSlot(ctx, tls::kObjects) + 68) + ((object << 4) & 0x000FFFF0);
-    }
-    // An object's data: where it is, how fast it moves, what it belongs to, and so on
-    uint32_t Data(const PPCContext& ctx, uint32_t object) { return Load32(Header(ctx, object) + 12); }
+    using objects::SingleBits;
+    using objects::TlsSlot;
+    using objects::ShiftBit;
+    namespace ppc = cseries::ppc;
+    using namespace h3::native::vars;
+    namespace tls = h3::native::game::tls;
 
     constexpr uint32_t kNames = 0x8273D504;  // names of five ways to hold a weapon
     constexpr uint32_t kUnitKinds = 4099;
 
-    bool Playing(uint32_t state)
-    {
-        // On (+17), with a real animation graph (+0) and a real animation (+10; the top bit means none)
-        return Load8(state + 17) != 0 && Load32(state) != kNone && Load16(state + 10) < 0x8000;
-    }
     // Whether the animation is over and stays at its last picture
-    bool Holds(uint32_t state) { return Playing(state) && (Load16(state + 12) & 1) != 0 && (Load8(state + 50) & 5) == 0; }
+    bool Holds(uint32_t state) { return AnimationIsPlaying(state) && (Load16(state + 12) & 1) != 0 && (Load8(state + 50) & 5) == 0; }
     // The outermost object that it is on. No value for NONE, or when they go round in a circle
     std::optional<uint32_t> Root(const PPCContext& ctx, uint32_t object)
     {
         // There is no object: let the original function handle it
         if (object == kNone)
             return std::nullopt;
-        for (uint32_t steps = 0; steps < 256; steps++)
+        for (;;)
         {
             // +16 is the object this one is attached to; NONE at the outermost one
             uint32_t parent = Load32(Data(ctx, object) + 16);
@@ -90,29 +74,21 @@ namespace
                 return object;
             object = parent;
         }
-        return std::nullopt;
     }
     // Whether one of the ten kinds of multiplayer games is going on
     bool EngineRuns(const PPCContext& ctx)
     {
         // The state says which kind of multiplayer game runs (1 to 10). Each kind has an entry in a table
-        int32_t state = int32_t(Load32(objects::TlsSlot(ctx, 100) + 81228));
-        return state >= 1 && state <= 10 && Load32(0x827C5F00 + uint32_t(state) * 4) != 0;
+        int32_t state = int32_t(Load32(TlsSlot(ctx, tls::kGameEngineGlobals) + 81228));
+        return state >= 1 && state <= 10 && Load32(kGameEngines + uint32_t(state) * 4) != 0;
     }
     // The next player at this console, from a number on
     uint32_t UserFrom(const PPCContext& ctx, int32_t first)
     {
         for (int32_t i = first; i < 4; i++)
-            if (Load32(objects::TlsSlot(ctx, 216) + uint32_t(i + 46) * 4) != kNone)
+            if (Load32(TlsSlot(ctx, tls::kPlayerMappingGlobals) + uint32_t(i + 46) * 4) != kNone)
                 return uint32_t(i);
         return kNone;
-    }
-    // Whether a store is fuller than allowed
-    bool PoolIsFull(uint32_t pool)
-    {
-        // Two counts together, times a scale, against a limit that is part of the game's data
-        int32_t used = int32_t(Load32(pool + 0x384D84) + Load32(pool + 0x384D80));
-        return Single(Single(double(used)) * Real(0x82000A28)) > Real(0x8202B1F8);
     }
     // A number with only the lowest `bits` bits on, or all 32 when `bits` is a multiple of 32
     uint32_t LowMask(uint32_t bits) { return (bits & 31) != 0 ? 0xFFFFFFFFu >> (32 - (bits & 31)) : 0xFFFFFFFFu; }
@@ -123,7 +99,7 @@ namespace
 //   Out: r3 = the task {+0 number, +4 name, then functions}, or 0: it isn't possible in this state
 // (name unconfirmed)
 H3_REPLACE_INT(820DC038, motor_state_find_task, {
-    uint32_t state = ctx.r3.u32;
+    const uint32_t state = ctx.r3.u32;
     // Look through the list of addresses until a task has the right number (its first word)
     for (int32_t i = 0; i < Short(state + 68); i++)
         if (uint32_t task = Load32(Load32(state + 64) + uint32_t(i) * 4); Load32(task) == ctx.r4.u32)
@@ -141,7 +117,7 @@ H3_REPLACE_INT(820DF848, animation_state_holds, { return Holds(ctx.r3.u32) ? 1u 
 //   In:  r3 animation channel
 //   Out: r3 = 1 or 0
 // (name unconfirmed)
-H3_REPLACE_INT(820DCFC8, animation_state_moves_on, { return Playing(ctx.r3.u32) && !Holds(ctx.r3.u32) ? 1u : 0u; })
+H3_REPLACE_INT(820DCFC8, animation_state_moves_on, { return AnimationIsPlaying(ctx.r3.u32) && !Holds(ctx.r3.u32) ? 1u : 0u; })
 
 // Tells whether an object's animation is still moving. If there is an animation laid over the main one (+52),
 // that one counts.
@@ -149,12 +125,12 @@ H3_REPLACE_INT(820DCFC8, animation_state_moves_on, { return Playing(ctx.r3.u32) 
 //   Out: r3 = 1 or 0
 // (name unconfirmed)
 H3_REPLACE_INT(820EDF58, animation_layers_move_on, {
-    uint32_t layers = ctx.r3.u32;
+    const uint32_t layers = ctx.r3.u32;
     if ((Load16(layers + 128) & 1) != 0)
         return 1;
     // Use the animation on top if there is one, else the main one
-    uint32_t state = Playing(layers + 52) ? layers + 52 : layers;
-    return Playing(state) && !Holds(state) ? 1u : 0u;
+    const uint32_t state = AnimationIsPlaying(layers + 52) ? layers + 52 : layers;
+    return AnimationIsPlaying(state) && !Holds(state) ? 1u : 0u;
 })
 
 // Tells whether a channel has nothing to play, or its flag 4 (+50) asks for a new start.
@@ -163,41 +139,38 @@ H3_REPLACE_INT(820EDF58, animation_layers_move_on, {
 // (name unconfirmed)
 H3_REPLACE_INT(8211A238, animation_state_needs_start,
     // Bit 2 (worth 4) of the flags is the one that asks for a new start
-    { return Playing(ctx.r3.u32) ? Load8(ctx.r3.u32 + 50) >> 2 & 1u : 1u; })
+    { return AnimationIsPlaying(ctx.r3.u32) ? Load8(ctx.r3.u32 + 50) >> 2 & 1u : 1u; })
 
 // Finds the picture of one animation that belongs with a picture of another, when they have different lengths.
 // Halfway through the first gives halfway through the second.
 //   In:  r3 the first animation {+16 how many pictures (frames)}; r4 the second; f1 the frame in the first
 //   Out: f1 the frame in the second
 // (name unconfirmed)
-H3_REPLACE_STORES_FLOAT(820E01E0, animation_frame_in_other, {
-    // Do the maths as the game's normal code does: keep very small numbers instead of making them 0
+H3_REPLACE_FLOAT(820E01E0, animation_frame_in_other, {
+    const uint32_t one = ctx.r3.u32, other = ctx.r4.u32;
     ppc::FlushModeOff flushModeOff(ctx);
-    int32_t frames = Short(ctx.r3.u32 + 16), others = Short(ctx.r4.u32 + 16);
-    // The original puts the lengths on the stack to turn them into floats; the check compares that
-    stores.Store64(ctx.r1.u32 - 8, uint64_t(int64_t(others)));
-    stores.Store64(ctx.r1.u32 - 16, uint64_t(int64_t(others) - 1));
-    // Scale the frame by how much longer the second animation is
-    double value = Single(Single(double(others) / double(frames)) * ctx.f1.f64), last = double(others - 1);
-    // Not before the first frame or after the last (which is the length minus 1)
-    value = value > 0.0 ? value : 0.0;
-    return float(value < last ? value : last);
+    const uint32_t pictures = SignedShort(one + 16), others = SignedShort(other + 16);
+    Store64(ctx.r1.u32 - 8, uint64_t(int64_t(int32_t(others))));  // The original leaves these on the stack too
+    Store64(ctx.r1.u32 - 16, uint64_t(int64_t(int32_t(others - 1))));
+    // Scale the picture by how much longer the second animation is
+    const double zero = Real(kZero), last = ToReal(others - 1), place = Single(Single(ToReal(others) / ToReal(pictures)) * ctx.f1.f64);
+    // Not before the first picture or after the last one
+    const double limited = place > zero ? place : zero;
+    return limited < last ? limited : last;
 })
 
 // Gives the frame at a certain part of an animation.
 //   In:  r3 animation {+16 how many frames}; f1 the part, 0 to 1
 //   Out: f1 the frame
 // (name unconfirmed)
-H3_REPLACE_STORES_FLOAT(820EDA90, animation_part_frame, {
-    // Do the maths as the game's normal code does: keep very small numbers instead of making them 0
+H3_REPLACE_FLOAT(820EDA90, animation_part_frame, {
+    const uint32_t animation = ctx.r3.u32;
     ppc::FlushModeOff flushModeOff(ctx);
-    int32_t frames = Short(ctx.r3.u32 + 16);
-    // The original puts the length on the stack to turn it into a float; the check compares that
-    stores.Store64(ctx.r1.u32 - 16, uint64_t(int64_t(frames) - 1));
-    // The last frame is the length minus 1. Go the asked part of the way there, and not past either end
-    double last = double(frames - 1), value = Single(last * ctx.f1.f64);
-    value = value > 0.0 ? value : 0.0;
-    return float(value < last ? value : last);
+    const uint32_t lastPicture = SignedShort(animation + 16) - 1;
+    Store64(ctx.r1.u32 - 16, uint64_t(int64_t(int32_t(lastPicture))));  // The original leaves this on the stack too
+    // Go the asked part of the way to the last one, and not past either end
+    const double zero = Real(kZero), last = ToReal(lastPicture), place = Single(last * ctx.f1.f64), limited = place > zero ? place : zero;
+    return limited < last ? limited : last;
 })
 
 // Gives how many seconds into its animation a channel is.
@@ -208,26 +181,19 @@ H3_REPLACE_FLOAT(82102AC0, animation_state_seconds_get, {
     // Do the maths as the game's normal code does: keep very small numbers instead of making them 0
     ppc::FlushModeOff flushModeOff(ctx);
     // Animations have 30 frames a second, so multiply the frame by 1/30
-    return Playing(ctx.r3.u32) ? float(Single(Real(ctx.r3.u32 + 24) * Real(0x8202AED4))) : 0.0f;  // 1 / 30
+    return AnimationIsPlaying(ctx.r3.u32) ? float(Single(Real(ctx.r3.u32 + 24) * Real(0x8202AED4))) : 0.0f;  // 1 / 30
 })
 
 // Gets ready to read how the animation that plays moves the whole object (its steps forward, for example).
 //   In:  r3 animation channel
 //   Out: r4 what is needed for reading, 12 bytes; r3 = 1, or 0 when nothing plays
 // (name unconfirmed)
-H3_REPLACE_STORES(820E2080, animation_state_movement_open, {
-    // Find the animation graph that is playing
-    uint32_t state = ctx.r3.u32, out = ctx.r4.u32, graph = Playing(state) ? objects::RawTagAddress(Load32(state)) : 0;
-    if (graph == 0)
+H3_REPLACE_INT(820E2080, animation_state_movement_open, {
+    const uint32_t state = ctx.r3.u32, out = ctx.r4.u32;
+    if (!AnimationIsPlaying(state))
         return 0;
-    // The function that is called writes its answer to memory, so give it a place on the stack and copy it after
-    GuestFrame buffer(ctx, base, 16);
-    for (uint32_t i = 0; i < 12; i += 4)
-        h3::GuestRef<uint32_t>(buffer.Address(i)) = Load32(out + i);
-    uint32_t result = Call(ctx, base, sub_820E20F8, graph, Load32(state + 8), buffer.Address(0));
-    for (uint32_t i = 0; i < 12; i += 4)
-        stores.Store32(out + i, Load32(buffer.Address(i)));
-    return result;
+    const uint32_t graph = TagData(Load32(state));
+    return graph == 0 ? 0 : Call(ctx, base, animation_movement_open, graph, Load32(state + 8), out);
 })
 
 // Tells whether an animation has any movement stored.
@@ -235,12 +201,12 @@ H3_REPLACE_STORES(820E2080, animation_state_movement_open, {
 //   Out: r3 = 1 or 0
 // (name unconfirmed)
 H3_REPLACE_INT(820E2220, animation_movement_has_data, {
-    uint32_t accessor = ctx.r3.u32, header = Load32(accessor + 4);
+    const uint32_t accessor = ctx.r3.u32, header = Load32(accessor + 4);
     // Nothing to read, or no frames
     if (Load32(accessor) == 0 || header == 0 || Short(accessor + 10) <= 0)
         return 0;
     // The header has the size of each kind of data. If they are all 0, there is nothing
-    uint32_t bytes = uint32_t(Short(header + 6) + Short(header + 4) + Short(header + 2) + Byte(header + 1) + Byte(header));
+    const uint32_t bytes = uint32_t(Short(header + 6) + Short(header + 4) + Short(header + 2) + Byte(header + 1) + Byte(header));
     return int32_t(bytes + Load32(header + 12) + Load32(header + 8)) > 0 ? 1u : 0u;
 })
 
@@ -248,34 +214,28 @@ H3_REPLACE_INT(820E2220, animation_movement_has_data, {
 //   In:  r3 object handle; r4 the function's name
 //   Out: r5 the value; r3 = 1, or 0 when no script has set one
 // (name unconfirmed)
-H3_REPLACE_STORES(820E4318, object_function_override_get, {
-    StoreOverlay memory(stores);
-    uint32_t object = ctx.r3.u32, out = ctx.r5.u32;
-    // What the original leaves on the stack; the check compares that too
-    PushFrame(memory, ctx, 32, 96);
+H3_REPLACE_INT(820E4318, object_function_override_get, {
+    const uint32_t object = ctx.r3.u32, name = ctx.r4.u32, valueOut = ctx.r5.u32;
+    constexpr uint32_t kHasOverrides = 0x800;
+    GuestFrame frame(ctx, base, 16);
     // A flag says whether a script has set any, which saves the search
-    if ((Load32(Data(ctx, object) + 172) & 0x800) == 0)
+    if ((Load32(Data(ctx, object) + 172) & kHasOverrides) == 0)
         return 0;
-    // Ask for the value; the answer goes to the stack first and then to the caller
-    GuestFrame buffer(ctx, base, 32);
-    h3::GuestRef<uint32_t>(buffer.Address(16)) = Load32(out);
-    uint32_t result = Call(ctx, base, sub_8232FF10, object, ctx.r4.u32, buffer.Address(16), buffer.Address(0));
-    memory.Store32(out, Load32(buffer.Address(16)));
-    return result;
+    return Call(ctx, base, fade_value_get, object, name, valueOut, frame.Address(0));
 })
 
-// Tells whether a cursor over an object's Havok parts is at one that exists.
-//   In:  r3 cursor {+4 object, +8 which group, +10 which entry of it}
+// Tells whether a search through an object's contacts (places where something touches it) is at one that exists.
+//   In:  r3 search {+4 object, +8 which group, +10 which entry of it}
 //   Out: r3 = 1 or 0
 // (name unconfirmed)
-H3_REPLACE_INT(820E7990, object_frame_event_iterator_is_valid, {
+H3_REPLACE_INT(820E7990, object_contact_iterator_is_valid, {
     // The object's Havok part has a number of groups, and each group a number of entries
-    uint32_t iterator = ctx.r3.u32, body = Load32(Data(ctx, Load32(iterator + 4)) + 160);
-    int32_t group = Short(iterator + 8), entry = Short(iterator + 10);
+    const uint32_t iterator = ctx.r3.u32, body = Load32(Data(ctx, Load32(iterator + 4)) + 160);
+    const int32_t group = Short(iterator + 8), entry = Short(iterator + 10);
     // An object without physics has none
     if (body == kNone)
         return 0;
-    uint32_t element = Load32(Load32(0x828C425C) + 68) + (body & 0xFFFF) * 144;
+    const uint32_t element = Load32(Load32(kPhysicsBodies) + 68) + (body & 0xFFFF) * 144;
     // The group has to exist
     if (group < 0 || group >= int32_t(Load32(element + 36)) || entry < 0)
         return 0;
@@ -289,13 +249,13 @@ H3_REPLACE_INT(820E7990, object_frame_event_iterator_is_valid, {
 // (name unconfirmed)
 H3_REPLACE_INT(820E8418, object_has_mode_animation, {
     // An object's animation channel is somewhere in its data; +336 says where
-    uint32_t data = Data(ctx, ctx.r3.u32), animations = data + uint32_t(Short(data + 336));
+    const uint32_t data = Data(ctx, ctx.r3.u32), animations = data + uint32_t(Short(data + 336));
     GuestFrame buffer(ctx, base, 80);
-    uint32_t handle = buffer.Address(16);
+    const uint32_t handle = buffer.Address(16);
     h3::GuestRef<uint32_t>(handle) = kNone;
     // Arguments that don't fit in registers go on the stack: where to put the answer
     h3::GuestRef<uint32_t>(buffer.Address(4)) = handle;  // the stack argument
-    Call(ctx, base, sub_820E84A8, animations, ctx.r4.u32, ctx.r5.u32, ctx.r6.u32, names::kIdle, 2u, buffer.Address(48),
+    Call(ctx, base, object_animation_find, animations, ctx.r4.u32, ctx.r5.u32, ctx.r6.u32, names::kIdle, 2u, buffer.Address(48),
         buffer.Address(32));
     // A negative index means it wasn't found
     return Short(handle + 2) >= 0 ? 1u : 0u;
@@ -305,29 +265,22 @@ H3_REPLACE_INT(820E8418, object_has_mode_animation, {
 //   In:  r3 table {+0 how many, +4 the entries}; r4 the name (string id); r5 how large an entry is
 //   Out: r3 = the entry's address, or 0
 // (name unconfirmed)
-H3_REPLACE_STORES(820E8850, animation_table_find, {
-    uint32_t table = ctx.r3.u32, entries = Load32(table + 4);
-    int32_t low = 0, high = int32_t(Load32(table)) - 1, name = ctx.r4.s32;
-    // The original saves a register on the stack; the check compares that
-    stores.Store64(ctx.r1.u32 - 8, ctx.r31.u64);
+H3_REPLACE_INT(820E8850, animation_table_find, {
+    const uint32_t table = ctx.r3.u32, name = ctx.r4.u32, entryBytes = ctx.r5.u32;
     // The table is sorted, so look in the middle and go on with the half that can still have the name
-    while (low <= high)
+    int32_t first = 0, last = int32_t(Load32(table) - 1);
+    while (first <= last)
     {
-        int32_t middle = (high + low) >> 1;
-        bool last = high == low;
-        uint32_t entry = entries + uint32_t(middle) * ctx.r5.u32;
-        int32_t key = int32_t(Load32(entry));
-        // Found it
-        if (key == name)
+        const int32_t middle = int32_t(uint32_t(first) + uint32_t(last)) >> 1;
+        // Compare the name there with the wanted one
+        const uint32_t entry = Load32(table + 4) + uint32_t(middle) * entryBytes;
+        const int32_t here = int32_t(Load32(entry));
+        if (here == int32_t(name))
             return entry;
-        // Too far: go on in the lower half, or else in the upper one
-        if (key > name)
-            high = middle - 1;
+        if (here > int32_t(name))
+            last = middle - 1;
         else
-            low = middle + 1;
-        // That was the only one left
-        if (last)
-            break;
+            first = middle + 1;
     }
     return 0;
 })
@@ -338,9 +291,9 @@ H3_REPLACE_STORES(820E8850, animation_table_find, {
 // (name unconfirmed: "boarding" is a guess)
 H3_REPLACE_INT(820ED230, object_is_in_boarding_mode, {
     // Which mode the animations are in: a string id, at +144 of the animation channel
-    uint32_t data = Data(ctx, ctx.r3.u32), mode = Load32(data + uint32_t(Short(data + 336)) + 144);
+    const uint32_t data = Data(ctx, ctx.r3.u32), mode = Load32(data + uint32_t(Short(data + 336)) + 144);
     // Objects that aren't units have only one such mode, 84
-    if ((objects::ShiftBit(Load8(Header(ctx, ctx.r3.u32) + 3)) & kUnitKinds) == 0)
+    if ((ShiftBit(Load8(ObjectEntry(ctx, ctx.r3.u32) + 3)) & kUnitKinds) == 0)
         return mode == names::kEnter ? 1u : 0u;
     // Units have five, in a list
     for (uint32_t i = 0; i < 5; i++)
@@ -353,28 +306,22 @@ H3_REPLACE_INT(820ED230, object_is_in_boarding_mode, {
 //   In:  r3 animation graph; r4 the animation: which graph it is borrowed from (or -1) and which one it is
 //   Out: r3 = the address of its sound reference, or 0
 // (name unconfirmed)
-H3_REPLACE_STORES(820EDDC0, animation_graph_sound_get, {
-    uint32_t graph = ctx.r3.u32, handle = ctx.r4.u32;
-    // The two halves of the handle
-    int32_t inherited = int16_t(uint16_t(handle >> 16)), animation = int16_t(uint16_t(handle));
-    // The original leaves the handle on the stack; the check compares that
-    stores.Store32(ctx.r1.u32 + 28, handle);
+H3_REPLACE_INT(820EDDC0, animation_graph_sound_get, {
+    const uint32_t graph = ctx.r3.u32, handle = ctx.r4.u32;
+    Store32(ctx.r1.u32 + 28, handle);  // The original leaves this on the stack too
+    // The lower half says which animation it is, the upper half whose: -1 is this graph itself, else one of those that it has animations from
+    const int32_t animation = int16_t(handle), other = int16_t(handle >> 16);
     if (animation < 0)
         return 0;
-    // The animation belongs to another graph that this one borrows from: go to that graph's tag
-    if (inherited != -1)
+    uint32_t owner = graph;
+    if (other != -1)
     {
-        // The original would read from address 0 here. Let it do that itself
-        if (inherited >= int32_t(Load32(graph + 128)))
-            return std::nullopt;  // the original reads through null
-        uint32_t tag = Load32(Load32(graph + 132) + uint32_t(inherited * 48) + 12);
-        if (tag == kNone)
-            return std::nullopt;
-        graph = objects::RawTagAddress(tag);
+        const uint32_t tag = other < int32_t(Load32(graph + 128)) ? Load32(Load32(graph + 132) + uint32_t(other) * 48 + 12) : kNone;
+        owner = tag != kNone ? TagData(tag) : 0;
     }
-    // An animation (136 bytes) says which sound it has; -1 is none. A sound is 28 bytes, and its reference is at +4
-    int32_t sound = Byte(Load32(graph + 84) + uint32_t(animation) * 136 + 12);
-    return sound == -1 ? 0u : Load32(graph + 60) + uint32_t(sound * 28) + 4;
+    // An animation (136 bytes) says which sound it has; -1 is none. A sound has 28 bytes, with its reference at +4
+    const int32_t sound = Byte(Load32(owner + 84) + uint32_t(animation) * 136 + 12);
+    return sound == -1 ? 0 : Load32(owner + 60) + uint32_t(sound) * 28 + 4;
 })
 
 // Tells whether one of an object's physics bodies is moved by physics (Havok motion types 6 and 7 aren't).
@@ -383,7 +330,7 @@ H3_REPLACE_STORES(820EDDC0, animation_graph_sound_get, {
 // (name unconfirmed)
 H3_REPLACE_INT(820EFBA8, body_shape_is_dynamic, {
     // Find the body, then the Havok body it belongs to, then its motion type
-    uint32_t kind = Load8(Load32(Load32(ctx.r3.u32 + 32) + ctx.r4.u32 * 72 + 64) + 168);
+    const uint32_t kind = Load8(Load32(Load32(ctx.r3.u32 + 32) + ctx.r4.u32 * 72 + 64) + 168);
     return kind != 6 && kind != 7 ? 1u : 0u;
 })
 
@@ -393,7 +340,7 @@ H3_REPLACE_INT(820EFBA8, body_shape_is_dynamic, {
 // (name unconfirmed)
 H3_REPLACE_INT(820F4228, object_is_map_variant_placed, {
     // The kind of map at +20 of the game globals has to be 4, and the object needs a place in the variant (+208)
-    return Load8(objects::TlsSlot(ctx, 128) + 20) == 4 && Load32(Data(ctx, ctx.r3.u32) + 208) != kNone ? 1u : 0u;
+    return Load8(TlsSlot(ctx, tls::kGameGlobals) + 20) == simulation::kClient && Load32(Data(ctx, ctx.r3.u32) + 208) != kNone ? 1u : 0u;
 })
 
 // Tells whether a multiplayer game (with rules and a score) is running.
@@ -408,14 +355,14 @@ H3_REPLACE_INT(820F5268, game_engine_is_running, { return EngineRuns(ctx) ? 1u :
 // (name unconfirmed)
 H3_REPLACE_FLOAT(820F5A58, object_body_vitality_get, {
     ppc::FlushModeOff flushModeOff(ctx);
-    uint32_t data = Data(ctx, ctx.r3.u32);
+    const uint32_t data = Data(ctx, ctx.r3.u32);
     // The health from the tag
-    float vitality = objects::LoadFloat(data + 240);
+    const float vitality = LoadFloat(data + 240);
     // Without the difficulty, or not a unit: that is the answer
-    if ((ctx.r4.u32 & 0xFF) != 0 || (objects::ShiftBit(uint32_t(Byte(data + 154))) & kUnitKinds) == 0)
+    if ((ctx.r4.u32 & 0xFF) != 0 || (ShiftBit(uint32_t(Byte(data + 154))) & kUnitKinds) == 0)
         return vitality;
     // Ask how much health this unit's team gets on the current difficulty, and multiply
-    Call(ctx, base, sub_820CA4E0, 1u, Load32(data + 376));
+    Call(ctx, base, team_difficulty_value_get, 1u, Load32(data + 376));
     return float(Single(ctx.f1.f64 * double(vitality)));
 })
 
@@ -427,7 +374,7 @@ H3_REPLACE_INT(820F6478, object_definition_sample_count, {
     if (ctx.r3.u32 == kNone)
         // << 2 is times 4; & 0xFF keeps one byte
         return 0;
-    return (uint32_t(Load8(objects::RawTagAddress(Load32(Data(ctx, ctx.r3.u32))) + 424)) << 2) & 0xFF;
+    return (uint32_t(Load8(RawTagAddress(Load32(Data(ctx, ctx.r3.u32))) + 424)) << 2) & 0xFF;
 })
 
 // Gives the first player at this console who is in the game.
@@ -446,25 +393,16 @@ H3_REPLACE_INT(820FC278, user_next_with_player, { return UserFrom(ctx, ctx.r3.u3
 //   In:  r3 node {+12 its rotation, a quaternion}; r4 the direction
 //   Out: the node's rotation; r3 is what the last call left
 // (name unconfirmed)
-H3_REPLACE_STORES(820F8248, node_rotation_from_direction, {
-    ppc::FlushModeOff flushModeOff(ctx);
-    StoreOverlay memory(stores);
-    constexpr uint32_t kForward = 0x8203AACC;  // (1, 0, 0): forward
-    uint32_t out = ctx.r3.u32 + 12, direction = ctx.r4.u32;
-    // What the original leaves on the stack; the check compares that too
-    PushFrame(memory, ctx, 32, 112);
-    GuestFrame buffer(ctx, base, 32);
-    // Copy the direction, because its length is going to change
-    uint32_t vector = buffer.Address(0), rotation = buffer.Address(16);
-    for (uint32_t i = 0; i < 12; i += 4)
-        h3::GuestRef<uint32_t>(vector + i) = Load32(direction + i);
-    // Make its length 1. A direction without a length becomes "forward", (1, 0, 0)
-    Call(ctx, base, sub_820D93F8, vector, kForward);
-    // The rotation that turns "forward" into it, then copy that to the node
-    uint32_t result = Call(ctx, base, sub_820F82A8, rotation, kForward, vector);
-    for (uint32_t i = 0; i < 16; i += 4)
-        memory.Store32(out + i, Load32(rotation + i));
-    return result == rotation ? out : result;
+H3_REPLACE_INT(820F8248, node_rotation_from_direction, {
+    const uint32_t node = ctx.r3.u32, direction = ctx.r4.u32;
+    GuestFrame frame(ctx, base, 32);
+    constexpr uint32_t kForward = 0x8203AACC;  // (1, 0, 0)
+    // Make the direction 1 long. One without a length becomes "forward", (1, 0, 0)
+    const uint32_t wanted = frame.Address(0);
+    Copy(wanted, direction, 12);
+    Call(ctx, base, vector3d_normalize_with_fallback, wanted, kForward);
+    // The rotation that turns "forward" into it
+    return Call(ctx, base, quaternion_from_vectors, node + 12, kForward, wanted);
 })
 
 // Turns a loudness from 0 to 1 into decibels, the unit the sound hardware wants.
@@ -478,13 +416,13 @@ H3_REPLACE_INT(820F9528, gain_to_decibels, {
     if (gain > 0.0)
     {
         ctx.f1.f64 = gain < 1.0 ? gain : 1.0;
-        Call(ctx, base, sub_820F95E0, ctx.r3.u32);
+        Call(ctx, base, game_log10);
         // Decibels are 20 times the logarithm, so half as loud is about 6 lower
         decibels = Single(Single(ctx.f1.f64) * 20.0);
         // Keep it between silence (-64) and full (0)
         decibels = !(decibels > least) ? least : decibels < 0.0 ? decibels : 0.0;
     }
-    return Call(ctx, base, sub_820F9790, objects::SingleBits(decibels));
+    return Call(ctx, base, decibels_clamp, SingleBits(decibels));
 })
 
 // Tells whether the outermost object something is attached to has flag 0x40 in its header.
@@ -496,7 +434,7 @@ H3_REPLACE_INT(820FC768, object_root_has_flag_40, {
     if (!root)
         // 0x40 is bit 6
         return std::nullopt;
-    return Load8(Header(ctx, *root) + 2) >> 6 & 1u;
+    return Load8(ObjectEntry(ctx, *root) + 2) >> 6 & 1u;
 })
 
 // Stores 20 bytes about an object in the list of every cluster (small area of the level) it is in.
@@ -504,40 +442,26 @@ H3_REPLACE_INT(820FC768, object_root_has_flag_40, {
 //        object's first entry; r7 the 20 bytes
 //   Out: r3 is what the original leaves there
 // (name unconfirmed)
-H3_REPLACE_STORES(820FC958, object_cluster_payload_set, {
-    StoreOverlay memory(stores);
-    uint32_t partition = ctx.r3.u32, object = ctx.r4.u32, payload = ctx.r7.u32, result = partition, steps = 0;
-    // What the original leaves on the stack; the check compares that too
-    PushFrame(memory, ctx, 28, 128);
-    uint32_t clusters = Load32(partition + 4), members = Load32(partition);
-    // Go through the clusters the object is in
-    for (uint32_t reference = ctx.r5.u32, next; reference != kNone; reference = next)
+H3_REPLACE_INT(820FC958, object_cluster_payload_set, {
+    const uint32_t lists = ctx.r3.u32, object = ctx.r4.u32, first = ctx.r5.u32, payload = ctx.r7.u32;
+    constexpr uint32_t kPayloadBytes = 20;
+    GuestFrame frame(ctx, base, 48);
+    const auto Entry = [](uint32_t table, uint32_t handle) { return Load32(table + 68) + Load32(table + 36) * (handle & 0xFFFF); };
+    uint32_t left = lists;
+    // Go through the clusters that the object is in
+    for (uint32_t at = first; at != kNone;)
     {
-        uint32_t element = Load32(clusters + 68) + Load32(clusters + 36) * (reference & 0xFFFF), cluster = Load32(element + 4);
-        next = Load32(element + 8);
-        // The cluster's number is a 16-bit number with a sign, read as two bytes
-        uint32_t place = uint32_t(int32_t(int8_t(uint8_t(cluster >> 8))) * 256) + (cluster & 0xFF);
-        // Go through everything that is in this cluster, until our object
-        for (uint32_t member = Load32(Load32(partition + 8) + place * 4); member != kNone;)
-        {
-            // A list this long must go around in a circle: let the original function handle it
-            if (++steps > 0x4000)
-                return std::nullopt;
-            uint32_t entry = Load32(members + 68) + (member & 0xFFFF) * Load32(members + 36);
-            // Here it is: write the 20 bytes into its entry
-            if (Load32(entry + 4) == object)
-            {
-                for (uint32_t i = 0; i < 20; i += 4)
-                    memory.Store32(entry + 12 + i, memory.Load32(payload + i));
-                result = entry + 12;
-                break;
-            }
-            member = Load32(entry + 8);
-        }
-        if (++steps > 0x4000)
-            return std::nullopt;
+        const uint32_t place = Entry(Load32(lists + 4), at), cluster = Load32(place + 4), members = Load32(lists);
+        Store16(frame.Address(0), cluster);  // the original takes the number apart there
+        // Go through everything that is in this cluster, until this object
+        uint32_t member = Load32(Load32(lists + 8) + Signed16(cluster) * 4);
+        while (member != kNone && Load32(Entry(members, member) + 4) != object)
+            member = Load32(Entry(members, member) + 8);
+        if (member != kNone)
+            left = Call(ctx, base, memory_copy, Entry(members, member) + 12, payload, kPayloadBytes);
+        at = Load32(place + 8);
     }
-    return result;
+    return left;
 })
 
 // Tells whether an object is attached to another one, directly or through others.
@@ -546,14 +470,11 @@ H3_REPLACE_STORES(820FC958, object_cluster_payload_set, {
 // (name unconfirmed)
 H3_REPLACE_INT(820FD350, object_hangs_on, {
     uint32_t other = ctx.r3.u32, object = ctx.r4.u32;
-    for (uint32_t steps = 0; other != kNone && object != kNone; steps++)
+    while (other != kNone && object != kNone)
     {
         // Found it
         if (object == other)
             return 1;
-        // A chain this long must go around in a circle: let the original function handle it
-        if (steps > 256)
-            return std::nullopt;
         // Go on to what this one is attached to
         object = Load32(Data(ctx, object) + 16);
     }
@@ -564,14 +485,15 @@ H3_REPLACE_INT(820FD350, object_hangs_on, {
 //   In:  r3 pool, or 0
 //   Out: r3 = 1 or 0
 // (name unconfirmed)
-H3_REPLACE_STORES(821036D0, memory_pool_is_full, {
-    ppc::FlushModeOff flushModeOff(ctx);
-    uint32_t pool = ctx.r3.u32;
+H3_REPLACE_INT(821036D0, memory_pool_is_full, {
+    const uint32_t pool = ctx.r3.u32;
+    constexpr uint32_t kScale = 0x82000A28, kMost = 0x8202B1F8;  // 1 / 450, and how much is allowed
     if (pool == 0)
         return 0;
-    // The original puts the count on the stack to turn it into a float; the check compares that
-    stores.Store64(ctx.r1.u32 - 16, uint64_t(int64_t(int32_t(Load32(pool + 0x384D84) + Load32(pool + 0x384D80)))));
-    return PoolIsFull(pool) ? 1u : 0u;
+    ppc::FlushModeOff flushModeOff(ctx);
+    const uint32_t used = Load32(pool + 0x384D84) + Load32(pool + 0x384D80);
+    Store64(ctx.r1.u32 - 16, uint64_t(int64_t(int32_t(used))));  // The original leaves this on the stack too
+    return Single(ToReal(used) * Real(kScale)) > Real(kMost);
 })
 
 // Gives how much more memory textures may take: 16 MB, or nothing when their pool is full.
@@ -579,10 +501,9 @@ H3_REPLACE_STORES(821036D0, memory_pool_is_full, {
 //   Out: r3 = the number of bytes
 // (name unconfirmed)
 H3_REPLACE_INT(821045B0, texture_pool_extra_get, {
-    ppc::FlushModeOff flushModeOff(ctx);
-    // 0x01000000 is 16 MB
-    uint32_t pool = Load32(0x82A430E0 + 0x3AB99C);
-    return pool != 0 && PoolIsFull(pool) ? 0u : 0x01000000u;
+    constexpr uint32_t kSixteenMegabytes = 0x01000000;
+    GuestFrame frame(ctx, base, 16);
+    return True(Call(ctx, base, memory_pool_is_full, Load32(kPhysicsMemory + 0x3AB99C))) ? 0 : kSixteenMegabytes;
 })
 
 // Gives a Havok body's property 0x2004 (see havok_body_get_object in cseries/hash_tables.cpp).
@@ -590,7 +511,7 @@ H3_REPLACE_INT(821045B0, texture_pool_extra_get, {
 //   Out: r3 = the value (its low 32 bits), or NONE
 // (name unconfirmed)
 H3_REPLACE_INT(82104E90, havok_body_get_property_2004, {
-    uint32_t list = ctx.r3.u32;
+    const uint32_t list = ctx.r3.u32;
     // Look for property 0x2004. Each one is 16 bytes: its number, then at +8 a 64-bit value
     for (int32_t i = 0; i < int32_t(Load32(list + 80)); i++)
         if (Load32(Load32(list + 76) + uint32_t(i) * 16) == 0x2004)
@@ -598,25 +519,18 @@ H3_REPLACE_INT(82104E90, havok_body_get_property_2004, {
     return kNone;
 })
 
-// Asks sub_822626A0 about two physics shapes, when at least one of them is of type 2.
-//   In:  r4 and r5 the shapes {+24 type}
-//   Out: r6 a byte with more about it; r3 = 1 when either order gives yes
+// Asks another function (object_havok_component_get_flag_9) about two shapes of the physics, when at least one of them is of type 2.
+//   In:  r4 and r5 the shapes {+24 type}; r6 where to put a byte with more about it
+//   Out: r3 = 1 when it says yes for either order
 // (name unconfirmed: that it is about touching is a guess)
-H3_REPLACE_STORES(82105678, shapes_touch, {
-    StoreOverlay memory(stores);
-    uint32_t a = ctx.r4.u32, b = ctx.r5.u32, out = ctx.r6.u32;
-    // What the original leaves on the stack; the check compares that too
-    PushFrame(memory, ctx, 29, 112);
-    // At least one of the two has to be of type 2
-    if (Load8(a + 24) != 2 && Load8(b + 24) != 2)
+H3_REPLACE_INT(82105678, shapes_touch, {
+    const uint32_t one = ctx.r4.u32, other = ctx.r5.u32, out = ctx.r6.u32;
+    constexpr uint32_t kWantedType = 2;
+    GuestFrame frame(ctx, base, 32);
+    if (Load8(other + 24) != kWantedType && Load8(one + 24) != kWantedType)
         return 0;
-    GuestFrame buffer(ctx, base, 16);
-    h3::GuestRef<uint8_t>(buffer.Address(0)) = Load8(out);
-    // Ask with the first one first, and if the answer is no, the other way round
-    bool touch = (Call(ctx, base, sub_822626A0, a, b, buffer.Address(0)) & 0xFF) != 0
-        || (Call(ctx, base, sub_822626A0, b, a, buffer.Address(0)) & 0xFF) != 0;
-    memory.Store8(out, Load8(buffer.Address(0)));
-    return touch ? 1 : 0;
+    return True(Call(ctx, base, object_havok_component_get_flag_9, one, other, out))
+        || True(Call(ctx, base, object_havok_component_get_flag_9, other, one, out));
 })
 
 // Finds the highest bit that is on in a set.
@@ -625,7 +539,7 @@ H3_REPLACE_STORES(82105678, shapes_touch, {
 // (name unconfirmed)
 H3_REPLACE_INT(821099A8, bit_set_highest, {
     // How many words of 32 bits that is, rounded up
-    int32_t words = (ctx.r4.s32 + 31) >> 5;
+    const int32_t words = (ctx.r4.s32 + 31) >> 5;
     // The original would read the word before the set. Let it do that itself
     if (words <= 0)
         return std::nullopt;  // the original reads the word before
@@ -643,7 +557,7 @@ H3_REPLACE_INT(821099A8, bit_set_highest, {
 // (name unconfirmed)
 H3_REPLACE_INT(82119DE8, bit_set_lowest, {
     // How many words of 32 bits that is, rounded up
-    int32_t words = (ctx.r4.s32 + 31) >> 5;
+    const int32_t words = (ctx.r4.s32 + 31) >> 5;
     if (words <= 0)
         return std::nullopt;
     // From the first word to the last. Of the last word only the bits that belong to the set count (LowMask)
@@ -663,7 +577,7 @@ H3_REPLACE_INT(8210DF38, object_group_index_get, {
     std::optional<uint32_t> root = Root(ctx, ctx.r3.u32);
     if (!root)
         return std::nullopt;
-    uint32_t data = Data(ctx, *root), groups = objects::TlsSlot(ctx, 264);
+    const uint32_t data = Data(ctx, *root), groups = TlsSlot(ctx, tls::kEarlyMovers);
     // Two flags; without either of them it isn't in the list
     if ((Load32(data + 172) & 6) == 0)
         return kNone;
@@ -680,12 +594,12 @@ H3_REPLACE_INT(8210DF38, object_group_index_get, {
 // (name unconfirmed)
 H3_REPLACE_INT(82112C68, object_memory_free_get, {
     // The heap's size, and where in it the first and the last block are
-    uint32_t heap = objects::TlsSlot(ctx, 8), last = Load32(heap + 56), first = Load32(heap + 48), size = Load32(heap + 40);
+    const uint32_t heap = TlsSlot(ctx, tls::kObjectPool), last = Load32(heap + 56), first = Load32(heap + 48), size = Load32(heap + 40);
     // Nothing in it: all of it is free
     if (last == 0)
         return size;
     // A block starts with its size. From the start of the first to the end of the last is in use
-    uint32_t block = heap + last;
+    const uint32_t block = heap + last;
     return size - (Load32(block) - (first != 0 ? heap + first : 0) + block);
 })
 
@@ -700,15 +614,15 @@ H3_REPLACE_INT(821154A8, biped_has_contacts, {
     return 0;
 })
 
-// Gives the number at +2 of the impact array a record belongs to ("impact arrays").
-//   In:  r3 record {+16 the array's handle}
-//   Out: r3 = the number, or 0 without one
+// Counts the impacts of a body: groups of contacts, each with a sound and dust of its own.
+//   In:  r3 the body {.., +16 the list of its impacts}
+//   Out: r3 = how many
 // (name unconfirmed)
-H3_REPLACE_INT(821159A0, impact_array_state_get, {
-    uint32_t sound = Load32(ctx.r3.u32 + 16);
-    if (sound == kNone)
+H3_REPLACE_INT(821159A0, body_count_impacts, {
+    const uint32_t list = Load32(ctx.r3.u32 + 16);
+    if (list == kNone)
         return 0;
-    return uint32_t(Short(Load32(objects::TlsSlot(ctx, 492) + 68) + (sound & 0xFFFF) * 136 + 2));
+    return uint32_t(Short(TlsElement(ctx, tls::kImpactLists, list, 136) + 2));
 })
 
 // Gives how far a player pulls the trigger they pull the most.
@@ -716,9 +630,10 @@ H3_REPLACE_INT(821159A0, impact_array_state_get, {
 //   Out: f1 0 to 1
 // (name unconfirmed)
 H3_REPLACE_FLOAT(8211A288, user_trigger_get, {
+    ppc::FlushModeOff flushModeOff(ctx);
     // Each player has 108 bytes of what they do with the controller, with the two triggers next to each other
-    uint32_t input = objects::TlsSlot(ctx, 120) + ctx.r3.u32 * 108;
-    return Real(input + 1028) > Real(input + 1032) ? objects::LoadFloat(input + 1028) : objects::LoadFloat(input + 1032);
+    const uint32_t input = TlsSlot(ctx, tls::kPlayerControlGlobals) + ctx.r3.u32 * 108;
+    return Real(input + 1028) > Real(input + 1032) ? LoadFloat(input + 1028) : LoadFloat(input + 1032);
 })
 
 // Gives the number at +1002 of a player's input.
@@ -726,7 +641,7 @@ H3_REPLACE_FLOAT(8211A288, user_trigger_get, {
 //   Out: r3 = the number, or NONE
 // (name unconfirmed: "weapon" is a guess)
 H3_REPLACE_INT(8211A2B8, user_input_weapon_get, {
-    return ctx.r3.u32 == kNone ? kNone : uint32_t(Load16(objects::TlsSlot(ctx, 120) + ctx.r3.u32 * 108 + 1002));
+    return ctx.r3.u32 == kNone ? kNone : uint32_t(Load16(TlsSlot(ctx, tls::kPlayerControlGlobals) + ctx.r3.u32 * 108 + 1002));
 })
 
 // Gives the number at +2 of what an actor knows about its target.
@@ -735,7 +650,8 @@ H3_REPLACE_INT(8211A2B8, user_input_weapon_get, {
 // (name unconfirmed)
 H3_REPLACE_INT(8211BB78, actor_target_memory_get, {
     // sub_820AFAF0 finds what the actor knows about it
-    uint32_t target = Load32(ctx.r3.u32 + 1196), flags = target != kNone ? Call(ctx, base, sub_820AFAF0, target) : 0;
+    const uint32_t target = Load32(ctx.r3.u32 + 1196), flags = target != kNone ? Call(ctx, base, prop_reference_get_visibility_record, target)
+        : 0;
     return flags != 0 ? uint32_t(Load16(flags + 2)) : 0u;
 })
 
@@ -745,7 +661,7 @@ H3_REPLACE_INT(8211BB78, actor_target_memory_get, {
 // (name unconfirmed)
 H3_REPLACE_INT(8211D998, actor_recently_used_point, {
     // Actors are 2700 bytes each
-    uint32_t actor = Load32(objects::TlsSlot(ctx, tls::kActors) + 68) + (ctx.r3.u32 & 0xFFFF) * 2700, point = ctx.r4.u32;
+    const uint32_t actor = Actor(ctx, ctx.r3.u32), point = ctx.r4.u32;
     // Two special values mean "no point"
     if (point == Load32(0x8272D274) || point == Load32(0x8272D278))
         return 0;
@@ -764,7 +680,7 @@ H3_REPLACE_INT(8211F788, squad_member_before, {
     uint32_t member = ctx.r4.u32, before = kNone;
     // Set up the cursor on the stack, starting at the entry itself
     GuestFrame buffer(ctx, base, 48);
-    uint32_t iterator = buffer.Address(0);
+    const uint32_t iterator = buffer.Address(0);
     h3::GuestRef<uint16_t>(iterator) = 0xFFFF;
     h3::GuestRef<uint16_t>(iterator + 2) = uint16_t(member);
     h3::GuestRef<uint16_t>(iterator + 4) = uint16_t(member);
@@ -773,12 +689,9 @@ H3_REPLACE_INT(8211F788, squad_member_before, {
     h3::GuestRef<uint32_t>(iterator + 20) = ctx.r3.u32;
     h3::GuestRef<uint16_t>(iterator + 24) = 0;
     // The first step gives the entry itself. Then go round until it comes again, and remember the last one before it
-    Call(ctx, base, sub_8211F818, iterator);
-    for (uint32_t steps = 0; Call(ctx, base, sub_8211F818, iterator) != 0 && Load16(iterator) != member; steps++)
+    Call(ctx, base, pathfinding_link_iterator_next, iterator);
+    while (Call(ctx, base, pathfinding_link_iterator_next, iterator) != 0 && Load16(iterator) != member)
     {
-        // Too long a way round: let the original function handle it
-        if (steps > 0x1000)
-            return std::nullopt;
         before = Load16(iterator);
     }
     return before & 0xFFFF;

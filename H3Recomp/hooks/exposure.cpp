@@ -74,7 +74,7 @@ namespace
     }
 }
 
-PPC_FUNC_IMPL(__imp__sub_8216AE48);
+PPC_EXTERN_FUNC(h3_game_sub_8216AE48);  // the native behind this hook
 // Runs once per rendered frame, around both exposure updates: works out
 // this frame's rate scale (ticks since the last frame over ticks per
 // 30 Hz tick, at most 1; 1 without the content fixes).
@@ -93,10 +93,10 @@ PPC_FUNC(sub_8216AE48)
         int perTick = h3::hooks::TicksPerOriginalTick();
         g_rateScale = float(std::min<uint32_t>(ticks, uint32_t(perTick))) / float(perTick);
     }
-    __imp__sub_8216AE48(ctx, base);
+    h3_game_sub_8216AE48(ctx, base);
 }
 
-PPC_FUNC_IMPL(__imp__sub_8216B718);
+PPC_EXTERN_FUNC(h3_game_sub_8216B718);  // the native behind this hook
 // Finds the brightness the graphics card measured (a texture of one pixel,
 // r3 = 42 + which of eight; *r5 = where its number is). In film tests, first
 // waits for the frames that measured it: otherwise the game sometimes read an
@@ -111,7 +111,7 @@ PPC_FUNC(sub_8216B718)
     const uint32_t which = ctx.r3.u32, result = ctx.r5.u32;
     if (h3::hooks::FilmDeterminism())
         h3::gpu::WaitForFramesHandedOver();
-    __imp__sub_8216B718(ctx, base);
+    h3_game_sub_8216B718(ctx, base);
     if (!log)
         return;
     static uint32_t lastPlace = 0;
@@ -124,7 +124,7 @@ PPC_FUNC(sub_8216B718)
     fprintf(stderr, "[exposure] tick %u: texture %u at %08X measured %04X\n", GameTick(ctx), which, lastPlace, lastValue);
 }
 
-PPC_FUNC_IMPL(__imp__sub_8216B4B8);
+PPC_EXTERN_FUNC(h3_game_sub_8216B4B8);  // the native behind this hook
 // The auto exposure update (see the top of the file): puts the patched
 // rate back when it returns.
 PPC_FUNC(sub_8216B4B8)
@@ -153,7 +153,7 @@ PPC_FUNC(sub_8216B4B8)
         if (calls % 600 == 0)
             fprintf(stderr, "[exposure] %u updates over %u ticks\n", calls, tick - firstTick);
     }
-    __imp__sub_8216B4B8(ctx, base);
+    h3_game_sub_8216B4B8(ctx, base);
     // Put the setting back that we have changed for this call
     if (g_patchedRate)
     {
@@ -162,38 +162,38 @@ PPC_FUNC(sub_8216B4B8)
     }
 }
 
-PPC_FUNC_IMPL(__imp__sub_8216BC40);
+PPC_EXTERN_FUNC(h3_game_sub_8216BC40);  // the native behind this hook
 // The second exposure blend (five more values, rate at r3 + 12): scaled
 // for its duration the same way.
 PPC_FUNC(sub_8216BC40)
 {
     if (g_rateScale >= 1.0f)
     {
-        __imp__sub_8216BC40(ctx, base);
+        h3_game_sub_8216BC40(ctx, base);
         return;
     }
     auto& rate = h3::GuestRef<float>(ctx.r3.u32 + kParametersRate);
     float original = rate;
     rate = original * g_rateScale;
-    __imp__sub_8216BC40(ctx, base);
+    h3_game_sub_8216BC40(ctx, base);
     rate = original;
 }
 
-PPC_FUNC_IMPL(__imp__sub_8216BA68);
+PPC_EXTERN_FUNC(h3_game_sub_8216BA68);  // the native behind this hook
 // Exposure rising: the rate is loaded right after this call returns to
 // kRisingCall, so scale it here.
 PPC_FUNC(sub_8216BA68)
 {
     if (uint32_t(ctx.lr) == kRisingCall)
         SlowRate(ctx);
-    __imp__sub_8216BA68(ctx, base);
+    h3_game_sub_8216BA68(ctx, base);
 }
 
-PPC_FUNC_IMPL(__imp__sub_8244DAB8);
+PPC_EXTERN_FUNC(h3_game_sub_8244DAB8);  // the native behind this hook
 // Exposure falling: the same at kFallingCall.
 PPC_FUNC(sub_8244DAB8)
 {
     if (uint32_t(ctx.lr) == kFallingCall)
         SlowRate(ctx);
-    __imp__sub_8244DAB8(ctx, base);
+    h3_game_sub_8244DAB8(ctx, base);
 }

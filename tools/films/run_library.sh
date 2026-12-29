@@ -31,8 +31,10 @@ export H3_FILM_DATA="${H3_FILM_DATA:-$ROOT/private/films_data}"
 FILMS="$ROOT/tools/films"
 LIBRARY="$ROOT/private/films/library.txt"
 CATEGORY=3
-# Run time bound per film: menus, then ~30 ticks per second (learn_film.sh).
-MENU_SECONDS=90
+# How long a film may run at most: the menus, then ~30 ticks per second (learn_film.sh). It is only a limit: run_film.sh
+# stops by itself once the film is over. So we are generous with the menus' share, because saving pictures takes time
+# too, and a film that is cut off misses its last pictures.
+MENU_SECONDS=300
 TICKS_PER_SECOND=30
 
 # Prints the comment block at the top of this file (its manual) and exits.

@@ -22,6 +22,10 @@
 
 namespace h3::native::behaviors
 {
+    // The answers of behavior_<name>_check. Any other number is the behavior that follows
+    inline constexpr uint32_t kGoOn = 0xFFFFFFFE;    // it goes on
+    inline constexpr uint32_t kIsOver = 0xFFFFFFFF;  // it is over
+
     // General
     inline constexpr uint32_t kRoot = 1;
     inline constexpr uint32_t kNull = 2;

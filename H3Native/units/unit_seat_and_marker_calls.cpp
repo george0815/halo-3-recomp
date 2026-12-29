@@ -7,6 +7,7 @@
 // recorded calls (H3Native/README.md explains how to read them). Names are ours, not the original symbols ("name
 // unconfirmed"). Each stores in the original's order (missed_stores.h).
 #include "cseries/ppc_float.h"
+#include "game/game_state_layout.h"
 #include "guest_call.h"
 #include "native_helpers.h"
 #include "objects/object_reads.h"
@@ -21,37 +22,38 @@
 namespace names = h3::native::names;  // the game's own names for parts, animations and values
 namespace actions = h3::native::actions;
 
-PPC_EXTERN_FUNC(sub_8209B308);  // vector3d_normalize
-PPC_EXTERN_FUNC(sub_8209D1A0);
-PPC_EXTERN_FUNC(sub_8209FB10);  // matrix4x3_inverse_transform_point
-PPC_EXTERN_FUNC(sub_820A0538);  // unit_state_animation_is
-PPC_EXTERN_FUNC(sub_820C1A90);  // vector3d_to_angles
-PPC_EXTERN_FUNC(sub_820DC250);  // record36_initialize
-PPC_EXTERN_FUNC(sub_820DC840);
-PPC_EXTERN_FUNC(sub_820DCD10);  // record44_reset
-PPC_EXTERN_FUNC(sub_820DD5B0);
-PPC_EXTERN_FUNC(sub_820ED738);  // object_play_animation
-PPC_EXTERN_FUNC(sub_820EE150);
-PPC_EXTERN_FUNC(sub_820F07D0);  // matrix4x3_from_forward_and_up
-PPC_EXTERN_FUNC(sub_820FCF30);  // object_markers_get
-PPC_EXTERN_FUNC(sub_82103118);  // object_iterator_next
-PPC_EXTERN_FUNC(sub_82116558);
-PPC_EXTERN_FUNC(sub_821214B0);  // animation_search_modes
-PPC_EXTERN_FUNC(sub_821ECAC8);  // matrix_get_angles
-PPC_EXTERN_FUNC(sub_82250188);  // player_find_weapon_of_type
-PPC_EXTERN_FUNC(sub_8228E7A8);  // animation_find
-PPC_EXTERN_FUNC(sub_8231C7E0);  // object_try_and_get_2
-PPC_EXTERN_FUNC(sub_823291B0);
-PPC_EXTERN_FUNC(sub_82353DB8);  // animation_advance
-PPC_EXTERN_FUNC(sub_82358270);
-PPC_EXTERN_FUNC(sub_8237E6A8);
-PPC_EXTERN_FUNC(sub_8238CD68);  // matrix4x3_from_axis_matrix
-PPC_EXTERN_FUNC(sub_8258E090);
+H3_GAME_FUNCTION(8209B308, vector3d_normalize);
+H3_GAME_FUNCTION(8209D1A0, matrix4x3_multiply);
+H3_GAME_FUNCTION(8209FB10, matrix4x3_inverse_transform_point);
+H3_GAME_FUNCTION(820A0538, unit_does_action);
+H3_GAME_FUNCTION(820C1A90, vector3d_to_angles);
+H3_GAME_FUNCTION(820DC250, record36_initialize);
+H3_GAME_FUNCTION(820DC840, object_write_down_animation);
+H3_GAME_FUNCTION(820DCD10, record44_reset);
+H3_GAME_FUNCTION(820DD5B0, motor_action_may_begin);
+H3_GAME_FUNCTION(820ED738, object_play_animation);
+H3_GAME_FUNCTION(820EE150, unit_draw_wanted_weapon);
+H3_GAME_FUNCTION(820F07D0, matrix4x3_from_forward_and_up);
+H3_GAME_FUNCTION(820FCF30, object_markers_get);
+H3_GAME_FUNCTION(82103118, object_iterator_next);
+H3_GAME_FUNCTION(82116558, matrix4x3_from_angles);
+H3_GAME_FUNCTION(821214B0, animation_search_modes);
+H3_GAME_FUNCTION(821ECAC8, matrix_get_angles);
+H3_GAME_FUNCTION(82250188, player_find_weapon_of_type);
+H3_GAME_FUNCTION(8228E7A8, animation_find);
+H3_GAME_FUNCTION(8231C7E0, object_try_and_get_2);
+H3_GAME_FUNCTION(823291B0, unit_may_hold_weapon);
+H3_GAME_FUNCTION(82353DB8, animation_advance);
+H3_GAME_FUNCTION(82358270, unit_begin_task);
+H3_GAME_FUNCTION(8237E6A8, unit_put_away_weapon);
+H3_GAME_FUNCTION(8238CD68, matrix4x3_from_axis_matrix);
+H3_GAME_FUNCTION(8258E090, memory_copy);
 
 namespace
 {
     using namespace h3::native::helpers;
     namespace objects = h3::native::objects;
+    namespace tls = h3::native::game::tls;  // the list of each thread: where the parts of the game's state are
     namespace ppc = h3::native::cseries::ppc;
     using h3::native::Call;
     using h3::native::GuestFrame;
@@ -66,7 +68,7 @@ namespace
         if (Load16(state + offset + 2) >= 32768)
             return r3;
         // Start it
-        r3 = Call(ctx, base, sub_820ED738, block, seat, Load32(state + offset), 0u);
+        r3 = Call(ctx, base, object_play_animation, block, seat, Load32(state + offset), 0u);
         if (!True(r3))
             return r3;
         // Then move it to the place that belongs to the two angles. Set the registers by hand, because floats go in
@@ -78,7 +80,7 @@ namespace
         ctx.r4.u64 = tag;
         ctx.r5.u64 = seat;
         ctx.r9.u64 = extra;
-        Call(ctx, base, sub_82353DB8);
+        Call(ctx, base, animation_advance);
         return ctx.r3.u32;
     }
 
@@ -88,7 +90,7 @@ namespace
     // An object's entry in the object table (16 bytes): +0 its salt, +3 its type, +12 where its data is
     uint32_t Header(const PPCContext& ctx, uint32_t object)
     {
-        return Load32(objects::TlsSlot(ctx, 168) + 68) + ((object << 4) & 0x000FFFF0);
+        return Load32(objects::TlsSlot(ctx, tls::kObjects) + 68) + ((object << 4) & 0x000FFFF0);
     }
 
     // An object's data from its handle (the same as ObjectOf).
@@ -112,7 +114,7 @@ H3_REPLACE_INT(8238E660, motor_leap_turn_matrix, {
     // The height is in the biped's tag
     double height = Real(objects::RawTagAddress(Load32(object)) + 920);
     // Adjust the rotation
-    uint32_t result = Call(ctx, base, sub_8238CD68, 0x8203AAC8u + 28, transform, transform);
+    uint32_t result = Call(ctx, base, matrix4x3_from_axis_matrix, 0x8203AAC8u + 28, transform, transform);
     ppc::FlushModeOff flushModeOff(ctx);
     // Move the position (+40 of the matrix) up along the biped's own up vector (+108)...
     double down = -height;
@@ -128,7 +130,7 @@ H3_REPLACE_INT(8238E660, motor_leap_turn_matrix, {
 })
 
 // Looks up animation 81, 82 or 83 for the way an object currently stands and holds its weapon.
-//   In:  r3 out {two s16}; r4 animation channel; r5 which: 0, 1 or 2
+//   In:  r3 out {two s16}; r4 animation channel; r5 kind: 0, 1 or 2
 //   Out: the animation found, or NONE in both halves; r3 unchanged
 // (name unconfirmed)
 H3_REPLACE_INT(8228ED80, animation_channel_find_by_kind, {
@@ -144,8 +146,8 @@ H3_REPLACE_INT(8228ED80, animation_channel_find_by_kind, {
     uint32_t found = frame.Address(16);
     Store32(frame.Address(4), 0);
     // Look it up for the way the unit is now (+132 to +140); the answer is two 16-bit numbers
-    uint32_t answer = Call(ctx, base, sub_821214B0, found, tag, Load32(unit + 132), Load32(unit + 136), Load32(unit + 140),
-        marker, 0u, 0u);
+    uint32_t answer = Call(ctx, base, animation_search_modes, found, tag, Load32(unit + 132), Load32(unit + 136), Load32(unit + 140),
+        marker);
     uint32_t first = Load16(answer), second = Load16(answer + 2);
     Store16(out, first);
     Store16(out + 2, second);
@@ -158,11 +160,10 @@ H3_REPLACE_INT(8228ED80, animation_channel_find_by_kind, {
 // (name unconfirmed)
 H3_REPLACE_INT(8210EBD8, biped_get_tick_velocities, {
     uint32_t linear = ctx.r4.u32, angular = ctx.r5.u32;
-    // How long a tick is, in seconds. (Written this way round so that "not a number" does the same as in the
-    // original)
-    double tick = Real(objects::TlsSlot(ctx, 188) + 8);
+    // How long a tick is, in seconds
+    double tick = Real(objects::TlsSlot(ctx, tls::kGameTimeGlobals) + 8);
     uint32_t object = ObjectOf(ctx, ctx.r3.u32);
-    if (tick <= Real(0x8202490C))  // "Not a number" (NaN) has to go the same way here as on the console
+    if (!(tick > Real(0x8202490C)))  // written this way round so that "not a number" also ends it, as on the console
         return 0;
     double one = Real(kOne);
     GuestFrame frame(ctx, base, 80);
@@ -170,8 +171,8 @@ H3_REPLACE_INT(8210EBD8, biped_get_tick_velocities, {
     {
         // Turn both rotations into angles. The difference, divided by the time, is how fast it turned
         uint32_t now = frame.Address(0), before = frame.Address(16);
-        Call(ctx, base, sub_821ECAC8, object + 1528, now);
-        Call(ctx, base, sub_821ECAC8, object + 1580, before);
+        Call(ctx, base, matrix_get_angles, object + 1528, now);
+        Call(ctx, base, matrix_get_angles, object + 1580, before);
         ppc::FlushModeOff flushModeOff(ctx);
         double inverse = Single(one / tick);
         for (uint32_t i = 0; i < 12; i += 4)
@@ -206,7 +207,7 @@ H3_REPLACE_INT(82327610, units_find_playing_animation, {
     Store32(walk + 4, 4099);
     Store32(walk + 20, kNone);
     Store32(walk + 8, 1);
-    while (True(Call(ctx, base, sub_82103118, walk)))
+    while (True(Call(ctx, base, object_iterator_next, walk)))
     {
         uint32_t flags = Load32(Load32(walk) + 4);
         // Skip those with either flag
@@ -215,7 +216,7 @@ H3_REPLACE_INT(82327610, units_find_playing_animation, {
         uint32_t handle = Load32(walk + 20);
         // Is it playing one of the four?
         for (uint32_t marker : { 56u, 57u, 43u, 60u })
-            if (True(Call(ctx, base, sub_820A0538, handle, marker)))
+            if (True(Call(ctx, base, unit_does_action, handle, marker)))
             {
                 Store32(out, handle);
                 return 1;
@@ -237,7 +238,7 @@ H3_REPLACE_INT(8227AC38, object_target_get_markers, {
     if (unit == kNone)
         return 0;
     GuestFrame frame(ctx, base, 304);
-    if (Call(ctx, base, sub_8231C7E0, unit, kNone) == 0 || (Load32(seat + 32) & 2) != 0)
+    if (Call(ctx, base, object_try_and_get_2, unit, kNone) == 0 || (Load32(seat + 32) & 2) != 0)
         return 0;
     uint32_t index = Load32(seat + 8);
     Store32(outUnit, unit);
@@ -257,18 +258,18 @@ H3_REPLACE_INT(8227AC38, object_target_get_markers, {
     Store32(outEntry, entry);
     uint32_t markers = frame.Address(0);
     // A target starts with the name of its markers. There can be one or two of them
-    int32_t found = int16_t(Call(ctx, base, sub_820FCF30, unit, Load32(entry), markers, 2u, 0u));
+    int32_t found = int16_t(Call(ctx, base, object_markers_get, unit, Load32(entry), markers, 2u, 0u));
     if (found == 0)
         return 0;
     // Copy the marker's matrix. (Each marker is 112 bytes, with the matrix at +56)
-    Call(ctx, base, sub_8258E090, first, markers + 56, 52u);
+    Call(ctx, base, memory_copy, first, markers + 56, 52u);
     // Only one
     if (found != 2)
     {
         Store8(two, 0);
         return 1;
     }
-    Call(ctx, base, sub_8258E090, second, markers + 168, 52u);
+    Call(ctx, base, memory_copy, second, markers + 168, 52u);
     Store8(two, 1);
     return 1;
 })
@@ -283,26 +284,26 @@ H3_REPLACE_INT(82376DA0, object_update_two_axis_animations, {
     GuestFrame frame(ctx, base, 80);
     uint32_t object = ObjectOf(ctx, handle);
     // From the object to its tag, its model, and the model's animations
-    uint32_t block = object + uint32_t(int32_t(int16_t(Load16(object + 336))));
-    uint32_t first = objects::RawTagAddress(Load32(object));
-    uint32_t second = objects::RawTagAddress(Load32(first + 64));
-    uint32_t tag = objects::RawTagAddress(Load32(second + 12));
-    uint32_t r3 = state;
+    uint32_t animations = object + uint32_t(int32_t(int16_t(Load16(object + 336))));
+    uint32_t objectTag = objects::RawTagAddress(Load32(object));
+    uint32_t model = objects::RawTagAddress(Load32(objectTag + 64));
+    uint32_t graph = objects::RawTagAddress(Load32(model + 12));
+    uint32_t last = state;
     // Look up both animations (226 means "any" for the other parts of the name), and remember them
     if ((refresh & 0xFF) != 0)
     {
         uint32_t found = frame.Address(0);
-        uint32_t marker = Call(ctx, base, sub_8228E7A8, found, block, names::kCurrent, names::kCurrent, names::kLLiftAim);
+        uint32_t marker = Call(ctx, base, animation_find, found, animations, names::kCurrent, names::kCurrent, names::kLLiftAim);
         Store16(state + 84, Load16(marker));
         Store16(state + 86, Load16(marker + 2));
-        marker = Call(ctx, base, sub_8228E7A8, found, block, names::kCurrent, names::kCurrent, names::kRLiftAim);
+        marker = Call(ctx, base, animation_find, found, animations, names::kCurrent, names::kCurrent, names::kRLiftAim);
         Store16(state + 88, Load16(marker));
         Store16(state + 90, Load16(marker + 2));
-        r3 = marker;
+        last = marker;
     }
     // Then set each from its two angles
-    r3 = AimAtMarker(ctx, base, state, 84, 28, handle, block, seat, extra, tag, r3);
-    return AimAtMarker(ctx, base, state, 88, 44, handle, block, seat, extra, tag, r3);
+    last = AimAtMarker(ctx, base, state, 84, 28, handle, animations, seat, extra, graph, last);
+    return AimAtMarker(ctx, base, state, 88, 44, handle, animations, seat, extra, graph, last);
 })
 
 // Sets a vehicle's two animations "ground_speed" and "steering". The first follows the speed (+40) as a part of the top
@@ -326,10 +327,10 @@ H3_REPLACE_INT(823784D0, vehicle_update_speed_animations, {
     if ((refresh & 0xFF) != 0)
     {
         uint32_t found = frame.Address(0);
-        uint32_t marker = Call(ctx, base, sub_8228E7A8, found, block, names::kCurrent, names::kCurrent, names::kGroundSpeed);
+        uint32_t marker = Call(ctx, base, animation_find, found, block, names::kCurrent, names::kCurrent, names::kGroundSpeed);
         Store16(state + 20, Load16(marker));
         Store16(state + 22, Load16(marker + 2));
-        marker = Call(ctx, base, sub_8228E7A8, found, block, names::kCurrent, names::kCurrent, names::kSteering);
+        marker = Call(ctx, base, animation_find, found, block, names::kCurrent, names::kCurrent, names::kSteering);
         Store16(state + 24, Load16(marker));
         Store16(state + 26, Load16(marker + 2));
         r3 = marker;
@@ -345,13 +346,13 @@ H3_REPLACE_INT(823784D0, vehicle_update_speed_animations, {
         ctx.r4.u64 = tag;
         ctx.r5.u64 = seat;
         ctx.r9.u64 = extra;
-        Call(ctx, base, sub_82353DB8);
+        Call(ctx, base, animation_advance);
         return ctx.r3.u32;
     };
     // The first one: speed as a part of the top speed
     if (Load16(state + 22) < 32768)
     {
-        r3 = Call(ctx, base, sub_820ED738, block, seat, Load32(state + 20), 0u);
+        r3 = Call(ctx, base, object_play_animation, block, seat, Load32(state + 20), 0u);
         if (True(r3))
         {
             double speed = Real(turret + 56), angle = zero;
@@ -366,7 +367,7 @@ H3_REPLACE_INT(823784D0, vehicle_update_speed_animations, {
     // The second one: the value at +48
     if (Load16(state + 26) < 32768)
     {
-        r3 = Call(ctx, base, sub_820ED738, block, seat, Load32(state + 24), 0u);
+        r3 = Call(ctx, base, object_play_animation, block, seat, Load32(state + 24), 0u);
         if (True(r3))
             r3 = Aim(Real(state + 48));
     }
@@ -383,8 +384,8 @@ H3_REPLACE_INT(8238A308, motor_seated_move, {
     GuestFrame frame(ctx, base, 208);
     // `at(96)` is the place that is at +96 in the original's stack
     auto at = [&](uint32_t offset) { return frame.Address(offset - 80); };
-    Call(ctx, base, sub_820DC250, at(96));
-    uint32_t headers = Load32(objects::TlsSlot(ctx, 168) + 68);
+    Call(ctx, base, record36_initialize, at(96));
+    uint32_t headers = Load32(objects::TlsSlot(ctx, tls::kObjects) + 68);
     uint32_t data = Data(ctx, object);
     // What it should do: "idle" (12), in its current way of holding itself (226)
     if (Load32(data + 160) != kNone)
@@ -403,15 +404,15 @@ H3_REPLACE_INT(8238A308, motor_seated_move, {
         }
     }
     // Empty records for the answers
-    Call(ctx, base, sub_820DCD10, at(160));
-    Call(ctx, base, sub_820DCD10, at(204));
+    Call(ctx, base, record44_reset, at(160));
+    Call(ctx, base, record44_reset, at(204));
     Store16(at(248), 0);
     Store32(at(80), 0);
     Store32(at(84), 0);
     Store32(at(88), 0);
     // Choose the animation for that, and begin it
-    Call(ctx, base, sub_820DC840, object, at(96), at(80), at(144));
-    uint32_t result = Call(ctx, base, sub_82358270, object, 0u, kNone, at(144), 1u, uint32_t(Load8(at(104))));
+    Call(ctx, base, object_write_down_animation, object, at(96), at(80), at(144));
+    uint32_t result = Call(ctx, base, unit_begin_task, object, 0u, kNone, at(144), 1u, uint32_t(Load8(at(104))));
     return result != 0 ? 1u : 0u;
 })
 
@@ -431,7 +432,7 @@ H3_REPLACE_INT(8237EBC8, action_weapon_switch_begin, {
     {
         if (Load8(data + hand + 606) == Load8(data + hand + 602))
             return 0;
-        if (!True(Call(ctx, base, sub_820DD5B0, unit, kind, channels)))
+        if (!True(Call(ctx, base, motor_action_may_begin, unit, kind, channels)))
             return 0;
         if (Load8(data + 372) & 1)
             return 0;
@@ -445,15 +446,15 @@ H3_REPLACE_INT(8237EBC8, action_weapon_switch_begin, {
     {
         if (weapon == kNone)
             return 0;
-        if (!True(Call(ctx, base, sub_823291B0, unit, kNone, weapon)))
+        if (!True(Call(ctx, base, unit_may_hold_weapon, unit, kNone, weapon)))
             return 0;
     }
     // Start it, and then the animation
-    if (True(Call(ctx, base, sub_8237E6A8, unit, Load32(action), uint32_t(Load8(action + 4)), uint32_t(Load8(action + 5)),
+    if (True(Call(ctx, base, unit_put_away_weapon, unit, Load32(action), uint32_t(Load8(action + 4)), uint32_t(Load8(action + 5)),
                   uint32_t(Load8(action + 6)), isFirst)))
     {
         uint32_t style = Load8(action + 6);
-        Call(ctx, base, sub_820EE150, unit, 226u, style, style, isFirst);
+        Call(ctx, base, unit_draw_wanted_weapon, unit, 226u, style, style, isFirst);
     }
     return 1;
 })
@@ -484,18 +485,18 @@ H3_REPLACE_INT(82362490, node_aim_at_point, {
     // Remember the node's scale, which must not change
     uint32_t kept = Load32(state);
     // Build a matrix that looks the way the marker faces, at the node's position
-    Call(ctx, base, sub_820F07D0, at(112), marker + 4, marker + 28);
+    Call(ctx, base, matrix4x3_from_forward_and_up, at(112), marker + 4, marker + 28);
     for (uint32_t i = 0; i < 12; i += 4)
         Store32(at(152) + i, Load32(state + 40 + i));
     // Where is the point, seen from there? As a direction, and as two angles
-    Call(ctx, base, sub_8209FB10, at(112), target, at(88));
-    Call(ctx, base, sub_8209B308, at(88));
-    Call(ctx, base, sub_820C1A90, at(80), at(88));
+    Call(ctx, base, matrix4x3_inverse_transform_point, at(112), target, at(88));
+    Call(ctx, base, vector3d_normalize, at(88));
+    Call(ctx, base, vector3d_to_angles, at(80), at(88));
     // Keep an angle between -limit and limit. (In the same steps as the original, which matters for "not a number")
     auto clamp = [](double value, double limit) {
         double low = ppc::Neg(limit);
-        double high = value <= low ? low : value;
-        if (high >= limit)
+        double high = value > low ? value : low;
+        if (!(high < limit))
             return limit;
         return value > low ? value : low;
     };
@@ -507,8 +508,8 @@ H3_REPLACE_INT(82362490, node_aim_at_point, {
         ctx.f3.f64 = Real(0x8202251C);  // 0.0
     }
     // Make a rotation of that, and turn the node by it
-    Call(ctx, base, sub_82116558, at(176));
-    uint32_t result = Call(ctx, base, sub_8209D1A0, at(112), at(176), state);
+    Call(ctx, base, matrix4x3_from_angles, at(176));
+    uint32_t result = Call(ctx, base, matrix4x3_multiply, at(112), at(176), state);
     Store32(state, kept);
     return result;
 })
@@ -521,5 +522,5 @@ H3_REPLACE_INT(822E8428, game_engine_oddball_get_player_mark, {
     // Always note a 1
     GuestFrame frame(ctx, base, 16);
     Store8(ctx.r5.u32, 1);
-    return Call(ctx, base, sub_82250188, ctx.r4.u32, 2u) == kNone ? kNone : 15u;
+    return Call(ctx, base, player_find_weapon_of_type, ctx.r4.u32, 2u) == kNone ? kNone : 15u;
 })

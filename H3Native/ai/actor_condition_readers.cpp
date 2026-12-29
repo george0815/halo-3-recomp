@@ -5,7 +5,7 @@
 //   unit            the body it controls (a kind of object)
 //   prop            something actors can know about: a unit, a body, a sound (196 bytes, TLS 144)
 //   prop reference  what one actor knows about one prop, for example its target (60 bytes, TLS 104)
-//   behaviour       one thing an actor can be doing, such as fighting or taking cover; each has a number
+//   behavior       one thing an actor can be doing, such as fighting or taking cover; each has a number
 //
 // H3Native/README.md explains how to read these functions; names are guesses.
 
@@ -15,34 +15,35 @@
 #include "objects/object_reads.h"
 #include "replace.h"
 #include "types/behavior_names.h"
+#include "types/variables_ai.h"
+#include "types/variables_objects.h"
 
 #include <cmath>
 #include <cstdint>
-#include <optional>
 
-PPC_EXTERN_FUNC(sub_8209B148);  // acos: arc cosine
-PPC_EXTERN_FUNC(sub_8209C9F8);  // teams_are_enemies
-PPC_EXTERN_FUNC(sub_820A1CB8);  // vehicle_passenger_iterator_new: a unit's riders: the iterator
-PPC_EXTERN_FUNC(sub_820A1D78);  // object_passenger_iterator_next: and its next
-PPC_EXTERN_FUNC(sub_820AE5E0);  // actor_find_behavior_depth: an actor's behavior level by type
-PPC_EXTERN_FUNC(sub_820B38F0);  // object_get_attachment_pair: a unit's weapon definitions
+H3_GAME_FUNCTION(8209B148, game_acos);  // acos: arc cosine
+H3_GAME_FUNCTION(8209C9F8, teams_are_enemies);
+H3_GAME_FUNCTION(820A1CB8, vehicle_passenger_iterator_new);
+H3_GAME_FUNCTION(820A1D78, object_passenger_iterator_next);
+H3_GAME_FUNCTION(820AE5E0, actor_find_behavior_depth);
+H3_GAME_FUNCTION(820B38F0, object_get_attachment_pair);
 
 namespace
 {
-    namespace behaviors = h3::native::behaviors;  // the numbers of what AI characters do
+    using namespace h3::native::vars;
     namespace objects = h3::native::objects;
+    using objects::Load16;
+    using objects::Load32;
+    using objects::Single;
+    namespace behaviors = h3::native::behaviors;  // the numbers of what AI characters do
     namespace ppc = h3::native::cseries::ppc;
     namespace tls = h3::native::game::tls;
     using h3::native::Call;
     using h3::native::GuestFrame;
-    using objects::Load16;
-    using objects::Load32;
-    using objects::Load8;
-    using objects::Single;
+    using h3::native::objects::Load8;
 
     constexpr uint32_t kNone = 0xFFFFFFFF;
     constexpr uint32_t kUnitKinds = 4099;           // s8 +154: 0, 1, 12
-    constexpr uint32_t kBehaviors = 0x8272D358;  // the table of the AI's behaviors, 12 bytes for each: +0 where its description is
     constexpr int32_t kBehaviorCount = 197;
 
     // Reads a float from the game's memory
@@ -70,12 +71,12 @@ namespace
     {
         // +20 is the handle of what the actor itself remembers about it (256 bytes each)
         uint32_t known = Load32(reference + 20);
-        return known == kNone ? 0 : Load32(objects::TlsSlot(ctx, 360) + 68) + ((known << 8) & 0x00FFFF00);
+        return known == kNone ? 0 : Load32(objects::TlsSlot(ctx, tls::kTrackings) + 68) + ((known << 8) & 0x00FFFF00);
     }
     // The behavior type at a level (0 to 7) of an actor, -1 outside.
     int32_t BehaviorAt(uint32_t actor, int32_t level)
     {
-        // The place where each level's behaviour is kept differs: a list from +628 (314 * 2) on says where
+        // The place where each level's behavior is kept differs: a list from +628 (314 * 2) on says where
         return level >= 0 && level < 8 ? Short(actor + uint32_t(Short(actor + uint32_t(level + 314) * 2)) + 116) : -1;
     }
     // Whether the actor's target (+1196) is of kind 1.
@@ -95,17 +96,11 @@ namespace
 //        flag 0x80 (+364); 1 for everything else
 // (name unconfirmed: what the state is isn't known)
 H3_REPLACE_INT(820B35E0, object_stands_still_allowed, {
-    uint32_t object = ctx.r3.u32, data = 0;
-    if (object == kNone)
-        return std::nullopt;
     // Go to the outermost object: +16 is what each is attached to
-    for (uint32_t steps = 0; object != kNone; object = Load32(data + 16))
-    {
-        // A chain this long must go around in a circle: let the original function handle it
-        if (++steps > 256)
-            return std::nullopt;
-        data = Data(ctx, object);
-    }
+    uint32_t outermost = kNone;
+    for (uint32_t object = ctx.r3.u32; object != kNone; object = Load32(Data(ctx, object) + 16))
+        outermost = object;
+    const uint32_t data = Data(ctx, outermost);
     // Its type: 0 is a character, 11 a crate
     int32_t kind = Byte(data + 154);
     if (kind == 0)
@@ -123,28 +118,29 @@ H3_REPLACE_INT(820B3780, actor_can_search, {
     if (Load8(actor + 9) == 0 || Short(actor + 1178) <= 3
         || Short(actor + 1064) > Short(objects::TlsSlot(ctx, tls::kGameTimeGlobals) + 4) * 20)
         return 0;
-    // Is behaviour 82 anywhere in what it is doing? -1 means no
-    return int16_t(uint16_t(Call(ctx, base, sub_820AE5E0, ctx.r3.u32, behaviors::kRetreat))) == -1 ? 1u : 0u;
+    // Is behavior 82 anywhere in what it is doing? -1 means no
+    return int16_t(uint16_t(Call(ctx, base, actor_find_behavior_depth, ctx.r3.u32, behaviors::kRetreat))) == -1 ? 1u : 0u;
 })
 
-// Gives the kind of weapon an actor's unit holds, as a place in a table of 60 names.
+// Gives the posture of an actor, if it is one of 60 that the game has in a table: behind a corner, sitting injured at a wall, playing cards,
+// asleep.. ("corner_cover_left", "act_injured_sit_wall", "act_cards").
 //   In:  r3 actor handle
-//   Out: r3 = the place; 0 when it isn't in the table or there is no unit
+//   Out: r3 = its number in the table; 0 when it isn't there or there is no unit
 // (name unconfirmed)
-H3_REPLACE_INT(820B3838, actor_weapon_class_get, {
-    constexpr uint32_t kClasses = 0x820239E0;  // a table with 20 bytes for each entry
-    // Without a unit there is no weapon
+H3_REPLACE_INT(820B3838, actor_get_posture, {
+    constexpr uint32_t kPostures = 0x820239E0;  // the table: 20 bytes for each {.., +4 the name, ..}
+    // Without a unit there is no posture
     uint32_t unit = Load32(Actor(ctx) + 20), found = 0;
     if (unit == kNone)
         return 0;
-    // Ask for the names of the weapon it holds; the answer goes to two places on the stack
+    // Ask how the unit stands: two names, which go to two places on the stack
     GuestFrame buffer(ctx, base, 16);
-    if ((Call(ctx, base, sub_820B38F0, unit, buffer.Address(0), buffer.Address(4)) & 0xFF) == 0)
+    if ((Call(ctx, base, object_get_attachment_pair, unit, buffer.Address(0), buffer.Address(4)) & 0xFF) == 0)
         return 0;
     uint32_t name = Load32(buffer.Address(0));
     // Look for the name. The original goes on to the end of the table, so the last match counts
     for (uint32_t i = 0; i < 60; i++)
-        if (Load32(kClasses + i * 20 + 4) == name)
+        if (Load32(kPostures + i * 20 + 4) == name)
             found = i;
     return found;
 })
@@ -194,13 +190,9 @@ H3_REPLACE_INT(820B4838, record_object_is_creature, {
     if (Load8(Header(ctx, object) + 3) == 12)
         return 1;
     // Go up while the object has the flag that says it is attached to something (+16)
-    for (uint32_t steps = 0; (Load32(Data(ctx, at) + 4) & 0x04000000) != 0; steps++)
-    {
+    constexpr uint32_t kIsAttached = 1 << 26;
+    while (at != kNone && (Load32(Data(ctx, at) + 4) & kIsAttached) != 0)
         at = Load32(Data(ctx, at) + 16);
-        if (at == kNone || steps > 256)
-            // The original would look up an object that isn't there. Let it do that itself
-            return std::nullopt;  // the original looks up the handle NONE
-    }
     return at != object && Load8(Header(ctx, at) + 3) == 12 ? 1u : 0u;
 })
 
@@ -230,18 +222,15 @@ H3_REPLACE_INT(820B56D0, unit_has_enemy_rider, {
     // The cursor over everyone in the vehicle is kept on the stack
     GuestFrame buffer(ctx, base, 80);
     uint32_t iterator = buffer.Address(0);
-    Call(ctx, base, sub_820A1CB8, iterator, unit);
-    for (uint32_t steps = 0; (Call(ctx, base, sub_820A1D78, iterator) & 0xFF) != 0; steps++)
+    Call(ctx, base, vehicle_passenger_iterator_new, iterator, unit);
+    while ((Call(ctx, base, object_passenger_iterator_next, iterator) & 0xFF) != 0)
     {
-        // More riders than any vehicle has: let the original function handle it
-        if (steps > 256)
-            return std::nullopt;
         // Only units controlled by an actor or a player count
         uint32_t rider = Data(ctx, Load32(iterator + 16));
         if (Load32(rider + 364) == kNone && Load32(rider + 380) == kNone)
             continue;
         // And only when their team is an enemy
-        if ((Call(ctx, base, sub_8209C9F8, Load32(rider + 376), team) & 0xFF) == 0)
+        if ((Call(ctx, base, teams_are_enemies, Load32(rider + 376), team) & 0xFF) == 0)
             continue;
         // Look the seat up in the vehicle's tag (228 bytes each)
         uint32_t vehicle = objects::RawTagAddress(Load32(Data(ctx, Load32(iterator + 12))));
@@ -263,12 +252,9 @@ H3_REPLACE_INT(820B5D30, unit_rider_in_seat, {
     // +12 is the first object attached to the vehicle, and +8 of each the next one
     uint32_t rider = Load32(Data(ctx, ctx.r3.u32) + 12);
     int32_t seat = int16_t(uint16_t(ctx.r4.u32));
-    for (uint32_t steps = 0; rider != kNone; steps++)
+    while (rider != kNone)
     {
         uint32_t data = Data(ctx, rider);
-        // A list this long must go around in a circle: let the original function handle it
-        if (steps > 0x1000)
-            return std::nullopt;
         // A unit (4099 has the bits of all unit types), and in this seat
         if ((objects::ShiftBit(uint32_t(Byte(data + 154))) & kUnitKinds) != 0 && Short(data + 582) == seat)
             break;
@@ -297,26 +283,26 @@ H3_REPLACE_INT(820B66F8, actor_firing_point_flags_get, {
     return upper << 10 | objects::ShiftBit(uint32_t(Short(actor + 770)));
 })
 
-// Gives the definition of one of the behaviours an actor is in.
-// An actor's behaviours are nested, up to 8 deep: "fight" may contain "take cover", which contains "go there".
+// Gives the definition of one of the behaviors an actor is in.
+// An actor's behaviors are nested, up to 8 deep: "fight" may contain "take cover", which contains "go there".
 //   In:  r3 the actor's data; r4 how deep (0 to 7)
 //   Out: r3 = the definition's address, or 0
 // (name unconfirmed)
 H3_REPLACE_INT(820B6B68, actor_behavior_definition_at, {
-    // Each behaviour has 12 bytes in the table, starting with its definition's address
+    // Each behavior has 12 bytes in the table, starting with its definition's address
     int32_t type = BehaviorAt(ctx.r3.u32, int16_t(uint16_t(ctx.r4.u32)));
-    return type >= 0 && type < kBehaviorCount ? Load32(kBehaviors + uint32_t(type) * 12) : 0u;
+    return type >= 0 && type < kBehaviorCount ? Load32(kBehaviorTable + uint32_t(type) * 12) : 0u;
 })
 
-// Finds at what depth a behaviour would start: just below the one it belongs under.
-//   In:  r3 the actor's data; r4 the depth now; r5 the behaviour
+// Finds at what depth a behavior would start: just below the one it belongs under.
+//   In:  r3 the actor's data; r4 the depth now; r5 the behavior
 //   Out: r3 = the depth, or -1 when that is too deep
 // (name unconfirmed)
 H3_REPLACE_INT(820B7250, actor_behavior_level_for, {
     uint32_t actor = ctx.r3.u32;
-    // The definition says which behaviour it belongs under (+32), or -1 for any
+    // The definition says which behavior it belongs under (+32), or -1 for any
     int32_t type = int16_t(uint16_t(ctx.r5.u32)), level = int16_t(uint16_t(ctx.r4.u32));
-    int32_t parent = Short(Load32(kBehaviors + uint32_t(type * 12)) + 32);
+    int32_t parent = Short(Load32(kBehaviorTable + uint32_t(type * 12)) + 32);
     if (parent != -1)
     {
         // Go up until that one, or the outermost one (4), is found
@@ -339,11 +325,8 @@ H3_REPLACE_INT(820BA938, bsp2d_find_leaf, {
     ppc::FlushModeOff flushModeOff(ctx);
     uint32_t nodes = Load32(ctx.r3.u32 + 4), point = ctx.r4.u32, node = ctx.r5.u32;
     // Bit 15 marks an area; everything else is a line
-    for (uint32_t steps = 0; (node & 0x8000) == 0; steps++)
+    while ((node & 0x8000) == 0)
     {
-        // More steps than there can be lines: let the original function handle it
-        if (steps > 0x10000)
-            return std::nullopt;
         // Each line is 16 bytes: a, b and c, then what comes on either side
         uint32_t at = nodes + ((node << 4) & 0x0007FFF0);
         // a*x + b*y - c is negative on one side of the line and positive on the other
@@ -364,7 +347,7 @@ H3_REPLACE_FLOAT(820BB210, vector2d_angle_between, {
     uint32_t from = ctx.r3.u32, to = ctx.r4.u32;
     // The dot product is the cosine of the angle. Rounding can push it past 1, so keep it within -1 to 1
     ctx.f1.f64 = Cosine(Single(Real(from) * Real(to) + Single(Real(to + 4) * Real(from + 4))));
-    Call(ctx, base, sub_8209B148, from);
+    Call(ctx, base, game_acos);
     double angle = Single(ctx.f1.f64);
     // The 2D cross product tells which way round it is
     double cross = Single(Real(to + 4) * Real(from) - Single(Real(to) * Real(from + 4)));
@@ -390,24 +373,24 @@ H3_REPLACE_FLOAT(820BB2A8, vector3d_angle_between_any, {
     // can be worked out without a root
     double dot = Single(Real(a + 4) * Real(b + 4) + Single(Real(a) * Real(b) + Single(Real(a + 8) * Real(b + 8))));
     ctx.f1.f64 = Cosine(Single(Single(Single(dot / lengths) * dot) * 2.0 - 1.0));
-    Call(ctx, base, sub_8209B148, a);
+    Call(ctx, base, game_acos);
     // So take half of it. An angle above a quarter turn (dot below 0) comes out as pi minus itself
     double angle = Single(Single(ctx.f1.f64) * 0.5);
     return float(dot < 0.0 ? Single(Real(0x8274B814) - angle) : angle);  // half a turn, pi
 })
 
-// Tells whether an actor is free to go somewhere else.
+// Tells whether an actor should lower its weapon now.
 //   In:  r3 actor handle
-//   Out: r3 = 1 when it was told to (+1560, or +1662), or when nothing holds it and it isn't in heavy combat
+//   Out: r3 = 1 when it was told to (+1560, or +1662), or when it needn't hold it up and it isn't in heavy combat
 // (name unconfirmed)
-H3_REPLACE_INT(820BF180, actor_may_leave_cover, {
+H3_REPLACE_INT(820BF180, actor_should_lower_weapon, {
     uint32_t actor = Actor(ctx);
     if (Load8(actor + 1560) != 0)
         return 1;
-    // Three reasons to stay
+    // Three reasons to hold it up: a script wants it (+829), it aims at something, or it was told to
     if (Load8(actor + 829) != 0 || Load8(actor + 1636) != 0 || Load8(actor + 1663) != 0)
-        // Combat states go up with the danger; 6 and higher is heavy combat
         return 0;
+    // Combat states go up with the danger; 6 and higher is heavy combat
     return Load8(actor + 1662) != 0 || Short(actor + 770) < 6 ? 1u : 0u;
 })
 
@@ -427,14 +410,11 @@ H3_REPLACE_INT(820BF508, prop_reference_get_state, {
 //   Out: r3 = the name (its number in the game's list of names), or NONE
 // (name unconfirmed)
 H3_REPLACE_INT(820BF570, unit_get_overlay_animation_name, {
-    constexpr uint32_t kBoards = 0x8279D458;  // the three mixing boards, 300 bytes each; see types/mixing_boards.h
     // +336 says where in the object's data its animation state is, and +116 of that which of the three mixing boards it has
     uint32_t data = Data(ctx, ctx.r3.u32), state = data + uint32_t(Short(data + 336)), kind = Load32(state + 116);
-    // Another kind would make the original read from address 0. Let it do that itself
-    if (kind > 2)
-        return std::nullopt;  // the original reads through null
-    // Each kind keeps it somewhere else; a table says where
-    uint32_t overlay = state + Load32(kBoards + kind * 300 + 28);
+    // Each kind keeps it somewhere else; a table says where (300 bytes for each kind). There are no other kinds; for them the
+    // original would read from address 0 on, and so do we
+    uint32_t overlay = state + Load32((kind <= 2 ? kMixingBoards + kind * 300 : 0) + 28);
     return Load8(overlay + 193) != 0 && Load32(overlay + 176) != kNone && Load16(overlay + 186) < 0x8000 ? Load32(overlay + 180)
                                                                                                        : kNone;
 })
@@ -445,13 +425,13 @@ H3_REPLACE_INT(820BF570, unit_get_overlay_animation_name, {
 // (name from the game's own list of behaviors: "combat")
 H3_REPLACE_INT(820BF608, behavior_combat_check, { return TargetIsKind1(ctx) ? uint32_t(-2) : kNone; })
 
-// The same as behavior_combat_check, used by another behaviour.
+// The same as behavior_combat_check, used by another behavior.
 // (name from the game's own list of behaviors: "engage")
 H3_REPLACE_INT(820BF770, behavior_engage_check, { return TargetIsKind1(ctx) ? uint32_t(-2) : kNone; })
 
 // Tells whether an actor's command script (orders from the level's designers) is in a certain state.
 //   In:  r3 actor handle; r5 address of the state wanted, or 0 for state 0
-//   Out: r3 = 3 (a high wish for this behaviour), or 0
+//   Out: r3 = 3 (a high wish for this behavior), or 0
 // (name from the game's own list of behaviors: "obey")
 H3_REPLACE_INT(820BF678, behavior_obey_wants, {
     // +2692 is the actor's command script; NONE means it has none

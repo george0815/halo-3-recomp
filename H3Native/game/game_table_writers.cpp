@@ -1,18 +1,20 @@
 // Three small lookups in tables.
 //
-// These versions keep what they want to change in "stores", and it is written at the end.
 // H3Native/README.md explains how to read these functions; names are guesses.
 
-#include "cseries/store_overlay.h"
-#include "objects/object_reads.h"
+#include "objects/call_helpers.h"
 #include "replace.h"
+#include "types/variables_drawing.h"
 
 #include <cstdint>
-#include <optional>
 
 namespace
 {
-    namespace objects = h3::native::objects;
+    using namespace h3::native;
+    using namespace h3::native::objects::call_helpers;
+    using objects::Load16;
+    using objects::Load32;
+    using namespace h3::native::vars;
 
     constexpr uint32_t kIndexTables = 0x8202861C;  // three tables; the numbers in the first are places in the next one
     constexpr uint32_t kIndexedWords = 0x8273E708;  // a table of numbers
@@ -23,26 +25,26 @@ namespace
 //        r4 slot; r5 where to put how much; r6 where to put 1 there is something
 //   Out: r3 = 1, or 0 when nothing is wanted
 // (name unconfirmed)
-H3_REPLACE_STORES(8221B6F8, slot_get_pending_range, {
-    uint32_t owner = ctx.r3.u32, slot = ctx.r4.u32;
+H3_REPLACE_INT(8221B6F8, slot_get_pending_range, {
+    const uint32_t owner = ctx.r3.u32, slot = ctx.r4.u32;
     // (16 bytes for each slot)
-    uint32_t entry = owner + (slot << 4);
-    if (objects::Load32(entry + 56) == 0)
+    const uint32_t entry = owner + (slot << 4);
+    if (Load32(entry + 56) == 0)
         return 0;
     // Something else is wanted: there is nothing to read here
-    if (objects::Load32(entry + 60) != 0)
+    if (Load32(entry + 60) != 0)
     {
-        stores.Store8(ctx.r6.u32, 0);
+        Store8(ctx.r6.u32, 0);
         return 1;
     }
     // As much as is wanted, but not more than there is
-    uint32_t limit = objects::Load32(owner + ((slot + 4) << 4));
-    uint32_t available = objects::Load32(owner + 12) - objects::Load32(owner + slot * 20 + 24) + objects::Load32(owner + 8);
+    const uint32_t limit = Load32(owner + ((slot + 4) << 4));
+    uint32_t available = Load32(owner + 12) - Load32(owner + slot * 20 + 24) + Load32(owner + 8);
     if (!(limit > available))
         available = limit;
     // Tell how much, and that there is something
-    stores.Store32(ctx.r5.u32, available);
-    stores.Store8(ctx.r6.u32, 1);
+    Store32(ctx.r5.u32, available);
+    Store8(ctx.r6.u32, 1);
     return 1;
 })
 
@@ -54,23 +56,23 @@ H3_REPLACE_STORES(8221B6F8, slot_get_pending_range, {
 //        "h_kill", or none. Each of the three can be 0: not wanted
 //   Out: r3 as it came
 // (name unconfirmed)
-H3_REPLACE_STORES(82396BB8, ping_get_animation_names, {
+H3_REPLACE_INT(82396BB8, ping_get_animation_names, {
     // 4 bytes for each entry. The first two numbers are in tables of their own, 8 entries each
-    uint32_t offset = uint32_t(int32_t(int16_t(uint16_t(ctx.r3.u32)))) << 2;
+    const uint32_t offset = uint32_t(int32_t(int16_t(uint16_t(ctx.r3.u32)))) << 2;
     if (ctx.r4.u32 != 0)
-        stores.Store32(ctx.r4.u32, objects::Load32(kIndexTables + 32 + offset));
+        Store32(ctx.r4.u32, Load32(kIndexTables + 32 + offset));
     if (ctx.r5.u32 != 0)
-        stores.Store32(ctx.r5.u32, objects::Load32(kIndexTables + 64 + offset));
+        Store32(ctx.r5.u32, Load32(kIndexTables + 64 + offset));
     if (ctx.r6.u32 == 0)
         return ctx.r3.u32;
     // The third one goes over another table, or there is none
-    int32_t j = int16_t(uint16_t(objects::Load32(kIndexTables + offset)));
+    const int32_t j = int16_t(uint16_t(Load32(kIndexTables + offset)));
     if (j == -1)
     {
-        stores.Store32(ctx.r6.u32, objects::kNone);
+        Store32(ctx.r6.u32, kNone);
         return ctx.r3.u32;
     }
-    stores.Store32(ctx.r6.u32, objects::Load32(kIndexedWords + (uint32_t(j) << 2)));
+    Store32(ctx.r6.u32, Load32(kIndexedWords + (uint32_t(j) << 2)));
     return ctx.r3.u32;
 })
 
@@ -79,43 +81,38 @@ H3_REPLACE_STORES(82396BB8, ping_get_animation_names, {
 //   In:  r3 and r4 the two numbers; r5 where to put what was found
 //   Out: r3 = 1 or 0
 // (name unconfirmed)
-H3_REPLACE_STORES(821571B0, keyed_word_table_find, {
-    constexpr uint32_t kTables = 0x82A18D30;  // hash tables, one for each thread
+H3_REPLACE_INT(821571B0, keyed_word_table_find, {
     constexpr uint32_t kTableBytes = 50196;
-    constexpr uint32_t kMaxChain = 0x10000;
-    h3::native::cseries::StoreOverlay memory(stores);
-    uint32_t sp = ctx.r1.u32;
-    // What the original function leaves on the stack
-    memory.Store32(sp - 8, uint32_t(ctx.lr));
-    memory.Store32(sp - 24, uint32_t(ctx.r30.u64 >> 32));
-    memory.Store32(sp - 20, ctx.r30.u32);
-    memory.Store32(sp - 16, uint32_t(ctx.r31.u64 >> 32));
-    memory.Store32(sp - 12, ctx.r31.u32);
-    memory.Store32(sp - 112, sp);
+    const uint32_t sp = ctx.r1.u32;
+    // The original leaves this on the stack too
+    Store32(sp - 8, uint32_t(ctx.lr));
+    Store32(sp - 24, uint32_t(ctx.r30.u64 >> 32));
+    Store32(sp - 20, ctx.r30.u32);
+    Store32(sp - 16, uint32_t(ctx.r31.u64 >> 32));
+    Store32(sp - 12, ctx.r31.u32);
+    Store32(sp - 112, sp);
     // There is one table for each thread
-    uint32_t index = memory.Load32(memory.Load32(ctx.r13.u32) + 116);
-    uint32_t table = index * kTableBytes + kTables - 0x10000 + 31740;
-    uint32_t key = ((ctx.r3.u32 << 12) | ctx.r4.u32) & 0xFFFF;
-    int32_t mask = int16_t(memory.Load16(table + 33794));
+    const uint32_t index = Load32(Load32(ctx.r13.u32) + 116);
+    const uint32_t table = index * kTableBytes + kSearchNotes - 0x10000 + 31740;
+    const uint32_t key = ((ctx.r3.u32 << 12) | ctx.r4.u32) & 0xFFFF;
+    const int32_t mask = int16_t(Load16(table + 33794));
     // The formula
-    int32_t bucket = int16_t(uint16_t(ctx.r4.u32 * 3307 + ctx.r3.u32 * 3)) & mask;
-    int32_t node = int16_t(memory.Load16(table + (uint32_t(bucket) << 1)));
+    const int32_t bucket = int16_t(uint16_t(ctx.r4.u32 * 3307 + ctx.r3.u32 * 3)) & mask;
+    int32_t node = int16_t(Load16(table + (uint32_t(bucket) << 1)));
     uint32_t found = 0;
-    for (uint32_t steps = 0; node != -1; steps++)
+    while (node != -1)
     {
-        if (steps > kMaxChain)
-            return std::nullopt;
-        uint32_t at = (uint32_t(node) << 3) + table;
+        const uint32_t at = (uint32_t(node) << 3) + table;
         // Go along the list until both numbers are right
-        if (memory.Load16(at + 1028) == key)
+        if (Load16(at + 1028) == key)
         {
             found = ((uint32_t(node) + 128) << 3) + table;
             break;
         }
-        node = int16_t(memory.Load16(at + 1030));
+        node = int16_t(Load16(at + 1030));
     }
     if (found == 0)
         return 0u;
-    memory.Store32(ctx.r5.u32, memory.Load32(found));
+    Store32(ctx.r5.u32, Load32(found));
     return 1u;
 })

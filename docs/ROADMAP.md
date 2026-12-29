@@ -218,6 +218,12 @@ The work goes in two stages per subsystem:
 Order: leaves before callers, data owners before data users, and the
 subsystems with the best references first.
 
+**The first stage is done** (2026-12-29): every function of Halo 3's own
+code is decompiled in place, 15,628 functions, 75.5 % of the code bytes.
+What still runs recompiled are libraries that Bungie didn't write (6.8). The
+second stage, native data, begins with milestone B. How the functions are
+checked: [Native port](NATIVE_PORT_STATUS.html).
+
 ### 6.0 Infrastructure (before replacing anything)
 - [x] Symbol database: `private/re/symbols.csv` built by
       `tools/re/naming/build_symbols.py`, applied to the Ghidra project
@@ -289,18 +295,15 @@ subsystems with the best references first.
       different menu lengths: every level tick identical (688,000 ticks),
       and the references were recorded again from these runs. Next: use
       the unmasked references for regressions, with the replacements on
-- [~] Film library: a few films per mission covering combat, vehicles,
-      cutscenes and multiplayer variants, played headless at maximum
-      speed in CI-style batch runs (`tools/films/run_film.sh`; masks and
-      reference checksums per film). So far one film per campaign mission
-      and one multiplayer film (Oddball, recorded with the 60 Hz fixes;
-      `tools/films/README.md`). Film tests wait for sounds being read
-      from disk and hold the sound groups' fades until the level starts,
-      so the loading speed no longer matters. **All nine campaign films
-      play the same with the replacements on and off** (2026-12-25:
-      683,259 ticks compared, no mask, 0 differ), and again on 2026-12-28
-      with pictures; the reference checksums are from those runs. To do:
-      more films per mission
+- [x] Film library: one film per campaign mission and one multiplayer film
+      (Oddball, recorded with the 60 Hz fixes), played by a script
+      (`tools/films/run_film.sh`, `run_library.sh`; `tools/films/README.md`).
+      Film tests wait for sounds being read from disk and hold the sound
+      groups' fades until the level starts, so the loading speed doesn't
+      matter. With all replacements on, the films of
+      Tsavo Highway, Floodgate, Cortana and Sierra 117 play exactly like the
+      originals (2026-12-29); the others are compared next. More films (multiplayer, Forge, more of each mission)
+      come with milestone B
 - [x] Function-level traces (2026-11-26): a recording build
       (`-DH3_RECORD_CALLS=ON`) saves guest memory at a few ticks per film
       and every function's distinct calls in those ticks
@@ -310,44 +313,47 @@ subsystems with the best references first.
       instead of hours), so a mismatch points at the exact call. This is
       the check while porting; the film library is the check for a
       finished subsystem
-- [~] Differential mode: run both versions of a function on copies of
-      the state and compare (for pure and nearly pure functions). Started:
-      `H3_CHECK_NATIVE` runs both on every call and compares results and
-      stores, `H3_NATIVE_SHADOW` runs the replacement on a copy
-- [~] Rendering checks: frame captures (`H3_GPU_CAPTURE`, snapshots)
-      compared image by image against the oracle for render-side work.
-      `tools/films/compare_frames.py` compares two runs' pictures at the
-      same level times; film tests that take pictures compile shaders
-      when they are needed, because draws left out while shaders compile
-      in the background changed the pictures. Reference pictures for all
-      ten films since 2026-12-28 (one every ten seconds of game time,
-      every second for Oddball); `run_library.sh` compares them. With the
-      replacements on and off 1,190 of 1,192 are identical, and two differ
-      by at most 3 of 255 in under 0.03% of the pixels. The pictures found
-      what the checksums can't: GPU particles that went wrong at random
-      (a buffer used again too early, `gpu/renderer/memexport.cpp`) and
-      two icons that a replacement had lost
+- [x] Differential mode: run both versions of a function and compare. A test
+      program gives both the same made-up inputs, and compares the answers,
+      everything they write and every call they make; it notes which ways
+      through the original were taken and looks for inputs that lead into
+      the others. Nearly every replacement has a result; where a
+      difference is left, it was read by hand (`tools/twin`). `H3_LIVE_CHECK` compares them on the calls of the
+      running game
+- [x] Rendering checks: pictures at the same moments of a film, with the
+      replacements on and off (`tools/films/compare_frames.py`; one every ten
+      seconds of game time, every second for Oddball). Film tests that take
+      pictures compile shaders when they are needed, because draws left out
+      while shaders compile in the background changed the pictures. The
+      pictures found what the checksums can't: GPU particles that went wrong
+      at random (a buffer used again too early,
+      `gpu/renderer/memexport.cpp`), two icons and a light in cutscenes that
+      replacements had lost. Single draws can be compared as well
+      (`H3_GPU_CAPTURE`)
 
 ### 6.2 Foundations (cseries and engine core)
 The library layer everything else uses; small, well-specified functions,
 the first real decompilation and where the conventions get settled.
-- [ ] cseries: memory (heaps, pools), strings, `csprintf`-style
+All decompiled in place; host data layout comes with milestone B.
+- [x] cseries: memory (heaps, pools), strings, `csprintf`-style
       formatting, math and vector helpers, real/int conversions, bit
       vectors, CRC/hashes, random numbers (deterministic: films depend on
       them)
-- [ ] Data structures: data arrays (datum handles: index + salt), linked
+- [x] Data structures: data arrays (datum handles: index + salt), linked
       lists, hash tables, bitstreams (also used by networking and films)
-- [ ] Engine core: game time (`game_time_*`), the main loop
+- [x] Engine core: game time (`game_time_*`), the main loop
       (`main_loop`, already mapped), game state allocation and the
       per-tick state copy (`hooks/block_copy.cpp` folds into this),
       threads and synchronization wrappers
-- [ ] CRT and XAPI pieces the game calls (memset/memcpy/strings, fibers):
-      host equivalents
+- [~] CRT and XAPI pieces the game calls (memset/memcpy/strings, fibers):
+      host equivalents. Done for copying, clearing and comparing memory,
+      texts and numbers; the rest of the C library is still recompiled
+      (6.8)
 
 ### 6.3 Content: cache files, tags and resources
 Best references (H3EK tag definitions, ElDorito's cache structures,
 `halo3_tag_test.exe`), self-contained, and everything else reads tags.
-- [~] Cache file header, section and partition layout; map loading and
+- [x] Cache file header, section and partition layout; map loading and
       the tag index (`tag_get`, group tags). Native reader
       `H3Native/cache/cache_file.h` (header, sections, partitions, string
       ids, tag names, groups, tags, global tags; `tools/h3tags`
@@ -355,10 +361,9 @@ Best references (H3EK tag definitions, ElDorito's cache structures,
       (`H3_CHECK_TAGS=1`). `tag_get` (sub_82087AF0) decompiled in place
       (`H3Native/tags/tags.cpp`; `H3_CHECK_NATIVE=1` runs both, Sierra
       film identical). Tag load and unload decompiled in place
-      (`H3Native/cache/cache_file_tags.cpp`; header read and checks, I/O,
-      SHA-1/RSA still recompiled, called through `H3Native/guest_call.h`):
-      everything they publish is byte-identical to the originals'. Left:
-      the header read/verify and cache file I/O underneath
+      (`H3Native/cache/cache_file_tags.cpp`): everything they publish is
+      byte-identical to the originals'. Since then the header's checks and
+      the reading of the files underneath, too
 - [x] Tag layouts as typed C++ structures for every group the game reads
       (`tools/tagdefs`): H3EK's definitions (MCC layout) merged with
       Assembly's 360 plugins where MCC changed them (314 structs);
@@ -366,9 +371,9 @@ Best references (H3EK tag definitions, ElDorito's cache structures,
       (`H3Native/tags/generated/tag_layouts.h`, generated locally).
       Validated on 12 retail maps: everything reads back consistently
       (block counts and addresses, tag references, string ids)
-- [ ] Resource system (sound, bitmap, geometry, animation resources);
+- [x] Resource system (sound, bitmap, geometry, animation resources);
       streaming and the I/O paths (DVD/HDD cache partitions)
-- [ ] Strings (unicode string lists, localization), fonts
+- [x] Strings (unicode string lists, localization), fonts
 - [x] **Native milestone A** (2026-10-15): tags loaded into host-layout
       structures, converted once at load (`H3Native/tags/tag_cache.h`:
       whole map after the decompiled tag load, ~25 ms, lock-free reads,
@@ -378,32 +383,27 @@ Best references (H3EK tag definitions, ElDorito's cache structures,
       (`H3Native/replace.h`: `H3_REPLACE_INT/FLOAT`, `H3_ORIGINAL`,
       `H3_CHECK_NATIVE`); recompiled readers keep the guest copy (no tag
       bytes changed by the game in mainmenu/Sierra 117)
-- [~] Port the ~1,590 functions that read tags inline: 368 done
-      (2026-11-30), all verified by call replay (`H3_REPLACE_*`; progress
-      in [Native port](NATIVE_PORT_STATUS.html)). Every unported reader
-      with recorded calls also writes game state, so the rest are ported
-      by subsystem with 6.4+, or after new recordings (readers with no
-      recorded calls, many multiplayer)
-- [ ] The tag load's helpers: header read/verify, cache file I/O, SHA-1/RSA
+- [x] The ~1,590 functions that read tags inline, and the tag load's helpers
 
 ### 6.4 Simulation
 The core gameplay; the largest share of the code. Films keep it honest.
-- [ ] Scenario and zone sets, BSP and structure data, PVS
-- [ ] Objects: object types, creation/deletion, attachments, the object
+All decompiled in place; milestone B is what is left.
+- [x] Scenario and zone sets, BSP and structure data, PVS
+- [x] Objects: object types, creation/deletion, attachments, the object
       update loop; then items, weapons, projectiles, equipment, units,
       bipeds, vehicles, devices, scenery, crates
-- [ ] Damage, effects (gameplay side), impacts
-- [ ] Physics glue: collision queries, the game's use of Havok (see 6.8)
-- [ ] Animation: animation graphs, playback, interpolation
-- [ ] AI: actors, squads, behaviors, perception, pathfinding, flocks,
+- [x] Damage, effects (gameplay side), impacts
+- [x] Physics glue: collision queries, the game's use of Havok (see 6.8)
+- [x] Animation: animation graphs, playback, interpolation
+- [x] AI: actors, squads, behaviors, perception, pathfinding, flocks,
       command scripts (`cs_*`)
-- [ ] HaloScript: the compiler-free runtime (threads, evaluation, the
+- [x] HaloScript: the compiler-free runtime (threads, evaluation, the
       ~1,470 functions' handlers, already named), recordings
-- [ ] Game engines and campaign: game_engine (variants, scoring,
+- [x] Game engines and campaign: game_engine (variants, scoring,
       respawns), campaign progress, checkpoints and revert, saved films
-- [ ] Players, cameras, controls (the input side of units), cinematics
+- [x] Players, cameras, controls (the input side of units), cinematics
       (game side)
-- [ ] Simulation for networking (prediction, entity replication: needed
+- [x] Simulation for networking (prediction, entity replication: needed
       for films and splitscreen even offline)
 - [ ] **Native milestone B**: game state in host layout (the 4 MB game
       state block, data arrays, object memory); checkpoints/films save
@@ -413,7 +413,7 @@ The core gameplay; the largest share of the code. Films keep it honest.
 ### 6.5 Presentation: rendering
 Today rendering is emulated at the GPU level (PM4 commands, Xenos
 shaders, EDRAM). A native renderer replaces that from the top down.
-- [ ] Decompile the rasterizer layer (`rasterizer_*`, render methods,
+- [x] Decompile the rasterizer layer (`rasterizer_*`, render methods,
       lights, water, particles, decorators, screen effects, the frame's
       pass structure: G-buffer, lighting, transparents, post-processing)
       in place, still issuing D3D calls to the emulated device
@@ -431,10 +431,10 @@ shaders, EDRAM). A native renderer replaces that from the top down.
       targets, proper MSAA, high refresh rates, widescreen FOV, ultrawide
 
 ### 6.6 Presentation: interface, audio, input
-- [ ] UI: the GUI screen system, widgets, CHUD (HUD), menus, the main
-      menu scene; text and fonts
-- [ ] Audio: the sound system (mixer, classes, environments, dialogue,
-      music state); decode XMA (and Bink audio) natively through FFmpeg
+- [x] UI: the GUI screen system, widgets, CHUD (HUD), menus, the main
+      menu scene; text and fonts (decompiled in place)
+- [~] Audio: the sound system (mixer, classes, environments, dialogue,
+      music state) is decompiled in place. To do: decode XMA (and Bink audio) natively through FFmpeg
       without the emulated XMA hardware contexts and XAudio driver
 - [ ] Video: Bink playback (FFmpeg's Bink decoder, or a decompiled
       player) without the recompiled Bink library

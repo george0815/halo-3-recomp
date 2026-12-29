@@ -7,7 +7,6 @@
 #include "replace.h"
 
 #include <cstdint>
-#include <optional>
 
 namespace
 {
@@ -22,9 +21,6 @@ namespace
     constexpr uint32_t kTripleKeyEntries = 8;
     constexpr uint32_t kTripleKeyHomeCounts = 0x20004;  // (h + 0x10002) * 2
     constexpr uint32_t kTripleKeyHomes = 0x24004;       // (slot + 0x12002) * 2
-
-    // Longest per-slot list / property list the replacements walk.
-    constexpr int32_t kMaxEntries = 1 << 20;
 }
 
 // Finds the place of an entry that is known by three numbers. The three numbers are mixed into one of 8192 "home"
@@ -88,9 +84,7 @@ H3_REPLACE_INT(8208DBD0, slot_list_find_last, {
     int32_t i = int32_t(Load32(lists + (slot + 52) * 4)) - 1;
     if (i < 0)
         return 0;
-    // A count this big can't be real: let the original function handle it
-    if (i >= kMaxEntries)
-        return std::nullopt;
+
     // Every list has room for 10 entries, so list number `slot` starts at 10 * slot
     uint32_t base = slot * 10;
     for (; i >= 0; i--)
@@ -112,8 +106,6 @@ H3_REPLACE_INT(820FE330, havok_body_get_object, {
     uint32_t owner = ctx.r3.u32;
     // How many properties the body has
     int32_t count = int32_t(Load32(owner + 80));
-    if (count >= kMaxEntries)
-        return std::nullopt;
     // Look for property 0x2001. Each one is 16 bytes: its number, then at +8 a 64-bit value
     uint32_t list = Load32(owner + 76);
     uint32_t value = 0;
@@ -139,8 +131,6 @@ H3_REPLACE_INT64(82104E40, havok_body_get_index, {
     uint32_t owner = ctx.r3.u32;
     // How many properties the body has
     int32_t count = int32_t(Load32(owner + 80));
-    if (count >= kMaxEntries)
-        return std::nullopt;
     // Look for property 0x2002. Each one is 16 bytes: its number, then at +8 a 64-bit value
     uint32_t list = Load32(owner + 76);
     for (int32_t i = 0; i < count; i++)

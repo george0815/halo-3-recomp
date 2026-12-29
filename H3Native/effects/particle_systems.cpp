@@ -12,11 +12,13 @@
 #include "memory.h"
 #include "replace.h"
 #include "tags/tag_cache.h"
+#include "types/variables_drawing.h"
 
 #include <cstring>
 
 namespace
 {
+    using namespace h3::native::vars;
     namespace host = h3::native::tags::host;
     using h3::GuestRef;
     constexpr uint32_t kNone = 0xFFFFFFFF;
@@ -83,7 +85,6 @@ H3_REPLACE_INT(82145528, particle_system_get_particle, {
 H3_REPLACE_FLOAT(822B63D0, particle_system_get_lod_fade, {
     constexpr uint32_t kOne = 0x820221FC;            // read-only real: 1.0
     constexpr uint32_t kZero = 0x8202251C;           // read-only real: 0.0
-    constexpr uint32_t kSplitscreenLodScale = 0x82744484;  // real
     constexpr uint16_t kLodAlwaysOne = 1u << 2;
     constexpr uint16_t kLodSameInSplitscreen = 1u << 3;
     const host::particle_system_definition_block_new* definition = SystemDefinition(ctx.r3.u32);
@@ -98,7 +99,7 @@ H3_REPLACE_FLOAT(822B63D0, particle_system_get_lod_fade, {
     double distance = ctx.f1.f64;
     // With a split screen there is more to draw: let them go sooner
     if (!(flags & kLodSameInSplitscreen))
-        distance = double(float(double(LoadFloat(kSplitscreenLodScale)) * distance));
+        distance = double(float(double(LoadFloat(kParticleDistanceScale)) * distance));
     // Too near
     double in = definition->lod_in_distance;
     if (!(distance > in))

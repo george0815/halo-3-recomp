@@ -50,7 +50,7 @@ namespace
 }
 
 // object_cause_damage(r3 damage data, r4 object index, r5 node, ...).
-PPC_FUNC_IMPL(__imp__sub_820F43C8);
+PPC_EXTERN_FUNC(h3_game_sub_820F43C8);  // the native behind this hook
 PPC_FUNC(sub_820F43C8)
 {
     static const bool enabled = h3::EnvFlag("H3_LOG_DAMAGE");
@@ -74,5 +74,5 @@ PPC_FUNC(sub_820F43C8)
             fprintf(stderr, "\n");
         }
     }
-    __imp__sub_820F43C8(ctx, base);
+    h3_game_sub_820F43C8(ctx, base);
 }

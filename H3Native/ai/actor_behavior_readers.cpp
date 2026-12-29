@@ -20,20 +20,19 @@
 #include "types/behavior_names.h"
 
 #include <cstdint>
-#include <optional>
 
-PPC_EXTERN_FUNC(sub_820C82C0);  // actor_slot_iterator_next
+H3_GAME_FUNCTION(820C82C0, actor_slot_iterator_next);
 
 namespace
 {
-    namespace behaviors = h3::native::behaviors;  // the numbers of what AI characters do
     namespace objects = h3::native::objects;
-    namespace tls = h3::native::game::tls;
-    using h3::native::Call;
-    using h3::native::GuestFrame;
     using objects::Load16;
     using objects::Load32;
     using objects::Load8;
+    namespace behaviors = h3::native::behaviors;  // the numbers of what AI characters do
+    namespace tls = h3::native::game::tls;
+    using h3::native::Call;
+    using h3::native::GuestFrame;
 
     constexpr uint32_t kNone = 0xFFFFFFFF;
 
@@ -60,7 +59,7 @@ namespace
     {
         // The lower 16 bits of a handle are the index; << 8 multiplies it by the size of a record, 256
         uint32_t known = Load32(reference + 20);
-        return known == kNone ? 0 : Load32(objects::TlsSlot(ctx, 360) + 68) + ((known << 8) & 0x00FFFF00);
+        return known == kNone ? 0 : Load32(objects::TlsSlot(ctx, tls::kTrackings) + 68) + ((known << 8) & 0x00FFFF00);
     }
     // The actor's target (+1196), as its prop reference, 0 without one.
     uint32_t Target(const PPCContext& ctx)
@@ -137,7 +136,7 @@ H3_REPLACE_INT(82541688, behavior_vehicle_flip_wants, {
     h3::GuestRef<uint16_t>(buffer.Address(6)) = behaviors::kVehicleFlip;
     h3::GuestRef<uint8_t>(buffer.Address(8)) = 0;
     // One step is enough: we only want to know whether there is any
-    return Call(ctx, base, sub_820C82C0, buffer.Address(0)) != 0 ? 3u : 0u;
+    return Call(ctx, base, actor_slot_iterator_next, buffer.Address(0)) != 0 ? 3u : 0u;
 })
 
 // Whether an actor is stuck: it has failed to get somewhere more than five times.
@@ -151,11 +150,8 @@ H3_REPLACE_INT(82547390, behavior_cure_isolation_wants, { return Short(Actor(ctx
 //   Out: r3 = -2 (go on) or -1 (over: another behavior is chosen)
 // (name from the game's own list of behaviors: "posture")
 H3_REPLACE_INT(82547E50, behavior_posture_check, {
-    uint32_t unit = Load32(Actor(ctx) + 20);
-    // Can't be right: let the original function handle it
-    if (unit == kNone)
-        return std::nullopt;
-    return BipedState(Data(ctx, unit)) == 9 ? kGoOn : kDone;
+    // (An actor with a posture always has a body, so nothing asks for that)
+    return BipedState(Data(ctx, Load32(Actor(ctx) + 20))) == 9 ? kGoOn : kDone;
 })
 
 // Whether something is in the list of a squad. The list is linked: each entry has the handle of the next one.
@@ -163,18 +159,10 @@ H3_REPLACE_INT(82547E50, behavior_posture_check, {
 //   Out: r3 = 1 when it is there, else 0
 // (name unconfirmed)
 H3_REPLACE_INT(8254E998, record_has_prop, {
-    // The first entry
-    uint32_t entry = Load32(Element(ctx, 132, ctx.r3.u32, 176) + 112);
-    for (uint32_t steps = 0; entry != kNone; steps++)
-    {
+    // From the first entry on to the next one; each has 36 bytes
+    for (uint32_t entry = Load32(Element(ctx, 132, ctx.r3.u32, 176) + 112); entry != kNone; entry = Load32(Element(ctx, 324, entry, 36) + 16))
         if (entry == ctx.r4.u32)
             return 1;
-        // Too long: the list must be going round in a circle. Let the original function handle it
-        if (steps > 0x1000)
-            return std::nullopt;
-        // On to the next. Each entry of the list has 36 bytes
-        entry = Load32(Element(ctx, 324, entry, 36) + 16);
-    }
     return 0;
 })
 
@@ -198,7 +186,7 @@ H3_REPLACE_INT(82553738, object_get_actor, {
 //   In:  r3 actor; r4 command
 //   Out: r3 = the slot's address (8 bytes each, from +1028), or 0
 // (name unconfirmed)
-H3_REPLACE_INT(82567EC8, actor_command_slot_find, {
+H3_REPLACE_INT(82567EC8, actor_find_remembered_obstacle, {
     uint32_t slot = Actor(ctx) + 1028;
     for (uint32_t i = 0; i < 3; i++, slot += 8)
         // Flag 2 says that the slot is in use

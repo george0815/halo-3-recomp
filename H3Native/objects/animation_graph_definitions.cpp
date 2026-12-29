@@ -14,19 +14,41 @@
 
 #ifdef H3_HAVE_TAG_LAYOUTS
 
+#include "cseries/data_array.h"
+#include "cseries/ppc_float.h"
+#include "game_function.h"
 #include "memory.h"
-#include "guest_call.h"
-#include "objects/object_reads.h"
+#include "objects/call_helpers.h"
 #include "replace.h"
 #include "tags/tag_cache.h"
 #include "types/string_names.h"
+#include "types/variables_objects.h"
+
+#include <cstdint>
+#include <initializer_list>
+#include <optional>
+
+H3_GAME_FUNCTION(822FBA78, animation_channel_get_frames_remaining);
+H3_GAME_FUNCTION(822FC408, animation_graph_get_animation);
 
 namespace names = h3::native::names;  // the game's own names for parts, animations and values
 
-PPC_EXTERN_FUNC(sub_82088C60);  // tag_resource_data_get
+H3_GAME_FUNCTION(82088C60, tag_resource_data_get);
 
 namespace
 {
+    using namespace h3::native;
+    using namespace h3::native::objects::call_helpers;
+    using objects::Load16;
+    using objects::Load32;
+    using objects::Load8;
+    using objects::LoadFloat;
+    using objects::LoadS16;
+    using objects::RawTagAddress;
+    using objects::TruncateToInt32;
+    using objects::ShiftBit;
+    namespace ppc = cseries::ppc;
+    using namespace h3::native::vars;
     namespace host = h3::native::tags::host;
     using h3::GuestRef;
 
@@ -40,7 +62,7 @@ namespace
     const host::model_animation_graph_v0_struct_definition* Graph(uint32_t datum)
     {
         const host::model_animation_graph_v0_tag* tag =
-            h3::native::tags::TagBySlotOf<host::model_animation_graph_v0_tag>(datum & 0xFFFF);
+            tags::TagBySlotOf<host::model_animation_graph_v0_tag>(datum & 0xFFFF);
         return tag ? &tag->model_animation_graph_v0 : nullptr;
     }
 }
@@ -50,19 +72,19 @@ namespace
 //   Out: r3 = address, or 0 when it has none
 // (name unconfirmed)
 H3_REPLACE_INT(820EDD58, animation_channel_get_blend_screen, {
-    uint32_t channel = ctx.r3.u32;
+    const uint32_t channel = ctx.r3.u32;
     // It plays nothing
     if (uint8_t(GuestRef<uint8_t>(channel + kChannelActive)) == 0)
         return 0u;
-    uint32_t graphDatum = GuestRef<uint32_t>(channel + kChannelGraph);
-    if (graphDatum == h3::native::objects::kNone)
+    const uint32_t graphDatum = GuestRef<uint32_t>(channel + kChannelGraph);
+    if (graphDatum == kNone)
         return 0u;
     // Which animation it is; below 0 there is none
-    int32_t animation = int16_t(uint16_t(GuestRef<uint16_t>(channel + kChannelAnimation)));
+    const int32_t animation = int16_t(uint16_t(GuestRef<uint16_t>(channel + kChannelAnimation)));
     if (animation < 0)
         return 0u;
     // An animation can come from another set that this one is built on; this says from which
-    int32_t inheritance = int16_t(uint16_t(GuestRef<uint16_t>(channel + kChannelInheritance)));
+    const int32_t inheritance = int16_t(uint16_t(GuestRef<uint16_t>(channel + kChannelInheritance)));
 
     const host::model_animation_graph_v0_struct_definition* graph = Graph(graphDatum);
     if (!graph)
@@ -74,8 +96,8 @@ H3_REPLACE_INT(820EDD58, animation_channel_get_blend_screen, {
         const auto& inherited = graph->inheritance_list;
         if (inheritance < 0 || inheritance >= inherited.storedCount || inheritance >= inherited.count)
             return std::nullopt;
-        uint32_t datum = inherited[inheritance].inherited_graph.datum;
-        if (datum == h3::native::objects::kNone)
+        const uint32_t datum = inherited[inheritance].inherited_graph.datum;
+        if (datum == kNone)
             return std::nullopt;
         graph = Graph(datum);
         if (!graph)
@@ -85,7 +107,7 @@ H3_REPLACE_INT(820EDD58, animation_channel_get_blend_screen, {
     if (animation >= graph->animations.storedCount || animation >= graph->animations.count)
         return std::nullopt;
     // Which one belongs to the animation?
-    int32_t blendScreen = graph->animations[animation].blend_screen_index;
+    const int32_t blendScreen = graph->animations[animation].blend_screen_index;
     if (blendScreen == -1)
         return 0u;
     return graph->blend_screens.address + uint32_t(blendScreen) * kBlendScreenBytes + kBlendScreenParameters;
@@ -99,27 +121,27 @@ H3_REPLACE_INT(820E8BF0, object_animation_graph_has_mode, {
     namespace objects = h3::native::objects;
     constexpr uint32_t kObjectAnimationOffset = 336;  // s16
     constexpr uint32_t kAnimationGraph = 124;         // 'jmad' datum
-    uint32_t data = objects::ObjectData(ctx, ctx.r3.u32);
-    uint32_t manager = data + uint32_t(int32_t(int16_t(GuestRef<uint16_t>(data + kObjectAnimationOffset))));
-    uint32_t graph = objects::Load32(manager + kAnimationGraph);
-    if (graph == objects::kNone)
+    const uint32_t data = objects::ObjectData(ctx, ctx.r3.u32);
+    const uint32_t manager = data + uint32_t(int32_t(int16_t(GuestRef<uint16_t>(data + kObjectAnimationOffset))));
+    const uint32_t graph = Load32(manager + kAnimationGraph);
+    if (graph == kNone)
         return 0u;
-    const host::model_animation_graph_v0_tag* tag = h3::native::tags::TagBySlotOf<host::model_animation_graph_v0_tag>(graph & 0xFFFF);
+    const host::model_animation_graph_v0_tag* tag = tags::TagBySlotOf<host::model_animation_graph_v0_tag>(graph & 0xFFFF);
     if (!tag)
         return std::nullopt;
     // The list is sorted by name
     const auto& modes = tag->model_animation_graph_v0.modes;
     if (modes.storedCount != modes.count)
         return std::nullopt;
-    int32_t key = int32_t(ctx.r4.u32);
+    const int32_t key = int32_t(ctx.r4.u32);
     int32_t low = 0, high = modes.count - 1;
     bool last = false;
     // So search by halves: look at the middle, then go on with the half in which it must be
     while (!last && high >= low)
     {
-        int32_t middle = (high + low) >> 1;
+        const int32_t middle = (high + low) >> 1;
         last = high - low == 0;
-        int32_t label = int32_t(modes[middle].label);
+        const int32_t label = int32_t(modes[middle].label);
         // Found
         if (label == key)
             return 1u;
@@ -168,7 +190,7 @@ namespace
             if (inheritance < 0 || inheritance >= inherited.count)
                 return std::nullopt;
             uint32_t datum = inherited[inheritance].inherited_graph.datum;
-            if (datum == objects::kNone || objects::RawTagAddress(datum) == 0)
+            if (datum == kNone || RawTagAddress(datum) == 0)
                 return AnimationRef{};
             graph = Graph(datum);
             if (!graph)
@@ -186,11 +208,11 @@ namespace
     std::optional<const host::animations_block_360*> ChannelAnimation(uint32_t channel)
     {
         // It plays nothing. An index of 0x8000 or more is a negative 16-bit number, so "none"
-        if (objects::Load8(channel + kChannelActive) == 0 || objects::Load32(channel + kChannelGraph) == objects::kNone ||
-            objects::Load16(channel + kChannelAnimation) >= 0x8000)
+        if (Load8(channel + kChannelActive) == 0 || Load32(channel + kChannelGraph) == kNone ||
+            Load16(channel + kChannelAnimation) >= 0x8000)
             return nullptr;
         std::optional<AnimationRef> found =
-            FindAnimation(objects::Load32(channel + kChannelGraph), objects::Load32(channel + kChannelInheritance));
+            FindAnimation(Load32(channel + kChannelGraph), Load32(channel + kChannelInheritance));
         if (!found || !found->animation)
             return std::nullopt;
         return found->animation;
@@ -199,10 +221,7 @@ namespace
     constexpr uint32_t kChannelFrame = 20;     // real: current frame (probably)
     constexpr uint32_t kChannelFrame24 = 24;   // real: a frame position (name unknown)
     // Read-only reals the originals load.
-    constexpr uint32_t kRealZero = 0x8202251C;  // 0.0
-    constexpr uint32_t kRealOne = 0x820221FC;  // 1.0
     constexpr uint32_t kRealSecondsPerTick = 0x8202AED4;  // frame -> seconds (1/30 probably)
-    constexpr uint32_t kRealMinimumRate = 0x8202490C;  // 0.0001
     constexpr uint32_t kRealRateScale = 0x8202AF7C;  // 30.0
     constexpr uint32_t kRealNoKeyframe = 0x82032938;  // -1.0
 
@@ -219,9 +238,9 @@ H3_REPLACE_FLOAT(822FBE70, animation_channel_get_length_seconds, {
     if (!animation)
         return std::nullopt;
     if (!*animation)
-        return objects::LoadFloat(kRealZero);
+        return LoadFloat(kZero);
     // Frames times seconds per frame (1/30)
-    return float((*animation)->frame_count) * objects::LoadFloat(kRealSecondsPerTick);
+    return float((*animation)->frame_count) * LoadFloat(kRealSecondsPerTick);
 })
 
 // Gives how many frames are left until the end of a channel's animation.
@@ -233,9 +252,9 @@ H3_REPLACE_FLOAT(822FBA78, animation_channel_get_frames_remaining, {
     if (!animation)
         return std::nullopt;
     if (!*animation)
-        return objects::LoadFloat(kRealZero);
+        return LoadFloat(kZero);
     // The last frame, less the one it is at
-    return float(int32_t((*animation)->frame_count) - 1) - objects::LoadFloat(ctx.r3.u32 + kChannelFrame24);
+    return float(int32_t((*animation)->frame_count) - 1) - LoadFloat(ctx.r3.u32 + kChannelFrame24);
 })
 
 // Gives how long the animation of a channel takes at the speed at which it plays now.
@@ -247,10 +266,10 @@ H3_REPLACE_FLOAT(822FB998, animation_channel_get_duration, {
     if (!animation)
         return std::nullopt;
     if (!*animation)
-        return objects::LoadFloat(kRealZero);
+        return LoadFloat(kZero);
     // Frames per second: the speed (1 is normal) times 30
-    float rate = objects::LoadFloat(ctx.r3.u32 + kChannelFrame) * objects::LoadFloat(kRealRateScale);
-    float minimum = objects::LoadFloat(kRealMinimumRate);
+    float rate = LoadFloat(ctx.r3.u32 + kChannelFrame) * LoadFloat(kRealRateScale);
+    const float minimum = LoadFloat(kAlmostNothing);
     // A very small speed instead of 0: nothing may be divided by 0
     if (!(rate > minimum))
         rate = minimum;
@@ -265,18 +284,18 @@ H3_REPLACE_FLOAT(822FCE78, animation_channel_get_progress, {
     std::optional<const host::animations_block_360*> animation = ChannelAnimation(ctx.r3.u32);
     if (!animation)
         return std::nullopt;
-    float zero = objects::LoadFloat(kRealZero);
+    const float zero = LoadFloat(kZero);
     // No animation, or one without frames: 0
     if (!*animation)
         return zero;
-    float count = float((*animation)->frame_count);
+    const float count = float((*animation)->frame_count);
     if (!(count > zero))
         return zero;
     // How far through it is: the frame it is at, divided by how many there are. Never more than 1
-    float progress = objects::LoadFloat(ctx.r3.u32 + kChannelFrame) / count;
+    const float progress = LoadFloat(ctx.r3.u32 + kChannelFrame) / count;
     if (!(progress > zero))
         return zero;
-    float one = objects::LoadFloat(kRealOne);
+    const float one = LoadFloat(kOne);
     // Not more than 1
     return progress >= one ? one : progress;
 })
@@ -289,7 +308,7 @@ H3_REPLACE_FLOAT(822FB898, animation_channel_get_primary_keyframe_time, {
     std::optional<const host::animations_block_360*> animation = ChannelAnimation(ctx.r3.u32);
     if (!animation)
         return std::nullopt;
-    float none = objects::LoadFloat(kRealNoKeyframe);
+    const float none = LoadFloat(kRealNoKeyframe);
     if (!*animation)
         return none;
     const auto& events = (*animation)->frame_events;
@@ -306,7 +325,7 @@ H3_REPLACE_FLOAT(822FB898, animation_channel_get_primary_keyframe_time, {
     if (frame == -1)
         return none;
     // Frames times seconds per frame (1/30)
-    return float(frame) * objects::LoadFloat(kRealSecondsPerTick);
+    return float(frame) * LoadFloat(kRealSecondsPerTick);
 })
 
 // Whether a channel's animation doesn't have flag 2.
@@ -336,33 +355,33 @@ namespace
     // index half is >= 0x8000 (negative) is skipped, ties keep the earlier.
     uint32_t DominantAnimationId(uint32_t blend)
     {
-        uint32_t chosen = objects::Load32(blend + kBlendBaseId);
+        uint32_t chosen = Load32(blend + kBlendBaseId);
         int32_t weight = 0;
         // All weights together are 8192; the base animation has what the other two leave
         int32_t baseWeight = 8192;
-        if (objects::Load16(blend + kBlendFirstId + 2) < 0x8000)
+        if (Load16(blend + kBlendFirstId + 2) < 0x8000)
         {
-            int32_t first = objects::LoadS16(blend + kBlendFirstWeight);
+            int32_t first = LoadS16(blend + kBlendFirstWeight);
             if (first > 0)
             {
-                chosen = objects::Load32(blend + kBlendFirstId);
+                chosen = Load32(blend + kBlendFirstId);
                 weight = first;
                 baseWeight = int16_t(8192 - first);
             }
         }
-        if (objects::Load16(blend + kBlendSecondId + 2) < 0x8000)
+        if (Load16(blend + kBlendSecondId + 2) < 0x8000)
         {
-            int32_t second = objects::LoadS16(blend + kBlendSecondWeight);
+            int32_t second = LoadS16(blend + kBlendSecondWeight);
             // Always keep the one with the largest weight so far
             if (second > weight)
             {
-                chosen = objects::Load32(blend + kBlendSecondId);
+                chosen = Load32(blend + kBlendSecondId);
                 weight = second;
                 baseWeight = int16_t(baseWeight - second);
             }
         }
         if (baseWeight > weight)
-            chosen = objects::Load32(blend + kBlendBaseId);
+            chosen = Load32(blend + kBlendBaseId);
         return chosen;
     }
 }
@@ -373,11 +392,11 @@ namespace
 // (name unconfirmed)
 H3_REPLACE_INT(821022B8, animation_get_dominant_animation, {
     // The number of the one with the largest part. Below 0: there is none
-    uint32_t id = DominantAnimationId(ctx.r3.u32);
+    const uint32_t id = DominantAnimationId(ctx.r3.u32);
     if (int16_t(uint16_t(id)) < 0)
         return 0u;
     // Look for its definition in the channel's set of animations
-    std::optional<AnimationRef> found = FindAnimation(objects::Load32(ctx.r3.u32 + kChannelGraph), id);
+    std::optional<AnimationRef> found = FindAnimation(Load32(ctx.r3.u32 + kChannelGraph), id);
     if (!found)
         return std::nullopt;
     return found->address;
@@ -390,22 +409,21 @@ H3_REPLACE_INT(821022B8, animation_get_dominant_animation, {
 H3_REPLACE_INT(820DBDC8, object_animation_has_playback_flag, {
     constexpr uint32_t kObjectAnimationOffset = 336;  // s16
     constexpr uint32_t kManagerKind = 116;
-    constexpr uint32_t kManagerKinds = 0x8279D458;    // 300 bytes each: +28 where the overlays are; see types/mixing_boards.h
     constexpr uint32_t kManagerKindBytes = 300;
     constexpr uint32_t kKindSecondOffset = 28;
     constexpr uint32_t kSecondChannel = 176;
-    uint32_t bit = objects::ShiftBit(ctx.r4.u32);
-    uint32_t data = objects::ObjectData(ctx, ctx.r3.u32);
-    uint32_t manager = data + uint32_t(int32_t(objects::LoadS16(data + kObjectAnimationOffset)));
+    const uint32_t bit = ShiftBit(ctx.r4.u32);
+    const uint32_t data = objects::ObjectData(ctx, ctx.r3.u32);
+    const uint32_t manager = data + uint32_t(int32_t(LoadS16(data + kObjectAnimationOffset)));
     // A channel's animation has the bit (false for no animation).
     // Does the animation of one channel have it?
     auto has = [&](uint32_t channel) -> std::optional<bool> {
         // Nothing plays in this channel
-        if (objects::Load16(channel + kChannelAnimation) >= 0x8000)
+        if (Load16(channel + kChannelAnimation) >= 0x8000)
             return false;
         // Find what plays, and look at its flags
         std::optional<AnimationRef> found =
-            FindAnimation(objects::Load32(channel + kChannelGraph), objects::Load32(channel + kChannelInheritance));
+            FindAnimation(Load32(channel + kChannelGraph), Load32(channel + kChannelInheritance));
         if (!found)
             return std::nullopt;
         return found->animation && (found->animation->playback_flags & bit) != 0;
@@ -414,10 +432,10 @@ H3_REPLACE_INT(820DBDC8, object_animation_has_playback_flag, {
     if (!first)
         return std::nullopt;
     // The first overlay ("primary"): where it is depends on the object's mixing board
-    uint32_t kind = objects::Load32(manager + kManagerKind);
+    const uint32_t kind = Load32(manager + kManagerKind);
     if (kind > 2)
         return std::nullopt;  // the original reads address 28
-    uint32_t offset = objects::Load32(kManagerKinds + kind * kManagerKindBytes + kKindSecondOffset);
+    const uint32_t offset = Load32(kMixingBoards + kind * kManagerKindBytes + kKindSecondOffset);
     std::optional<bool> second = has(manager + offset + kSecondChannel);
     if (!second)
         return std::nullopt;
@@ -443,11 +461,11 @@ namespace
         const auto& groups = found->graph->tag_resource_groups;
         if (group < 0 || group >= groups.storedCount || group >= groups.count)
             return std::nullopt;
-        uint32_t resource = h3::native::Call(ctx, base, sub_82088C60,
+        uint32_t resource = Call(ctx, base, tag_resource_data_get,
             groups.address + uint32_t(group) * kResourceGroupBytes + kResourceGroupHandle);
-        uint32_t data = objects::Load32(resource + kResourceMembers) + uint32_t(member) * kResourceMemberBytes;
+        uint32_t data = Load32(resource + kResourceMembers) + uint32_t(member) * kResourceMemberBytes;
         // There is something of its own there
-        return objects::LoadS16(data + kResourceMemberFrames) != 0;
+        return LoadS16(data + kResourceMemberFrames) != 0;
     }
 }
 
@@ -456,20 +474,20 @@ namespace
 //   Out: r3 = 1 or 0
 // (name unconfirmed)
 H3_REPLACE_INT(822FAE20, animation_channel_has_resource_data, {
-    uint32_t channel = ctx.r3.u32;
-    if (objects::Load8(channel + kChannelActive) == 0 || objects::Load32(channel + kChannelGraph) == objects::kNone ||
-        objects::Load16(channel + kChannelAnimation) >= 0x8000)
+    const uint32_t channel = ctx.r3.u32;
+    if (Load8(channel + kChannelActive) == 0 || Load32(channel + kChannelGraph) == kNone ||
+        Load16(channel + kChannelAnimation) >= 0x8000)
         return 0u;
-    uint32_t graph = objects::Load32(channel + kChannelGraph);
-    std::optional<bool> result = AnimationHasResourceData(ctx, base, graph, objects::Load32(channel + kBlendBaseId));
+    const uint32_t graph = Load32(channel + kChannelGraph);
+    std::optional<bool> result = AnimationHasResourceData(ctx, base, graph, Load32(channel + kBlendBaseId));
     if (!result)
         return std::nullopt;
     // All weights together are 8192; the base animation has what the other two leave
     int32_t weight = 8192;
-    if (objects::Load16(channel + kBlendFirstId + 2) < 0x8000 && objects::LoadS16(channel + kBlendFirstWeight) > 0)
-        weight = int16_t(8192 - objects::LoadS16(channel + kBlendFirstWeight));
-    if (objects::Load16(channel + kBlendSecondId + 2) < 0x8000 && objects::LoadS16(channel + kBlendSecondWeight) > 0)
-        weight = int16_t(weight - objects::Load16(channel + kBlendSecondWeight));
+    if (Load16(channel + kBlendFirstId + 2) < 0x8000 && LoadS16(channel + kBlendFirstWeight) > 0)
+        weight = int16_t(8192 - LoadS16(channel + kBlendFirstWeight));
+    if (Load16(channel + kBlendSecondId + 2) < 0x8000 && LoadS16(channel + kBlendSecondWeight) > 0)
+        weight = int16_t(weight - Load16(channel + kBlendSecondWeight));
     // Nothing is mixed in
     if (weight == 8192)
         return *result ? 1u : 0u;
@@ -480,9 +498,9 @@ H3_REPLACE_INT(822FAE20, animation_channel_has_resource_data, {
     for (int i = 0; i < 2; i++)
     {
         // This one isn't used, or counts for nothing
-        if (objects::Load16(channel + ids[i] + 2) >= 0x8000 || objects::LoadS16(channel + weights[i]) <= 0)
+        if (Load16(channel + ids[i] + 2) >= 0x8000 || LoadS16(channel + weights[i]) <= 0)
             continue;
-        std::optional<bool> blended = AnimationHasResourceData(ctx, base, graph, objects::Load32(channel + ids[i]));
+        std::optional<bool> blended = AnimationHasResourceData(ctx, base, graph, Load32(channel + ids[i]));
         if (!blended)
             return std::nullopt;
         any = any || *blended;
@@ -490,21 +508,21 @@ H3_REPLACE_INT(822FAE20, animation_channel_has_resource_data, {
     return any ? 1u : 0u;
 })
 
-PPC_EXTERN_FUNC(sub_822FAE20);  // animation_channel_has_resource_data
+H3_GAME_FUNCTION(822FAE20, animation_channel_has_resource_data);
 
 // The same for an animation state: takes the first of its two channels that plays something.
 //   In:  r3 animation state
 //   Out: r3 = 1 or 0
 // (name unconfirmed)
 H3_REPLACE_INT(8210A968, animation_state_has_resource_data, {
-    uint32_t state = ctx.r3.u32;
+    const uint32_t state = ctx.r3.u32;
     // The second one goes first
     for (uint32_t channel : { state + 52, state })
     {
-        if (objects::Load8(channel + kChannelActive) == 0 || objects::Load32(channel + kChannelGraph) == objects::kNone ||
-            objects::Load16(channel + kChannelAnimation) >= 0x8000)
+        if (Load8(channel + kChannelActive) == 0 || Load32(channel + kChannelGraph) == kNone ||
+            Load16(channel + kChannelAnimation) >= 0x8000)
             continue;
-        return h3::native::Call(ctx, base, sub_822FAE20, channel);
+        return Call(ctx, base, animation_channel_has_resource_data, channel);
     }
     return 0u;
 })
@@ -514,14 +532,15 @@ H3_REPLACE_INT(8210A968, animation_state_has_resource_data, {
 //   Out: f1
 // (name unconfirmed)
 H3_REPLACE_FLOAT(822FBB38, animation_channel_get_seconds_remaining, {
-    constexpr uint32_t kRealMinimumRate = 0x8202490C;  // 0.0001
+    ppc::FlushModeOff flushModeOff(ctx);
+    constexpr uint32_t kAlmostNothing = 0x8202490C;  // 0.0001
     constexpr uint32_t kRealFramesPerSecond = 0x8202AF7C;  // 30.0
     namespace objects = h3::native::objects;
     // Frames per second: the speed (1 is normal) times 30
-    float rate = float(double(objects::LoadFloat(ctx.r3.u32 + 20)) * double(objects::LoadFloat(kRealFramesPerSecond)));
-    h3::native::Call(ctx, base, sub_822FBA78, ctx.r3.u32);
-    double frames = ctx.f1.f64;
-    float minimum = objects::LoadFloat(kRealMinimumRate);
+    const float rate = float(Real(ctx.r3.u32 + 20) * Real(kRealFramesPerSecond));
+    Call(ctx, base, animation_channel_get_frames_remaining, ctx.r3.u32);
+    const double frames = ctx.f1.f64;
+    const float minimum = LoadFloat(kAlmostNothing);
     // A very small speed instead of 0: nothing may be divided by 0
     return float(frames / double(rate > minimum ? rate : minimum));
 })
@@ -550,17 +569,17 @@ namespace
         if (inheritance != -1)
         {
             graph = 0;
-            if (inheritance < int32_t(objects::Load32(graphAddress + 128)))
+            if (inheritance < int32_t(Load32(graphAddress + 128)))
             {
-                uint32_t datum = objects::Load32(objects::Load32(graphAddress + 132) + uint32_t(inheritance) * 48 + 12);
-                if (datum != objects::kNone)
-                    graph = objects::RawTagAddress(datum);
+                uint32_t datum = Load32(Load32(graphAddress + 132) + uint32_t(inheritance) * 48 + 12);
+                if (datum != kNone)
+                    graph = RawTagAddress(datum);
             }
         }
         if (graph == 0)
             return {};
         // An animation has 136 bytes
-        return { graph, objects::Load32(graph + 84) + uint32_t(animation) * kAnimationBytes };
+        return { graph, Load32(graph + 84) + uint32_t(animation) * kAnimationBytes };
     }
 }
 
@@ -572,7 +591,7 @@ H3_REPLACE_INT(822FC408, animation_graph_get_animation, {
     return GuestFindAnimation(ctx.r3.u32, ctx.r4.u32).animation;
 })
 
-PPC_EXTERN_FUNC(sub_822FCB30);  // animation_resource_group_get: animation resource member (graph, s16 group, s16 member) -> guest address; pure leaf
+H3_GAME_FUNCTION(822FCB30, animation_resource_group_get);
 
 // Whether an animation has its data in a file that is loaded separately.
 //   In:  r3 address of the graph; r4 the two numbers (see above)
@@ -583,10 +602,10 @@ H3_REPLACE_INT(8210A9F8, animation_graph_animation_has_resource_data, {
     if (found.animation == 0)
         return std::nullopt;  // the original reads through null
     // In which group is it, and where in there?
-    uint32_t group = uint32_t(int32_t(objects::LoadS16(found.animation + 40)));
-    uint32_t member = uint32_t(int32_t(objects::LoadS16(found.animation + 42)));
-    uint32_t data = h3::native::Call(ctx, base, sub_822FCB30, found.graph, group, member);
-    return objects::LoadS16(data + 14) != 0 ? 1u : 0u;
+    const uint32_t group = uint32_t(int32_t(LoadS16(found.animation + 40)));
+    const uint32_t member = uint32_t(int32_t(LoadS16(found.animation + 42)));
+    const uint32_t data = Call(ctx, base, animation_resource_group_get, found.graph, group, member);
+    return LoadS16(data + 14) != 0 ? 1u : 0u;
 })
 
 // Whether something happens during an animation (a sound, an effect).
@@ -596,14 +615,14 @@ H3_REPLACE_INT(8210A9F8, animation_graph_animation_has_resource_data, {
 H3_REPLACE_INT(821021D0, animation_graph_animation_has_frame_events, {
     if (int16_t(uint16_t(ctx.r4.u32)) < 0)
         return 0u;
-    uint32_t animation = GuestFindAnimation(ctx.r3.u32, ctx.r4.u32).animation;
+    const uint32_t animation = GuestFindAnimation(ctx.r3.u32, ctx.r4.u32).animation;
     if (animation == 0)
         return std::nullopt;  // the original reads through null
     // 0xFFFF is "none"
-    return objects::Load16(animation + 36) != 0xFFFF || objects::Load16(animation + 38) != 0xFFFF ? 1u : 0u;
+    return Load16(animation + 36) != 0xFFFF || Load16(animation + 38) != 0xFFFF ? 1u : 0u;
 })
 
-PPC_EXTERN_FUNC(sub_82361B20);  // object_get_keyframe_state: (r3 object, r4) -> r3; reads the object's animation state
+H3_GAME_FUNCTION(82361B20, object_get_keyframe_state);
 
 // Whether the animation an object plays lets it do something else now. While it changes weapons, for example, only a
 // part of the animation does.
@@ -611,26 +630,26 @@ PPC_EXTERN_FUNC(sub_82361B20);  // object_get_keyframe_state: (r3 object, r4) ->
 //   Out: r3 = 1 or 0
 // (name unconfirmed)
 H3_REPLACE_INT(82362A88, object_animation_mode_allows, {
-    uint32_t object = ctx.r3.u32;
-    if (object == objects::kNone)
+    const uint32_t object = ctx.r3.u32;
+    if (object == kNone)
         return 1u;
-    uint32_t data = objects::ObjectData(ctx, object);
-    uint32_t channel = data + uint32_t(int32_t(objects::LoadS16(data + 336)));
-    uint32_t mode = objects::Load32(channel + 144);
-    bool playing = objects::Load8(channel + kChannelActive) != 0 && objects::Load32(channel + kChannelGraph) != objects::kNone &&
-        objects::Load16(channel + kChannelAnimation) < 0x8000;
+    const uint32_t data = objects::ObjectData(ctx, object);
+    const uint32_t channel = data + uint32_t(int32_t(LoadS16(data + 336)));
+    const uint32_t mode = Load32(channel + 144);
+    const bool playing = Load8(channel + kChannelActive) != 0 && Load32(channel + kChannelGraph) != kNone &&
+        Load16(channel + kChannelAnimation) < 0x8000;
     // It plays nothing, or this may always be interrupted
-    if (!playing || ((objects::Load8(channel + 50) >> 2) & 1) != 0)
+    if (!playing || ((Load8(channel + 50) >> 2) & 1) != 0)
         return 1u;
     // 96: allowed until the moment comes; 97: allowed from then on
     if (mode == names::kOpening)
-        return h3::native::Call(ctx, base, sub_82361B20, object, 1u) == 2 ? 1u : 0u;
+        return Call(ctx, base, object_get_keyframe_state, object, 1u) == 2 ? 1u : 0u;
     if (mode == names::kClosing)
-        return h3::native::Call(ctx, base, sub_82361B20, object, 1u) == 1 ? 1u : 0u;
+        return Call(ctx, base, object_get_keyframe_state, object, 1u) == 1 ? 1u : 0u;
     return 1u;
 })
 
-PPC_EXTERN_FUNC(sub_821214B0);  // animation_search_modes
+H3_GAME_FUNCTION(821214B0, animation_search_modes);
 
 namespace
 {
@@ -639,10 +658,10 @@ namespace
     int32_t AnimationGraphFind(PPCContext& ctx, uint8_t* base, uint32_t graph, uint32_t a, uint32_t b, uint32_t c, uint32_t d)
     {
         // The function writes its answer into memory, so it needs some room on the stack
-        h3::native::GuestFrame frame(ctx, base, 16);
+        GuestFrame frame(ctx, base, 16);
         uint32_t out = frame.Address(0);
-        h3::native::Call(ctx, base, sub_821214B0, out, graph, a, b, c, d, 0u, 0u);
-        return objects::LoadS16(out + 2);
+        Call(ctx, base, animation_search_modes, out, graph, a, b, c, d);
+        return LoadS16(out + 2);
     }
 }
 
@@ -651,26 +670,26 @@ namespace
 //   Out: r3 = 1 or 0
 // (name unconfirmed)
 H3_REPLACE_INT(82355460, object_animation_exists, {
-    uint32_t data = objects::ObjectData(ctx, ctx.r3.u32);
-    uint32_t state = data + uint32_t(int32_t(objects::LoadS16(data + 336)));
+    const uint32_t data = objects::ObjectData(ctx, ctx.r3.u32);
+    const uint32_t state = data + uint32_t(int32_t(LoadS16(data + 336)));
     uint32_t mode = ctx.r4.u32, b = ctx.r5.u32, c = ctx.r6.u32, d = ctx.r7.u32;
     // 138 is the usual mode, "combat"
     // 226 stands for "the one it has now". Without one it is the usual one
     if (mode == names::kCurrent)
     {
-        mode = objects::Load32(state + 132);
-        if (mode == objects::kNone)
+        mode = Load32(state + 132);
+        if (mode == kNone)
             mode = 138;
     }
     else if (mode == 1)
         mode = 138;
     // The same for the other two parts of the name
     if (b == 226)
-        b = objects::Load32(state + 136);
+        b = Load32(state + 136);
     if (c == 226)
-        c = objects::Load32(state + 140);
+        c = Load32(state + 140);
     // Look it up
-    uint32_t graph = objects::RawTagAddress(objects::Load32(state + 124));
+    const uint32_t graph = RawTagAddress(Load32(state + 124));
     return AnimationGraphFind(ctx, base, graph, mode, b, c, d) >= 0 ? 1u : 0u;
 })
 
@@ -679,12 +698,12 @@ H3_REPLACE_INT(82355460, object_animation_exists, {
 //   Out: r3 = 1 when there is at least one of them, else 0
 // (name unconfirmed)
 H3_REPLACE_INT(8228EC88, unit_has_acceleration_animations, {
-    uint32_t state = ctx.r3.u32;
-    uint32_t graph = objects::RawTagAddress(objects::Load32(state + 124));
+    const uint32_t state = ctx.r3.u32;
+    const uint32_t graph = RawTagAddress(Load32(state + 124));
     // One of the three is enough
     for (uint32_t action : { 81u, 82u, 83u })
-        if (AnimationGraphFind(ctx, base, graph, objects::Load32(state + 132), objects::Load32(state + 136),
-                objects::Load32(state + 140), action) >= 0)
+        if (AnimationGraphFind(ctx, base, graph, Load32(state + 132), Load32(state + 136),
+                Load32(state + 140), action) >= 0)
             return 1u;
     return 0u;
 })
@@ -699,29 +718,29 @@ namespace
     // over, 2 still to come. No value when our copy can't say
     std::optional<uint32_t> ChannelKeyframeState(uint32_t channel, uint32_t primary)
     {
-        if (objects::Load8(channel + kChannelActive) == 0 || objects::Load32(channel + kChannelGraph) == objects::kNone ||
-            objects::Load16(channel + kChannelAnimation) >= 0x8000)
+        if (Load8(channel + kChannelActive) == 0 || Load32(channel + kChannelGraph) == kNone ||
+            Load16(channel + kChannelAnimation) >= 0x8000)
             return 0u;
         // Which animation does it play?
-        uint32_t animation = GuestFindAnimation(objects::RawTagAddress(objects::Load32(channel + kChannelGraph)),
-            objects::Load32(channel + kChannelInheritance)).animation;
+        uint32_t animation = GuestFindAnimation(RawTagAddress(Load32(channel + kChannelGraph)),
+            Load32(channel + kChannelInheritance)).animation;
         if (animation == 0)
             return std::nullopt;
         // Look for the event: when does it happen?
         uint16_t type = (primary & 0xFF) != 0 ? kFrameEventPrimaryKeyframe : kFrameEventSecondaryKeyframe;
-        int32_t count = int32_t(objects::Load32(animation + 44));
-        uint32_t events = objects::Load32(animation + 48);
+        int32_t count = int32_t(Load32(animation + 44));
+        uint32_t events = Load32(animation + 48);
         int32_t frame = -1;
         for (int32_t i = 0; i < count; i++)
-            if (objects::Load16(events + uint32_t(i) * 4) == type)
+            if (Load16(events + uint32_t(i) * 4) == type)
             {
-                frame = objects::LoadS16(events + uint32_t(i) * 4 + 2);
+                frame = LoadS16(events + uint32_t(i) * 4 + 2);
                 break;
             }
         if (frame == -1)
             return 0u;
         // Which frame is it at now?
-        int32_t current = objects::TruncateToInt32(double(objects::LoadFloat(channel + kChannelFrame24)));
+        int32_t current = TruncateToInt32(Real(channel + kChannelFrame24));
         return frame > current ? 2u : 1u;
     }
 
@@ -729,11 +748,11 @@ namespace
     // channel (name unconfirmed).
     bool StateKeyframesEnabled(uint32_t state)
     {
-        if (objects::Load32(state + 124) == objects::kNone || ((objects::Load16(state + 128) >> 6) & 1) == 0)
+        if (Load32(state + 124) == kNone || ((Load16(state + 128) >> 6) & 1) == 0)
             return false;
         // And it has to play something
-        return objects::Load8(state + kChannelActive) != 0 && objects::Load32(state + kChannelGraph) != objects::kNone &&
-            objects::Load16(state + kChannelAnimation) < 0x8000;
+        return Load8(state + kChannelActive) != 0 && Load32(state + kChannelGraph) != kNone &&
+            Load16(state + kChannelAnimation) < 0x8000;
     }
 }
 
@@ -742,6 +761,7 @@ namespace
 //   Out: r3 = 0 (it has none), 1 (it has been) or 2 (still to come)
 // (name unconfirmed)
 H3_REPLACE_INT(823619D0, animation_channel_get_keyframe_state, {
+    ppc::FlushModeOff flushModeOff(ctx);
     return ChannelKeyframeState(ctx.r4.u32, ctx.r5.u32);
 })
 
@@ -758,8 +778,8 @@ H3_REPLACE_INT(820DC770, animation_state_keyframes_enabled, {
 //   Out: r3 = 0, 1 or 2
 // (name unconfirmed)
 H3_REPLACE_INT(82361B20, object_get_keyframe_state, {
-    uint32_t data = objects::ObjectData(ctx, ctx.r3.u32);
-    uint32_t state = data + uint32_t(int32_t(objects::LoadS16(data + 336)));
+    const uint32_t data = objects::ObjectData(ctx, ctx.r3.u32);
+    const uint32_t state = data + uint32_t(int32_t(LoadS16(data + 336)));
     // They don't count now
     if (!StateKeyframesEnabled(state))
         return 0u;
@@ -782,81 +802,61 @@ namespace
 //   In:  r3 animation state {+124 graph}; r4 cursor {+42 which one, the rest is the copy}
 //   Out: r3 = 1, or 0 at the end
 // (name unconfirmed)
-H3_REPLACE_STORES(820DBA18, animation_graph_iterator_next, {
-    uint32_t iterator = ctx.r4.u32;
-    int32_t index = int16_t(uint16_t(objects::Load16(iterator + 42) + 1));
-    uint32_t graph = objects::RawTagAddress(objects::Load32(ctx.r3.u32 + 124));
+H3_REPLACE_INT(820DBA18, animation_graph_iterator_next, {
+    const uint32_t animations = ctx.r3.u32, cursor = ctx.r4.u32;
+    constexpr uint32_t kEntryBytes = 40;
+    const uint32_t next = Load16(cursor + 42) + 1, graph = TagData(Load32(animations + 124));
     // That was the last one
-    if (index >= int32_t(objects::Load32(graph + 104)))
-        return 0u;
-    if (index < 0)
-        return std::nullopt;  // reads before the block
-    // 40 bytes each
-    uint32_t element = objects::Load32(graph + 108) + uint32_t(index) * 40;
-    if (run == h3::native::Run::Check)
-        stores.Watch(iterator, 44);
+    const int32_t index = int16_t(next);
+    if (index >= int32_t(Load32(graph + 104)))
+        return 0;
+    const uint32_t entry = Load32(graph + 108) + uint32_t(index) * kEntryBytes;
     // Copy what this entry says into the cursor, for the caller
-    stores.Store16(iterator + 42, uint16_t(index));
-    stores.Store16(iterator + 36, objects::Load16(element + 4));
-    stores.Store16(iterator + 38, objects::Load16(element + 6));
-    stores.Store32(iterator + 16, ThroughFloatRegister(objects::Load32(element + 20)));
-    stores.Store32(iterator + 12, ThroughFloatRegister(objects::Load32(element + 16)));
-    stores.Store32(iterator + 0, objects::Load32(element + 8));
-    stores.Store32(iterator + 8, ThroughFloatRegister(objects::Load32(element + 12)));
-    // The number a second time, as a whole word, for the next call
-    stores.Store32(iterator + 32, uint32_t(index));
-    stores.Store32(iterator + 4, objects::Load32(element + 24));
-    stores.Store32(iterator + 28, ThroughFloatRegister(objects::Load32(element + 36)));
-    stores.Store32(iterator + 24, ThroughFloatRegister(objects::Load32(element + 32)));
-    stores.Store32(iterator + 20, ThroughFloatRegister(objects::Load32(element + 28)));
-    return 1u;
+    const auto CopyReal = [&](uint32_t to, uint32_t from) { StoreFloat(cursor + to, Real(entry + from)); };
+    Store16(cursor + 42, next);
+    Store32(cursor + 36, Load32(entry + 4));
+    CopyReal(16, 20);
+    CopyReal(12, 16);
+    Store32(cursor, Load32(entry + 8));
+    CopyReal(8, 12);
+    Store32(cursor + 32, uint32_t(index));
+    Store32(cursor + 4, Load32(entry + 24));
+    CopyReal(28, 36);
+    CopyReal(24, 32);
+    CopyReal(20, 28);
+    return 1;
 })
 
 // Lets a channel play another animation.
 //   In:  r3 channel; r4 which one {+0 graph, +4 its name, +8 the two numbers}, or 0 for none
 //   Out: r3 = 1 when it plays something now, else 0
 // (name unconfirmed)
-H3_REPLACE_STORES(820ED968, animation_channel_set_animation, {
-    uint32_t channel = ctx.r3.u32, source = ctx.r4.u32;
-    if (source != 0 && channel < source + 15 && source < channel + 15)
-        return std::nullopt;  // overlapping: the original's resets would change what it copies
-    if (run == h3::native::Run::Check)
-        stores.Watch(channel, 15);
-    uint32_t graph = objects::kNone;
-    uint16_t animation = 0xFFFF;
+H3_REPLACE_INT(820ED968, animation_channel_set_animation, {
+    const uint32_t channel = ctx.r3.u32, wish = ctx.r4.u32;
+    GuestFrame frame(ctx, base, 32);
     // First empty it
-    stores.Store32(channel + 0, objects::kNone);
-    stores.Store32(channel + 4, objects::kNone);
-    stores.Store16(channel + 8, 0xFFFF);
-    stores.Store16(channel + 10, 0xFFFF);
-    stores.Store16(channel + 12, 0);
-    stores.Store8(channel + 14, 0);
-    // There is something to play: copy it
-    if (source != 0 && objects::Load32(source) != objects::kNone && objects::Load32(source) != 0 &&
-        objects::Load16(source + 10) < 0x8000)
+    Store32(channel, kNone);
+    Store32(channel + 4, kNone);
+    Store32(channel + 8, kNone);
+    Store16(channel + 12, 0);
+    Store8(channel + 14, 0);
+    if (wish != 0 && Load32(wish) != kNone && Load32(wish) != 0 && Load16(wish + 10) < 0x8000)
     {
-        // The set of animations, and which animation of it
-        graph = objects::Load32(source);
-        uint16_t inheritance = objects::Load16(source + 8);
-        animation = objects::Load16(source + 10);
-        uint32_t word4 = objects::Load32(source + 4);
-        stores.Store32(channel + 0, graph);
-        stores.Store16(channel + 8, inheritance);
-        stores.Store16(channel + 10, animation);
-        // And the rest, just as it is there
-        stores.Store16(channel + 12, objects::Load16(source + 12));
-        stores.Store32(channel + 4, word4);
-        stores.Store8(channel + 14, objects::Load8(source + 14));
+        // The graph, which animation of it, its bits, its name, and how important it is
+        Store32(channel, Load32(wish));
+        Store32(channel + 8, Load32(wish + 8));
+        Store16(channel + 12, Load16(wish + 12));
+        Store32(channel + 4, Load32(wish + 4));
+        Store8(channel + 14, Load8(wish + 14));
         // No name is given: take it from the animation itself
-        if (word4 == objects::kNone)
+        if (Load32(channel + 4) == kNone && Load16(channel + 10) < 0x8000)
         {
-            uint32_t found = GuestFindAnimation(objects::RawTagAddress(graph), (uint32_t(inheritance) << 16) | animation).animation;
-            if (found != 0)
-                stores.Store32(channel + 4, objects::Load32(found));
+            const uint32_t animation = Call(ctx, base, animation_graph_get_animation, TagData(Load32(channel)), Load32(channel + 8));
+            if (animation != 0)
+                Store32(channel + 4, Load32(animation));
         }
     }
-    bool playing = objects::Load8(channel + kChannelActive) != 0 && graph != objects::kNone && animation < 0x8000;
-    return playing ? 1u : 0u;
+    return AnimationIsPlaying(channel);
 })
 
 #endif

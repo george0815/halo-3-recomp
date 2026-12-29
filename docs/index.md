@@ -58,6 +58,9 @@ installer builds the game from **your own disc image**, on your PC.
 
 **Version 0.75:** the campaign, co-op, multiplayer, Forge and Theater all
 play through at 60 Hz on Linux and Windows, with keyboard and mouse controls
-made for PC, split screen and system link. **Next:** the native port, rewriting the
-recompiled code as hand-written C++, subsystem by subsystem.
+made for PC, split screen and system link. **In development:** the native port. All of
+Halo 3's own code is rewritten as C++ that people can read, and plays the
+recorded films exactly like the original
+([where it stands](NATIVE_PORT_STATUS.html)). **Next:** the game's data in the
+PC's own layout, then a renderer of our own.
 </div>

@@ -27,7 +27,7 @@ namespace
     constexpr uint32_t kPushLimitCount = 4;
 }
 
-PPC_FUNC_IMPL(__imp__sub_820E7A38);
+PPC_EXTERN_FUNC(h3_game_sub_820E7A38);  // the native behind this hook
 // The ground push fix described above, around the original.
 PPC_FUNC(sub_820E7A38)
 {
@@ -42,5 +42,5 @@ PPC_FUNC(sub_820E7A38)
                 limit = float(limit) / float(h3::hooks::TicksPerOriginalTick());
             }
     }
-    __imp__sub_820E7A38(ctx, base);
+    h3_game_sub_820E7A38(ctx, base);
 }

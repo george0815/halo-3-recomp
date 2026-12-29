@@ -6,16 +6,29 @@
 // "game globals" are game state slot 128: +0 loading, +1 loaded, then the game's options.
 // H3Native/README.md explains how to read these functions; unless noted, names are guesses.
 
+#include "cseries/ppc_float.h"
 #include "game/game_state_layout.h"
-#include "objects/object_reads.h"
+#include "objects/call_helpers.h"
 #include "replace.h"
+#include "types/variables_levels.h"
+#include "types/variables_menus.h"
+#include "types/variables_objects.h"
 
 #include <cstdint>
-#include <optional>
+
+H3_GAME_FUNCTION(82080608, system_milliseconds);
 
 namespace
 {
-    namespace objects = h3::native::objects;
+    using namespace h3::native;
+    using namespace h3::native::objects::call_helpers;
+    using namespace h3::native::vars;
+    namespace ppc = cseries::ppc;
+    using objects::Load16;
+    using objects::Load32;
+    using objects::Load8;
+    using objects::LoadS16;
+    using objects::TlsSlot;
     namespace tls = h3::native::game::tls;
 
     constexpr uint32_t kTimeStampBundleImport = 0x82000630;  // where the system keeps its clock: at +16 of it, the time in milliseconds
@@ -32,21 +45,21 @@ namespace
     constexpr uint32_t kInitializing = 0;
     constexpr uint32_t kMapLoaded = 1;
     constexpr uint32_t kPlaybackKind = 320;
-    constexpr uint32_t kFlashlightsAllowed = 63520;
+    constexpr uint32_t kIsInProgress = 63520;
 
     uint32_t CurrentThreadId(const PPCContext& ctx)
     {
         // Two steps: r13 + 256 holds the address of the current thread's record, and the record has the number
-        return objects::Load32(objects::Load32(ctx.r13.u32 + kPcrCurrentThread) + kThreadId);
+        return Load32(Load32(ctx.r13.u32 + kPcrCurrentThread) + kThreadId);
     }
 
     uint32_t LastError(const PPCContext& ctx)
     {
         // While the system itself is interrupting a thread, there is no "current thread" to ask
-        if (objects::Load32(ctx.r13.u32 + kPcrDpcActive) != 0)
+        if (Load32(ctx.r13.u32 + kPcrDpcActive) != 0)
             return 0;
         // The current thread's record keeps the code of its last error
-        return objects::Load32(objects::Load32(ctx.r13.u32 + kPcrCurrentThread) + kThreadLastError);
+        return Load32(Load32(ctx.r13.u32 + kPcrCurrentThread) + kThreadLastError);
     }
 }
 
@@ -56,7 +69,7 @@ namespace
 // (name unconfirmed)
 H3_REPLACE_INT(82080608, system_milliseconds, {
     // The first load finds the system's block of clocks, the second reads the milliseconds from it
-    return objects::Load32(objects::Load32(kTimeStampBundleImport) + kTickCount);
+    return Load32(Load32(kTimeStampBundleImport) + kTickCount);
 })
 
 // Gives the number of the thread that is running this code.
@@ -93,78 +106,68 @@ H3_REPLACE_INT(82101E00, get_last_error_thunk, {
 // (name unconfirmed)
 H3_REPLACE_INT(820807A0, game_is_playback, {
     // Find the game globals (the table that describes the current game). No table: no game
-    uint32_t globals = objects::TlsSlot(ctx, tls::kGameGlobals);
+    const uint32_t globals = TlsSlot(ctx, tls::kGameGlobals);
     if (globals == 0)
         return 0;
     // Neither loading nor loaded: no game either
-    if (objects::Load8(globals + kInitializing) == 0 && objects::Load8(globals + kMapLoaded) == 0)
+    if (Load8(globals + kInitializing) == 0 && Load8(globals + kMapLoaded) == 0)
         return 0;
     // There is a game: is it a film?
-    return objects::Load16(globals + kPlaybackKind) != 0 ? 1u : 0u;
+    return Load16(globals + kPlaybackKind) != 0 ? 1u : 0u;
 })
 
-// Tells whether a game is loaded and has the setting at +63520 on. A script function about flashlights calls this,
-// which is where the name comes from. But many other places check the same thing, so it probably means something
-// wider, like "a game is running".
+// Tells whether a game is in progress: a level is loaded and players play it (or watch a film of it).
 //   In:  nothing
 //   Out: r3 = 1 or 0
-H3_REPLACE_INT(82080618, game_can_use_flashlights, {
-    // No game table, or the setting is off
-    uint32_t globals = objects::TlsSlot(ctx, tls::kGameGlobals);
-    if (globals == 0 || objects::Load8(globals + kFlashlightsAllowed) == 0)
+H3_REPLACE_INT(82080618, game_in_progress, {
+    // No game table, or no game has been begun (+63520 is 1 from the beginning of a game to its end)
+    const uint32_t globals = TlsSlot(ctx, tls::kGameGlobals);
+    if (globals == 0 || Load8(globals + kIsInProgress) == 0)
         return 0;
     // Still loading: not yet
-    if (objects::Load8(globals + kInitializing) != 0)
+    if (Load8(globals + kInitializing) != 0)
         return 0;
     // The last condition: the map has to be loaded
-    return objects::Load8(globals + kMapLoaded) != 0 ? 1u : 0u;
+    return Load8(globals + kMapLoaded) != 0 ? 1u : 0u;
 })
 
 namespace
 {
-    using h3::native::GuestStores;
-    using h3::native::Run;
-
     // SetLastError body (sub_82101DE8): the error into the current thread's +352, nothing inside a DPC. r3 stays.
-    uint32_t SetLastError(const PPCContext& ctx, GuestStores& stores, Run run)
+    uint32_t SetLastError(const PPCContext& ctx)
     {
         // While the system itself is interrupting a thread, the error would land on the wrong thread: do nothing
-        if (objects::Load32(ctx.r13.u32 + kPcrDpcActive) != 0)
+        if (Load32(ctx.r13.u32 + kPcrDpcActive) != 0)
             return ctx.r3.u32;
         // Where the current thread's record keeps its last error
-        uint32_t address = objects::Load32(ctx.r13.u32 + kPcrCurrentThread) + kThreadLastError;
-        // Only for the replay check: also compare this word with what the original leaves there
-        if (run == Run::Check)
-            stores.Watch(address, 4);
+        uint32_t address = Load32(ctx.r13.u32 + kPcrCurrentThread) + kThreadLastError;
         // Save the code. r3 still holds it, so that is also what we give back
-        stores.Store32(address, ctx.r3.u32);
+        Store32(address, ctx.r3.u32);
         return ctx.r3.u32;
     }
 
     constexpr uint32_t kLibraryGlobal = 0x831DB390;  // a word of a library
     constexpr uint32_t kCrtDataBlock = 0x82720AE0;  // data of the C library
-    constexpr uint32_t kLibraryState = 0x82DEEA74;  // the state of a library
     // A setting: +0 whether it is on, +1 its value
-    constexpr uint32_t kTlsOptionPair = 312;
 }
 
 // Stores an error code for this thread, for get_last_error to give back.
 //   In:  r3 the code
 // (this is the Xbox's own SetLastError, recognised from its code)
-H3_REPLACE_STORES(82101DE8, set_last_error, {
-    return SetLastError(ctx, stores, run);
+H3_REPLACE_INT(82101DE8, set_last_error, {
+    return SetLastError(ctx);
 })
 
 // Another entry to set_last_error: the original only jumps there.
 // (name unconfirmed)
-H3_REPLACE_STORES(821878D0, set_last_error_thunk, {
-    return SetLastError(ctx, stores, run);
+H3_REPLACE_INT(821878D0, set_last_error_thunk, {
+    return SetLastError(ctx);
 })
 
 // Gives a setting of one of the libraries (the word at 0x831DB390).
 // (name unconfirmed: what it is isn't known)
 H3_REPLACE_INT(8258D720, library_global_get, {
-    return objects::Load32(kLibraryGlobal);
+    return Load32(kLibraryGlobal);
 })
 
 // Gives the address of a table that printing functions (printf and the like) use.
@@ -176,7 +179,7 @@ H3_REPLACE_INT(82082F00, crt_data_block_get, {
 // Tells whether the word at 0x82DEEA74, the state of one of the libraries, is 1.
 // (name unconfirmed: what it is isn't known)
 H3_REPLACE_INT(821037D0, library_state_is_one, {
-    return objects::Load32(kLibraryState) == 1 ? 1u : 0u;
+    return Load32(kPhysicsMemoryKind) == 1 ? 1u : 0u;
 })
 
 // Does nothing and answers 0. What is left of a function whose work isn't in the released game.
@@ -196,48 +199,43 @@ H3_REPLACE_INT(825BEC98, stub_empty, {
 //   Out: r3 = 0 without a game; the setting (+1) when it is in use (+0), else 1
 // (name unconfirmed)
 H3_REPLACE_INT(82088800, game_option_pair_value, {
-    // The same four questions as game_can_use_flashlights: without a running game the answer is 0
-    uint32_t globals = objects::TlsSlot(ctx, tls::kGameGlobals);
-    if (globals == 0 || objects::Load8(globals + kFlashlightsAllowed) == 0 || objects::Load8(globals + kInitializing) != 0 ||
-        objects::Load8(globals + kMapLoaded) == 0)
+    // The same four questions as game_in_progress: without a running game the answer is 0
+    const uint32_t globals = TlsSlot(ctx, tls::kGameGlobals);
+    if (globals == 0 || Load8(globals + kIsInProgress) == 0 || Load8(globals + kInitializing) != 0 ||
+        Load8(globals + kMapLoaded) == 0)
         return 0;
     // The first byte says whether the setting is in use. If not, 1 is the normal value
-    uint32_t pair = objects::TlsSlot(ctx, kTlsOptionPair);
-    if (objects::Load8(pair + 0) == 0)
+    const uint32_t pair = TlsSlot(ctx, tls::kMainTiming);
+    if (Load8(pair + 0) == 0)
         return 1;
     // In use: the second byte is the setting itself
-    return objects::Load8(pair + 1);
+    return Load8(pair + 1);
 })
 
 namespace
 {
     // Something that makes the game count only one player; and the same among the players' globals
-    constexpr uint32_t kTlsUnknown184 = 184;
     constexpr uint32_t kPlayersGlobalsFlag216 = 216;
-    constexpr uint32_t kMemoryRegion = 0x82945F50;  // the loaded level's file: whether it is loaded, +4 where its definitions are, +40 how large that is
-}
 
-namespace
-{
     // How many players there are at this console, from 1 to 4; 1 where a split screen isn't possible. (The code
     // of output_user_count_clamped)
     uint32_t OutputUserCountClamped(const PPCContext& ctx)
     {
         namespace player_mapping = h3::native::game::player_mapping;
-        // The same four questions as game_can_use_flashlights: without a running game there is one screen
-        uint32_t globals = objects::TlsSlot(ctx, tls::kGameGlobals);
-        if (globals == 0 || objects::Load8(globals + kFlashlightsAllowed) == 0 || objects::Load8(globals + kInitializing) != 0 ||
-            objects::Load8(globals + kMapLoaded) == 0)
+        // The same four questions as game_in_progress: without a running game there is one screen
+        uint32_t globals = TlsSlot(ctx, tls::kGameGlobals);
+        if (globals == 0 || Load8(globals + kIsInProgress) == 0 || Load8(globals + kInitializing) != 0 ||
+            Load8(globals + kMapLoaded) == 0)
             return 1;
         // Something needs the whole screen (a cutscene, most likely)
-        uint32_t unknown = objects::TlsSlot(ctx, kTlsUnknown184);
-        if (unknown != 0 && objects::Load8(unknown + 5) != 0)
+        uint32_t unknown = TlsSlot(ctx, tls::kCinematics);
+        if (unknown != 0 && Load8(unknown + 5) != 0)
             return 1;
         // The players table can ask for a single screen as well
-        if (objects::Load8(objects::TlsSlot(ctx, tls::kPlayersGlobals) + kPlayersGlobalsFlag216) != 0)
+        if (Load8(TlsSlot(ctx, tls::kPlayersGlobals) + kPlayersGlobalsFlag216) != 0)
             return 1;
         // How many players at this console have their own part of the screen, kept between 1 and 4
-        int32_t count = objects::LoadS16(objects::TlsSlot(ctx, tls::kPlayerMappingGlobals) + player_mapping::kActiveOutputUserCount);
+        int32_t count = LoadS16(TlsSlot(ctx, tls::kPlayerMappingGlobals) + player_mapping::kActiveOutputUserCount);
         if (count <= 1)
             return 1;
         return count < 4 ? uint32_t(count) : 4u;
@@ -258,16 +256,13 @@ H3_REPLACE_INT(8208B418, output_user_count_clamped, {
 //   In:  r3 where to put it (64-bit); r4 milliseconds, or -1 for "forever"
 //   Out: r3 unchanged, or 0 for "forever"
 // (this is the Xbox's own BaseFormatTimeOut, recognised from its code)
-H3_REPLACE_STORES(8258A4F0, base_format_timeout, {
-    uint32_t out = ctx.r3.u32;
+H3_REPLACE_INT(8258A4F0, base_format_timeout, {
+    const uint32_t out = ctx.r3.u32;
     // -1 means "wait forever". The system wants no time at all for that, so give back 0
     if (ctx.r4.s32 == -1)
         return 0;
-    // Only for the replay check: also compare the 8 bytes with what the original leaves there
-    if (run == Run::Check && out >= 0x10000)
-        stores.Watch(out, 8);
     // One millisecond is 10000 steps of 100 nanoseconds. Negative means "this long from now"
-    stores.Store64(out, uint64_t(ctx.r4.u32) * uint64_t(int64_t(-10000)));
+    Store64(out, uint64_t(ctx.r4.u32) * uint64_t(int64_t(-10000)));
     return out;
 })
 
@@ -276,11 +271,11 @@ H3_REPLACE_STORES(8258A4F0, base_format_timeout, {
 //   Out: r3 = 1 or 0; always 1 while no region is set
 // (name unconfirmed)
 H3_REPLACE_INT(8225E550, memory_region_contains, {
-    uint32_t address = ctx.r3.u32;
+    const uint32_t address = ctx.r3.u32;
     // The region's first byte says whether it is set. If not, use 0 for both its start and its size
-    bool set = objects::Load8(kMemoryRegion + 0) != 0;
-    uint32_t size = set ? objects::Load32(kMemoryRegion + 40) : 0;
-    uint32_t base = set ? objects::Load32(kMemoryRegion + 4) : 0;
+    const bool set = Load8(kLevelFile + 0) != 0;
+    const uint32_t size = set ? Load32(kLevelFile + 40) : 0;
+    const uint32_t base = set ? Load32(kLevelFile + 4) : 0;
     // Below the start: outside
     if (set && address < base)
         return 0;
@@ -291,64 +286,50 @@ H3_REPLACE_INT(8225E550, memory_region_contains, {
 
 namespace
 {
-    // The kernel's tick count (system_milliseconds, sub_82080608).
-    uint32_t SystemMilliseconds()
-    {
-        // The first load finds the system's block of clocks, the second reads the milliseconds from it
-        return objects::Load32(objects::Load32(kTimeStampBundleImport) + kTickCount);
-    }
-
     // Stores the clock as a number of 64 bits that keeps growing. The 32-bit clock starts again at 0 after 49
     // days; when it is lower than the last time (+8), that happened, and the upper half goes up by one. Returns
     // the 32-bit clock
-    uint32_t StoreWidenedMilliseconds(const PPCContext& ctx, GuestStores& stores, Run run, uint32_t offset)
+    uint32_t StoreWidenedMilliseconds(PPCContext& ctx, uint8_t* base, uint32_t offset)
     {
-        // The 32-bit clock as it is now, and the main loop's timing record
-        uint32_t now = SystemMilliseconds();
-        uint32_t record = objects::TlsSlot(ctx, kTlsOptionPair);
-        // The last known time, put together from its two 32-bit halves
-        uint64_t previous = uint64_t(objects::Load32(record + 8)) << 32 | objects::Load32(record + 12);
+        // The clock as it is now, the main loop's timing record, and the last known time
+        const uint32_t now = Call(ctx, base, system_milliseconds), record = TlsSlot(ctx, tls::kMainTiming);
+        const uint64_t previous = ppc::Load64(record + 8);
         // Keep the high half of the last time and put the new clock in the low half
         uint64_t value = (previous & 0xFFFFFFFF00000000ull) | now;
         // Lower than before? Time can't go back, so the clock started again at 0: add one to the high half
         if (int64_t(value) < int64_t(previous))
             value += 1ull << 32;
-        // Only for the replay check: also compare the 8 bytes with what the original leaves there
-        if (run == Run::Check && record >= 0x10000)
-            stores.Watch(record + offset, 8);
-        stores.Store64(record + offset, value);
+        Store64(record + offset, value);
         return now;
     }
-
-    constexpr uint32_t kControllerOutputUsers = 0x83142928;  // for each controller, who it belongs to; below 0 nobody
 }
 
 // Notes the time in a record.
-//   In:  r3 record
-//   Out: record +56 = the clock in milliseconds (64-bit); r3 = the same
+//   In:  r3 record {+56 the time in milliseconds, 64 bits}
+//   Out: r3 = the time (its lower 32 bits)
 // (name unconfirmed)
-H3_REPLACE_STORES(821423E8, milliseconds_stamp, {
-    uint32_t record = ctx.r3.u32;
-    // Read the clock
-    uint32_t now = SystemMilliseconds();
-    // Only for the replay check: also compare the 8 bytes with what the original leaves there
-    if (run == Run::Check && record >= 0x10000)
-        stores.Watch(record + 56, 8);
-    // Save it as a 64-bit number whose high half is 0
-    stores.Store64(record + 56, now);
+H3_REPLACE_INT(821423E8, milliseconds_stamp, {
+    const uint32_t record = ctx.r3.u32;
+    GuestFrame frame(ctx, base, 16);
+    const uint32_t now = Call(ctx, base, system_milliseconds);
+    Store64(record + 56, now);
     return now;
 })
 
-// Notes the time in the main loop's timing record. See StoreWidenedMilliseconds above.
+// Notes the time in the main loop's timing record, at +56. See StoreWidenedMilliseconds above.
+//   Out: r3 = the time in milliseconds (32 bits)
 // (name unconfirmed)
-H3_REPLACE_STORES(82142500, milliseconds_stamp_widened_56, {
-    return StoreWidenedMilliseconds(ctx, stores, run, 56);
+H3_REPLACE_INT(82142500, milliseconds_stamp_widened_56, {
+    GuestFrame frame(ctx, base, 16);
+    return StoreWidenedMilliseconds(ctx, base, 56);
 })
 
-// Notes the time in the main loop's timing record. See StoreWidenedMilliseconds above.
+// Notes the time in the main loop's timing record, at +48. See StoreWidenedMilliseconds above.
+//   Out: r3 = the time in milliseconds (32 bits)
 // (name unconfirmed)
-H3_REPLACE_STORES(821421B8, milliseconds_stamp_widened_48, {
-    return StoreWidenedMilliseconds(ctx, stores, run, 48);
+H3_REPLACE_INT(821421B8, milliseconds_stamp_widened_48, {
+    GuestFrame frame(ctx, base, 16);
+    return StoreWidenedMilliseconds(ctx, base, 48);
 })
 
 // Tells which part of a split screen belongs to a controller.
@@ -358,18 +339,18 @@ H3_REPLACE_STORES(821421B8, milliseconds_stamp_widened_48, {
 H3_REPLACE_INT(8208B370, controller_get_output_user, {
     namespace game_globals = h3::native::game::game_globals;
     namespace player_mapping = h3::native::game::player_mapping;
-    int32_t controller = ctx.r3.s32;
+    const int32_t controller = ctx.r3.s32;
     // The first word of the game's options is the kind of game. In kind 3 no controller has a part of the screen
-    if (int32_t(objects::Load32(objects::TlsSlot(ctx, tls::kGameGlobals) + game_globals::kOptions)) == 3)
+    if (int32_t(Load32(TlsSlot(ctx, tls::kGameGlobals) + game_globals::kOptions)) == 3)
         return 4;
     // Nobody at this console has a part of the screen
-    if (objects::LoadS16(objects::TlsSlot(ctx, tls::kPlayerMappingGlobals) + player_mapping::kActiveOutputUserCount) <= 0)
+    if (LoadS16(TlsSlot(ctx, tls::kPlayerMappingGlobals) + player_mapping::kActiveOutputUserCount) <= 0)
         return 4;
     // Both mean "no controller" (255 is -1 kept in one byte)
     if (controller == -1 || controller == 255)
         return 4;
     // A table with one word per controller says who it belongs to (<< 2 is times 4, the size of a word)
-    int32_t user = int32_t(objects::Load32(kControllerOutputUsers + (uint32_t(controller) << 2)));
+    const int32_t user = int32_t(Load32(kControllerUsers + (uint32_t(controller) << 2)));
     if (user < 0)
         return 4;
     // Only answer with a player whose part of the screen really exists now
@@ -382,13 +363,13 @@ H3_REPLACE_INT(8208B370, controller_get_output_user, {
 // (name unconfirmed)
 H3_REPLACE_INT(821B8C30, game_is_playback_not_3, {
     // Find the game globals (the table that describes the current game). No table: no game
-    uint32_t globals = objects::TlsSlot(ctx, tls::kGameGlobals);
+    const uint32_t globals = TlsSlot(ctx, tls::kGameGlobals);
     if (globals == 0)
         return 0;
     // Neither loading nor loaded: no game either
-    if (objects::Load8(globals + kInitializing) == 0 && objects::Load8(globals + kMapLoaded) == 0)
+    if (Load8(globals + kInitializing) == 0 && Load8(globals + kMapLoaded) == 0)
         return 0;
     // There is a game: 0 and 3 are the two values that don't count
-    int16_t option = objects::LoadS16(globals + kPlaybackKind);
+    const int16_t option = LoadS16(globals + kPlaybackKind);
     return option != 0 && option != 3 ? 1u : 0u;
 })

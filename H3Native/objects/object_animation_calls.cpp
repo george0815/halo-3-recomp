@@ -7,6 +7,8 @@
 // recorded calls (H3Native/README.md explains how to read them). Names are ours, not the original symbols ("name
 // unconfirmed"). Each stores in the original's order (missed_stores.h).
 #include "cseries/ppc_float.h"
+#include "game/game_state_layout.h"
+#include "game_function.h"
 #include "guest_call.h"
 #include "native_helpers.h"
 #include "objects/object_reads.h"
@@ -19,40 +21,44 @@
 #include <cstdint>
 #include <optional>
 
+H3_GAME_FUNCTION(820E1DA0, animation_state_offset_get);
+H3_GAME_FUNCTION(822FBE70, animation_channel_get_length_seconds);
+
 namespace names = h3::native::names;  // the game's own names for parts, animations and values
 
-PPC_EXTERN_FUNC(sub_820D63A0);  // timer_update_with_reset
-PPC_EXTERN_FUNC(sub_820D6D80);
-PPC_EXTERN_FUNC(sub_820DB468);  // animation_state_record_initialize
-PPC_EXTERN_FUNC(sub_820DB528);  // animation_state_initialize
-PPC_EXTERN_FUNC(sub_820DBAD8);  // animation_state_record_clear_stopped
-PPC_EXTERN_FUNC(sub_820DC770);  // animation_state_keyframes_enabled
-PPC_EXTERN_FUNC(sub_820DCD80);  // animation_state_pair_export
-PPC_EXTERN_FUNC(sub_820DF7D8);
-PPC_EXTERN_FUNC(sub_820E2418);  // animation_blend_get_base_weight
-PPC_EXTERN_FUNC(sub_820E6368);  // short_to_real_scaled
-PPC_EXTERN_FUNC(sub_820ED738);  // object_play_animation
-PPC_EXTERN_FUNC(sub_820EDAF8);  // animation_state_seek
-PPC_EXTERN_FUNC(sub_82102318);
-PPC_EXTERN_FUNC(sub_82110730);  // impulse_accumulate_scaled
-PPC_EXTERN_FUNC(sub_8211A238);  // animation_state_needs_start
-PPC_EXTERN_FUNC(sub_8228E078);  // weapon_animation_state_initialize
-PPC_EXTERN_FUNC(sub_8228E1A8);
-PPC_EXTERN_FUNC(sub_8228F240);
-PPC_EXTERN_FUNC(sub_822FA840);  // animation_channel_check_last_frame
-PPC_EXTERN_FUNC(sub_822FA988);  // animation_channel_set_fraction
-PPC_EXTERN_FUNC(sub_822FB1A8);
-PPC_EXTERN_FUNC(sub_822FB6B8);  // animation_channel_process_events
-PPC_EXTERN_FUNC(sub_822FB790);  // animation_channel_sample
-PPC_EXTERN_FUNC(sub_823497F8);  // animation_state_pair_clear_stopped
-PPC_EXTERN_FUNC(sub_82362740);  // animation_blend_seconds_get
-PPC_EXTERN_FUNC(sub_82475CE0);
-PPC_EXTERN_FUNC(sub_82477E90);
+H3_GAME_FUNCTION(820D63A0, timer_update_with_reset);
+H3_GAME_FUNCTION(820D6D80, animations_step);
+H3_GAME_FUNCTION(820DB468, animation_state_record_initialize);
+H3_GAME_FUNCTION(820DB528, animation_state_initialize);
+H3_GAME_FUNCTION(820DBAD8, animation_state_record_clear_stopped);
+H3_GAME_FUNCTION(820DC770, animation_state_keyframes_enabled);
+H3_GAME_FUNCTION(820DCD80, animation_state_pair_export);
+H3_GAME_FUNCTION(820DF7D8, animation_channel_advance_if_playing);
+H3_GAME_FUNCTION(820E2418, animation_blend_get_base_weight);
+H3_GAME_FUNCTION(820E6368, short_to_real_scaled);
+H3_GAME_FUNCTION(820ED738, object_play_animation);
+H3_GAME_FUNCTION(820EDAF8, animation_state_seek);
+H3_GAME_FUNCTION(82102318, animation_choose_for_action);
+H3_GAME_FUNCTION(82110730, impulse_accumulate_scaled);
+H3_GAME_FUNCTION(8211A238, animation_state_needs_start);
+H3_GAME_FUNCTION(8228E078, weapon_animation_state_initialize);
+H3_GAME_FUNCTION(8228E1A8, animations_choose_set);
+H3_GAME_FUNCTION(8228F240, animations_play);
+H3_GAME_FUNCTION(822FA840, animation_channel_check_last_frame);
+H3_GAME_FUNCTION(822FA988, animation_channel_set_fraction);
+H3_GAME_FUNCTION(822FB1A8, animation_with_blends_update);
+H3_GAME_FUNCTION(822FB6B8, animation_channel_process_events);
+H3_GAME_FUNCTION(822FB790, animation_channel_sample);
+H3_GAME_FUNCTION(823497F8, animation_state_pair_clear_stopped);
+H3_GAME_FUNCTION(82362740, animation_blend_seconds_get);
+H3_GAME_FUNCTION(82475CE0, first_person_update_bones);
+H3_GAME_FUNCTION(82477E90, view_weapon_pause_animations);
 
 namespace
 {
     using namespace h3::native::helpers;
     namespace objects = h3::native::objects;
+    namespace tls = h3::native::game::tls;  // the list of each thread: where the parts of the game's state are
     namespace ppc = h3::native::cseries::ppc;
     using h3::native::Call;
     using h3::native::GuestFrame;
@@ -67,7 +73,7 @@ namespace
     // An object's entry in the object table (16 bytes): +0 its salt, +3 its type, +12 where its data is
     uint32_t Header(const PPCContext& ctx, uint32_t object)
     {
-        return Load32(objects::TlsSlot(ctx, 168) + 68) + ((object << 4) & 0x000FFFF0);
+        return Load32(objects::TlsSlot(ctx, tls::kObjects) + 68) + ((object << 4) & 0x000FFFF0);
     }
 
     // An object's data from its handle (the same as ObjectOf).
@@ -83,10 +89,10 @@ H3_REPLACE_INT(822FA908, animation_channel_reset, {
     GuestFrame frame(ctx, base, 16);
     // Speed 1
     ctx.f1.f64 = Real(0x820221FC);  // 1.0
-    Call(ctx, base, sub_822FA988, channel);
+    Call(ctx, base, animation_channel_set_fraction, channel);
     // Turn off bit 0
     Store16(channel + 12, Load16(channel + 12) & 0xFFFE);
-    uint32_t result = Call(ctx, base, sub_822FA840, channel, 0u);
+    uint32_t result = Call(ctx, base, animation_channel_check_last_frame, channel);
     uint32_t flags = Load8(channel + 50);
     // Turn on four flags, one after the other, as the original does
     for (uint32_t bit : { 4u, 1u, 8u, 16u })
@@ -128,7 +134,7 @@ H3_REPLACE_INT(8228F050, animation_channel_update_with_overlay, {
     uint32_t sub = channel + 52;
     if (live(sub))
     {
-        update(sub_822FB1A8, sub);
+        update(animation_with_blends_update, sub);
         // The movement of the whole object is added up here, but only when somebody asked for it, and for node 0
         uint32_t mask = uint32_t(r6);
         if (int32_t(uint32_t(r7)) > 0 && (mask == 0 || (Load32(mask) & 1) != 0))
@@ -136,12 +142,12 @@ H3_REPLACE_INT(8228F050, animation_channel_update_with_overlay, {
             ctx.r3.u64 = channel;
             ctx.r5.u64 = r8;
             ctx.f1.f64 = seconds;
-            Call(ctx, base, sub_82110730);
+            Call(ctx, base, impulse_accumulate_scaled);
         }
     }
     else if (live(channel))
-        update(sub_822FB1A8, channel);
-    update(sub_8228F240, channel);
+        update(animation_with_blends_update, channel);
+    update(animations_play, channel);
     return ctx.r3.u32;
 })
 
@@ -160,8 +166,8 @@ H3_REPLACE_INT(822FB4B0, animation_channel_process_events_with_layers, {
     GuestFrame frame(ctx, base, 128);
     // `at(96)` is the place that is at +96 in the original's stack
     auto at = [&](uint32_t offset) { return frame.Address(offset - 80); };
-    Call(ctx, base, sub_820E2418, at(96), part);
-    Call(ctx, base, sub_820E6368, at(96));
+    Call(ctx, base, animation_blend_get_base_weight, at(96), part);
+    Call(ctx, base, short_to_real_scaled, at(96));
     // How much the main animation counts compared with the two layers
     double weight = ctx.f1.f64;
     // Two more registers go to the function as the functions before left them, as in the original
@@ -189,7 +195,7 @@ H3_REPLACE_INT(822FB4B0, animation_channel_process_events_with_layers, {
             ppc::FlushModeOff flushModeOff(ctx);
             ctx.f2.f64 = Single(scale * f2);
         }
-        Call(ctx, base, sub_822FB6B8);
+        Call(ctx, base, animation_channel_process_events);
     };
     // The main animation
     apply(Load32(part + 8), weight, true);
@@ -202,7 +208,7 @@ H3_REPLACE_INT(822FB4B0, animation_channel_process_events_with_layers, {
         uint32_t layer = part + 32 + i * 4, blend = part + 40 + i * 2;
         if (Load16(layer + 2) < 32768 && Short(blend) > 0)
         {
-            Call(ctx, base, sub_820E6368, blend);
+            Call(ctx, base, short_to_real_scaled, blend);
             apply(Load32(layer), ctx.f1.f64, false);
         }
     }
@@ -224,8 +230,8 @@ H3_REPLACE_INT(822FB350, animation_channel_sample_with_layers, {
     GuestFrame frame(ctx, base, 128);
     // `at(96)` is the place that is at +96 in the original's stack
     auto at = [&](uint32_t offset) { return frame.Address(offset - 80); };
-    Call(ctx, base, sub_820E2418, at(96), part);
-    Call(ctx, base, sub_820E6368, at(96));
+    Call(ctx, base, animation_blend_get_base_weight, at(96), part);
+    Call(ctx, base, short_to_real_scaled, at(96));
     // How much the main animation counts compared with the two layers
     double weight = ctx.f1.f64;
     // Three more registers go to the function as the functions before left them, as in the original
@@ -253,7 +259,7 @@ H3_REPLACE_INT(822FB350, animation_channel_sample_with_layers, {
             ppc::FlushModeOff flushModeOff(ctx);
             ctx.f3.f64 = Single(scale * f3);
         }
-        Call(ctx, base, sub_822FB790);
+        Call(ctx, base, animation_channel_sample);
     };
     // The main animation
     apply(Load32(part + 8), weight, true);
@@ -266,7 +272,7 @@ H3_REPLACE_INT(822FB350, animation_channel_sample_with_layers, {
         uint32_t layer = part + 32 + i * 4, blend = part + 40 + i * 2;
         if (Load16(layer + 2) < 32768 && Short(blend) > 0)
         {
-            Call(ctx, base, sub_820E6368, blend);
+            Call(ctx, base, short_to_real_scaled, blend);
             apply(Load32(layer), ctx.f1.f64, false);
         }
     }
@@ -288,13 +294,13 @@ H3_REPLACE_INT(82350E30, object_update_pending_animation, {
     if (Load32(data + 624) == kNone || Load16(data + 630) >= 32768)
         return 0;
     // Build an animation player on the stack, only for this one tick
-    Call(ctx, base, sub_8228E078, at(144));
-    if (True(Call(ctx, base, sub_8228E1A8, at(144), Load32(data + 624), kNone, 1u)))
+    Call(ctx, base, weapon_animation_state_initialize, at(144));
+    if (True(Call(ctx, base, animations_choose_set, at(144), Load32(data + 624), kNone, 1u)))
     {
-        Call(ctx, base, sub_820DB468, at(80));
+        Call(ctx, base, animation_state_record_initialize, at(80));
         // How it should play; the 4096 is one more flag
         uint32_t mode = Load32(data + 640) == 0 ? 20993u : 20993u + 4096u;
-        if (True(Call(ctx, base, sub_820ED738, at(144), at(80), Load32(data + 628), mode)))
+        if (True(Call(ctx, base, object_play_animation, at(144), at(80), Load32(data + 628), mode)))
         {
             constexpr uint32_t kScales = 0x8202AED4;  // 1 / 30
             {
@@ -302,9 +308,9 @@ H3_REPLACE_INT(82350E30, object_update_pending_animation, {
                 // Go to the position it had: from seconds to frames (30 a second)
                 ctx.f1.f64 = Single(Real(data + 632) * Real(kScales + 168));
             }
-            Call(ctx, base, sub_820EDAF8, at(80));
+            Call(ctx, base, animation_state_seek, at(80));
             // Play one tick; a function of the game (0x82350B88) is told about it
-            Call(ctx, base, sub_820DF7D8, at(144), at(80), 0x82350B88u, object);
+            Call(ctx, base, animation_channel_advance_if_playing, at(144), at(80), 0x82350B88u, object);
             uint32_t flags = Load8(at(130));
             {
                 ppc::FlushModeOff flushModeOff(ctx);
@@ -314,7 +320,7 @@ H3_REPLACE_INT(82350E30, object_update_pending_animation, {
             // Flag 4 says that it goes on; done is the opposite
             done = ((flags >> 2) & 1) ^ 1;
         }
-        Call(ctx, base, sub_820DBAD8, at(80));
+        Call(ctx, base, animation_state_record_clear_stopped, at(80));
     }
     // Forget the request
     if (done == 0)
@@ -327,7 +333,7 @@ H3_REPLACE_INT(82350E30, object_update_pending_animation, {
         Store32(current + 636, kNone);
         Store32(current + 640, 0);
     }
-    Call(ctx, base, sub_823497F8, at(144));
+    Call(ctx, base, animation_state_pair_clear_stopped, at(144));
     return done;
 })
 
@@ -375,7 +381,7 @@ H3_REPLACE_INT(823586E0, device_move_bones, {
         ctx.r10.u64 = object;
         ctx.f1.f64 = one;
         // (The function has so many arguments that they are put into the registers one by one)
-        Call(ctx, base, sub_822FB1A8);
+        Call(ctx, base, animation_with_blends_update);
         result = ctx.r3.u32;
     }
     return result;
@@ -403,9 +409,10 @@ H3_REPLACE_INT(82357E48, unit_start_animation, {
         // A unit that a player controls gets one more flag, unless a setting says otherwise
         flags |= 512;
     // 226 is "none": nothing to start, and what plays now is still going on. So keep the pose
-    if (mode == names::kCurrent && kind == names::kCurrent && (more & 0x10) == 0 && !True(Call(ctx, base, sub_8211A238, part)))
+    if (mode == names::kCurrent && kind == names::kCurrent && (more & 0x10) == 0
+        && !True(Call(ctx, base, animation_state_needs_start, part)))
     {
-        Call(ctx, base, sub_820DCD80, part, out);
+        Call(ctx, base, animation_state_pair_export, part, out);
         Store32(out + 108, Load32(0x8202251C));  // 0.0
         return 1;
     }
@@ -416,13 +423,13 @@ H3_REPLACE_INT(82357E48, unit_start_animation, {
     ctx.r8.u64 = flags;
     ctx.r9.u64 = more;
     ctx.r10.u64 = out;
-    Call(ctx, base, sub_82102318);
+    Call(ctx, base, animation_choose_for_action);
     if (!True(ctx.r3.u32))
         return 0;
     // How long should the change from the old one to the new one take? That depends on both
     uint32_t blend = (current == mode || mode == names::kCurrent) ? (quick != 0 ? 1u : 0u) : 1u;
     ctx.f1.f64 = seconds;
-    Call(ctx, base, sub_82362740, 0u, blend, style, kind);
+    Call(ctx, base, animation_blend_seconds_get, 0u, blend, style, kind);
     StoreFloat(out + 108, ctx.f1.f64);
     return 1;
 })
@@ -433,16 +440,16 @@ H3_REPLACE_INT(82357E48, unit_start_animation, {
 // (name unconfirmed)
 H3_REPLACE_INT(82476CA0, first_person_weapon_reset, {
     // Each player has 9264 bytes with two weapons of 4540 bytes
-    uint32_t slot = objects::TlsSlot(ctx, 728) + ctx.r3.u32 * 9264 + ctx.r4.u32 * 4540 + 48;
+    uint32_t slot = objects::TlsSlot(ctx, tls::kFirstPersonWeapons) + ctx.r3.u32 * 9264 + ctx.r4.u32 * 4540 + 48;
     GuestFrame frame(ctx, base, 16);
-    Call(ctx, base, sub_820DB528, slot + 272);
-    Call(ctx, base, sub_820DB528, slot + 220);
+    Call(ctx, base, animation_state_initialize, slot + 272);
+    Call(ctx, base, animation_state_initialize, slot + 220);
     uint32_t main = slot + 44;
     // No animations chosen
     for (uint32_t offset : { 328u, 330u, 332u, 334u, 324u, 326u })
         Store16(slot + offset, 0xFFFF);
-    Call(ctx, base, sub_820DB528, main);
-    Call(ctx, base, sub_820DB528, main + 52);
+    Call(ctx, base, animation_state_initialize, main);
+    Call(ctx, base, animation_state_initialize, main + 52);
     // 0xFFBF is everything but bit 6
     Store16(main + 128, Load16(main + 128) & 0xFFBF);
     return ctx.r3.u32;
@@ -457,7 +464,7 @@ H3_REPLACE_INT(824782D0, player_update_first_person_animation, {
     if (player > 3)
         return 0;
     GuestFrame frame(ctx, base, 64);
-    uint32_t state = objects::TlsSlot(ctx, 728) + player * 9264;
+    uint32_t state = objects::TlsSlot(ctx, tls::kFirstPersonWeapons) + player * 9264;
     // 0x40: there is a special animation. 0x80: it is playing
     uint32_t flags = Load32(state);
     if ((flags & 0x40) == 0)
@@ -467,20 +474,20 @@ H3_REPLACE_INT(824782D0, player_update_first_person_animation, {
         uint32_t animation = state + 92;
         bool playing = false;
         // Is it still a proper animation?
-        if (True(Call(ctx, base, sub_820DC770, animation)))
+        if (True(Call(ctx, base, animation_state_keyframes_enabled, animation)))
         {
             // Move it on by one tick, and work out the pose of the hands from it (8192 bytes for each player)
-            uint32_t buffer = objects::TlsSlot(ctx, 724) + (player << 13);
-            if (True(Call(ctx, base, sub_820D6D80, animation, 0x82473750u, player, Load32(state + 48 + 1132), buffer + 2048, buffer)))
+            uint32_t buffer = objects::TlsSlot(ctx, tls::kFirstPersonBones) + (player << 13);
+            if (True(Call(ctx, base, animations_step, animation, 0x82473750u, player, Load32(state + 48 + 1132), buffer + 2048, buffer)))
             {
                 // Has it reached its end?
                 bool live = Load8(animation + 17) != 0 && Load32(animation) != kNone && Load16(animation + 10) < 32768;
                 bool skip = !live || ((Load8(animation + 50) >> 1) & 1) != 0;
-                if (!skip && !True(Call(ctx, base, sub_8211A238, animation)))
+                if (!skip && !True(Call(ctx, base, animation_state_needs_start, animation)))
                     playing = true;
             }
-            Call(ctx, base, sub_820D63A0, animation);
-            Call(ctx, base, sub_82475CE0, player, 0u);
+            Call(ctx, base, timer_update_with_reset, animation);
+            Call(ctx, base, first_person_update_bones, player, 0u);
         }
         // It is over: forget it
         if (!playing)
@@ -494,7 +501,7 @@ H3_REPLACE_INT(824782D0, player_update_first_person_animation, {
         }
     }
     // May the hands go back to the weapon?
-    if (True(Call(ctx, base, sub_82477E90, player, 0u)))
+    if (True(Call(ctx, base, view_weapon_pause_animations, player, 0u)))
         return 0;
     return 1;
 })
@@ -516,7 +523,7 @@ H3_REPLACE_DOUBLE(82354FD8, object_animation_get_times, {
         double value = zero;
         if (LivePart(block))
         {
-            Call(ctx, base, sub_822FBE70, block);
+            Call(ctx, base, animation_channel_get_length_seconds, block);
             value = ctx.f1.f64;
         }
         StoreFloat(out, value);
@@ -549,7 +556,7 @@ H3_REPLACE_INT(822FB030, animation_channel_get_offset, {
     int32_t index = ppc::Fctiwz(Real(light + 24));
     Store32(frameIndex, uint32_t(index));
     // Read both for this frame
-    uint32_t result = Call(ctx, base, sub_820E1DA0, light, uint32_t(index), values, frameIndex);
+    uint32_t result = Call(ctx, base, animation_state_offset_get, light, uint32_t(index), values, frameIndex);
     ppc::FlushModeOff flushModeOff(ctx);
     // And multiply them by how much this animation counts
     double scale = Real(light + 20);

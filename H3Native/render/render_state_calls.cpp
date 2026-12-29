@@ -8,10 +8,13 @@
 // unconfirmed"). Each stores in the original's order (missed_stores.h).
 #include "cseries/data_array.h"
 #include "cseries/ppc_float.h"
+#include "game/game_state_layout.h"
 #include "guest_call.h"
 #include "native_helpers.h"
 #include "objects/object_reads.h"
 #include "replace.h"
+#include "types/variables_drawing.h"
+#include "types/variables_levels.h"
 
 #include <climits>
 #include <cmath>
@@ -19,47 +22,39 @@
 #include <atomic>
 #include <optional>
 
-PPC_EXTERN_FUNC(sub_820800C8);  // large_memset
-PPC_EXTERN_FUNC(sub_82080608);  // system_milliseconds
-PPC_EXTERN_FUNC(sub_82081228);  // atan2
-PPC_EXTERN_FUNC(sub_82084740);  // data_iterator_next
-PPC_EXTERN_FUNC(sub_82085528);  // datum_delete
-PPC_EXTERN_FUNC(sub_82086FF0);  // format_get_element_sizes
-PPC_EXTERN_FUNC(sub_82088CD0);  // player_mapping_get_appearance
-PPC_EXTERN_FUNC(sub_82098C90);  // pow
-PPC_EXTERN_FUNC(sub_820EDF18);  // ceil
-PPC_EXTERN_FUNC(sub_8211A438);  // tan
-PPC_EXTERN_FUNC(sub_8214CF40);
-PPC_EXTERN_FUNC(sub_8214D8E0);
-PPC_EXTERN_FUNC(sub_8214EA28);
-PPC_EXTERN_FUNC(sub_82152750);  // hud_widget_get_state
-PPC_EXTERN_FUNC(sub_8215EB80);
-PPC_EXTERN_FUNC(sub_8215EC70);
-PPC_EXTERN_FUNC(sub_8216FBF8);  // scenario_object_palette_get_light
-PPC_EXTERN_FUNC(sub_8244D370);  // texture_camera_set_field_of_view
-PPC_EXTERN_FUNC(sub_824572C8);  // slot_table_allocate
-PPC_EXTERN_FUNC(sub_82464A28);  // rasterizer_chain_delete2
-PPC_EXTERN_FUNC(sub_8258E5C0);  // memset
+H3_GAME_FUNCTION(820800C8, large_memset);
+H3_GAME_FUNCTION(82080608, system_milliseconds);
+H3_GAME_FUNCTION(82081228, game_atan2);  // atan2
+H3_GAME_FUNCTION(82084740, data_iterator_next);
+H3_GAME_FUNCTION(82085528, datum_delete);
+H3_GAME_FUNCTION(82086FF0, format_get_element_sizes);
+H3_GAME_FUNCTION(82088CD0, player_mapping_get_appearance);
+H3_GAME_FUNCTION(82098C90, game_pow);  // pow
+H3_GAME_FUNCTION(820EDF18, game_ceil);  // ceil
+H3_GAME_FUNCTION(8211A438, game_tan);  // tan
+H3_GAME_FUNCTION(8214CF40, device_set_vertex_buffer);
+H3_GAME_FUNCTION(8214D8E0, shader_set_numbers);
+H3_GAME_FUNCTION(8214EA28, device_change_block);
+H3_GAME_FUNCTION(82152750, hud_widget_get_state);
+H3_GAME_FUNCTION(8215EB80, geometry_get_vertex_buffer);
+H3_GAME_FUNCTION(8215EC70, geometry_get_index_buffer);
+H3_GAME_FUNCTION(8216FBF8, scenario_object_palette_get_light);
+H3_GAME_FUNCTION(8244D370, texture_camera_set_field_of_view);
+H3_GAME_FUNCTION(824572C8, slot_table_allocate);
+H3_GAME_FUNCTION(82464A28, rasterizer_chain_delete2);
+H3_GAME_FUNCTION(8258E5C0, memory_fill);  // memset
 
 namespace
 {
     using namespace h3::native::helpers;
+    using namespace h3::native::vars;
     namespace objects = h3::native::objects;
+    namespace tls = h3::native::game::tls;  // the list of each thread: where the parts of the game's state are
     namespace ppc = h3::native::cseries::ppc;
     using h3::native::Call;
     using h3::native::GuestFrame;
     using h3::native::cseries::DatumTryAndGet;
     using h3::native::GuestFunction;
-
-    constexpr uint32_t kDevice = 0x828C4694;  // the graphics chip's data
-
-    // The render state stack (render_state_push / pop): the top index, its 18-byte records, and the live counters
-    // they are copied from and to.
-    constexpr uint32_t kStackCount = 0x82745D38;  // how many steps the level was loaded in so far
-
-    constexpr uint32_t kStackRecords = 0x827E88B8;  // how far the table went at the end of each step, 18 bytes for each
-
-    constexpr uint32_t kState = 0x82761558;  // what a level needs: groups of 16 bytes, and their items
 
     // Looks up `count` parameters by name in a list {+0 how many, +4 entries {name, value}}. `keys` is a table of the
     // names, `flags` a table with one byte for each. Each one found is copied to its slot (12 bytes each from self
@@ -106,7 +101,7 @@ namespace
     // Changes one clamp field of a texture slot's word in the device, and marks the word to be sent to the GPU.
     void SetClampField(uint32_t offset, uint32_t value, int sh, int mb, int me, uint64_t dirty)
     {
-        uint32_t device = Load32(kDevice);
+        uint32_t device = Load32(kGraphicsDevice);
         // Change only some bits of the copy (see Insert in native_helpers.h)
         Store32(device + offset, Insert(Load32(device + offset), value, sh, mb, me));
         Store64(device + 24, Load64(device + 24) | dirty);
@@ -143,7 +138,7 @@ namespace
             uint64_t bits = uint64_t(shift >= 64 ? int64_t(1ull << 63) >> 63 : int64_t(1ull << 63) >> shift);
             bits = ppc::Srd(bits, from);
             // There is one mask for the vertex shader's constants, and one (at +8) for the pixel shader's
-            uint32_t device = Load32(kDevice), mask = device + (second != 0 ? 8 : 0);
+            uint32_t device = Load32(kGraphicsDevice), mask = device + (second != 0 ? 8 : 0);
             Store64(mask, set ? (bits | Load64(mask)) : (Load64(mask) & ~bits));
         }
         return list;
@@ -170,20 +165,20 @@ H3_REPLACE_INT(82170F30, device_set_viewport_planes, {
     // How large the view is in each direction
     double width = Single(Real(view + 16) - Real(view + 12)), height = Single(Real(view + 24) - Real(view + 20));
     double depth = Single(Real(view + 8) - Real(view + 4));
-    uint32_t device = Load32(kDevice);
+    uint32_t device = Load32(kGraphicsDevice);
     // The first constant (four numbers): the sizes
     StoreFloat(device + 2116, width);
     StoreFloat(device + 2112, depth);
     Store32(device + 2124, one);
     StoreFloat(device + 2120, height);
-    device = Load32(kDevice);
+    device = Load32(kGraphicsDevice);
     // The second: where each begins
     uint32_t a = Load32(view + 20), b = Load32(view + 12), c = Load32(view + 4);
     Store32(device + 2128, c);
     Store32(device + 2140, zero);
     Store32(device + 2136, a);
     Store32(device + 2132, b);
-    device = Load32(kDevice);
+    device = Load32(kGraphicsDevice);
     // The third: the other two pairs, as where they begin and how large they are
     uint32_t near = Load32(view + 36), left = Load32(view + 28);
     double far = Single(Real(view + 40) - Real(view + 36)), right = Single(Real(view + 32) - Real(view + 28));
@@ -193,7 +188,7 @@ H3_REPLACE_INT(82170F30, device_set_viewport_planes, {
     StoreFloat(device + 2148, far);
     // Mark all three as changed
     uint32_t offset = Load32(kDirty + 8) * 8;
-    device = Load32(kDevice);
+    device = Load32(kGraphicsDevice);
     Store64(device + offset, Load64(device + offset) | Load64(kDirty));
     return view;
 })
@@ -204,45 +199,44 @@ H3_REPLACE_INT(82170F30, device_set_viewport_planes, {
 //        0x828C43B0 = the player's appearance, or a default one
 // (name unconfirmed)
 H3_REPLACE_INT(82152610, particle_system_lists_build, {
-    constexpr uint32_t kLists = 0x827F1A10;  // lists of particle systems, sorted for drawing
     uint32_t player = ctx.r3.u32;
     GuestFrame frame(ctx, base, 64);
     // Make the four lists empty
-    for (uint32_t list = kLists + 2560; int32_t(list) < int32_t(kLists + 12816); list += 2564)
+    for (uint32_t list = kParticlesToDraw + 2560; int32_t(list) < int32_t(kParticlesToDraw + 12816); list += 2564)
         Store32(list, 0);
     // Is this view one player's own? Then some systems are only for that player
-    bool alone = player != kNone && Load32(objects::TlsSlot(ctx, 268) + player * 12 + 1412) == 0;
+    bool alone = player != kNone && Load32(objects::TlsSlot(ctx, tls::kDirectors) + player * 12 + 1412) == 0;
     uint32_t who = alone ? player : kNone;
     // Set up a cursor over all particle systems on the stack
     uint32_t sort = frame.Address(0), current = frame.Address(16), iterator = frame.Address(20);
     Store32(iterator + 8, kNone);
     Store32(iterator + 4, kNone);
-    Store32(iterator, objects::TlsSlot(ctx, 340));
-    uint32_t cluster = Call(ctx, base, sub_82084740, iterator);
+    Store32(iterator, objects::TlsSlot(ctx, tls::kParticleSystems));
+    uint32_t cluster = Call(ctx, base, data_iterator_next, iterator);
     Store32(current, cluster);
     // Go through all of them
     while (cluster != 0)
     {
         // When should it be drawn? 0 to 3 is one of the lists, everything else means not at all
-        int32_t kind = int32_t(Call(ctx, base, sub_82152750, cluster, who, sort));
+        int32_t kind = int32_t(Call(ctx, base, hud_widget_get_state, cluster, who, sort));
         if (kind < 4)
         {
-            uint32_t list = uint32_t(kind) * 2564 + kLists;
+            uint32_t list = uint32_t(kind) * 2564 + kParticlesToDraw;
             uint32_t handle = Load32(iterator + 4), byte = Load8(sort);
             // Add it at the end of the list
             Store32(list + Load32(list + 2560) * 8, handle);
             Store8(list + Load32(list + 2560) * 8 + 4, byte);
             Store32(list + 2560, Load32(list + 2560) + 1);
         }
-        cluster = Call(ctx, base, sub_82084740, iterator);
+        cluster = Call(ctx, base, data_iterator_next, iterator);
         Store32(current, cluster);
     }
     // The player's own colours and so on, or a default from the game's data
-    uint32_t result = Call(ctx, base, sub_82088CD0, player);
-    Store32(0x828C43B0, result);
-    if (result == 0)
+    uint32_t appearance = Call(ctx, base, player_mapping_get_appearance, player);
+    Store32(0x828C43B0, appearance);
+    if (appearance == 0)
         Store32(0x828C43B0, 0x820416F8);
-    return result;
+    return appearance;
 })
 
 // Finds where a key is, or where it should go, in a hash table with 12287 places.
@@ -252,7 +246,7 @@ H3_REPLACE_INT(82152610, particle_system_lists_build, {
 //        +0x4713C counts the extra tries, +0x47138 the failures
 // (name unconfirmed)
 H3_REPLACE_INT(821717A0, resource_hash_find_slot, {
-    constexpr uint32_t kCounters = 0x830F5D70, kTable = kCounters + 65536 - 4092;  // tables for drawing: entries, and how many
+    constexpr uint32_t kTable = kShaderRecords + 65536 - 4092;
     uint64_t key = ctx.r4.u64;
     uint32_t tag = ctx.r5.u32, low = uint32_t(key), high = uint32_t(key >> 32);
     // Mix the bits of the key well, so that keys that are almost the same end up in very different places
@@ -268,7 +262,7 @@ H3_REPLACE_INT(821717A0, resource_hash_find_slot, {
     uint32_t entry = Load32(kTable + index * 4);
     if (entry == 0)
         return kTable + index * 4;
-    uint32_t probes = Load32(kCounters + 291132);
+    uint32_t probes = Load32(kShaderRecords + 291132);
     for (uint32_t step = 0;;)
     {
         // Is it this key? The number has to be the same as well (the upper 6 bits of +12)
@@ -279,12 +273,12 @@ H3_REPLACE_INT(821717A0, resource_hash_find_slot, {
         uint32_t next = step + index + 1;
         ++probes;
         step += 2;
-        Store32(kCounters + 291132, probes);
+        Store32(kShaderRecords + 291132, probes);
         index = HashSlot(next);
         // 11 tries are enough
         if (int32_t(step) > 20)
         {
-            Store32(kCounters + 291128, Load32(kCounters + 291128) + 1);
+            Store32(kShaderRecords + 291128, Load32(kShaderRecords + 291128) + 1);
             return 0;
         }
         entry = Load32(kTable + index * 4);
@@ -312,13 +306,13 @@ H3_REPLACE_INT(82465540, shader_parameters_pick_2, {
 // (name unconfirmed)
 H3_REPLACE_INT(82153D28, render_state_push, {
     // One more on the stack
-    uint32_t count = Load32(kStackCount) + 1;
-    Store32(kStackCount, count);
+    uint32_t count = Load32(kRenderListLevel) + 1;
+    Store32(kRenderListLevel, count);
     // Read all nine first, then store them: the original does it in that order too
     uint16_t values[9];
     for (int i = 0; i < 9; ++i)
-        values[i] = uint16_t(Load16(kState + kPushOrder[i].state));
-    uint32_t record = kStackRecords + count * 18;
+        values[i] = uint16_t(Load16(kRenderObjects + kPushOrder[i].state));
+    uint32_t record = kRenderListBegins + count * 18;
     for (int i = 0; i < 9; ++i)
         Store16(record + kPushOrder[i].record, values[i]);
     // The original has one of them left in r3
@@ -330,69 +324,38 @@ H3_REPLACE_INT(82153D28, render_state_push, {
 //   Out: the counters (in the block at 0x82761558); nothing when nothing was saved
 // (name unconfirmed)
 H3_REPLACE_INT(82172E70, render_state_pop, {
-    int32_t count = int32_t(Load32(kStackCount));
+    int32_t count = int32_t(Load32(kRenderListLevel));
     // Nothing was saved
     if (count < 0)
         return ctx.r3.u32;
-    Store32(kStackCount, uint32_t(count - 1));
-    uint32_t record = kStackRecords + uint32_t(count) * 18;
+    Store32(kRenderListLevel, uint32_t(count - 1));
+    uint32_t record = kRenderListBegins + uint32_t(count) * 18;
     // Copy the nine counters back
     for (const StackField& field : kPushOrder)
-        Store16(kState + field.state, Load16(record + field.record));
-    return kStackRecords + 2;
+        Store16(kRenderObjects + field.state, Load16(record + field.record));
+    return kRenderListBegins + 2;
 })
 
-// Resets the parts added since the last render_state_push.
-// Goes over the groups added since then, and clears the first word of every 88-byte part they hold.
-//   In:  nothing
-//   Out: the parts cleared; flag 8 on each group that has any
+// Resets the parts of the picture that were added since the last render_state_push.
+//   Out: r3 as it came
 // (name unconfirmed)
 H3_REPLACE_INT(82162750, render_state_clear_pending, {
-    // Where are we now, and where were we when the stack was last pushed?
-    uint32_t last = Load16(kState + 2);
-    int32_t index = int32_t(Load16(kStackRecords + Load32(kStackCount) * 18)) - 1;
-    uint32_t entry;
-    if (index < int32_t(last) - 1)
+    // The groups {(2 bytes) bits, .., +4 their first part, +8 (2 bytes) how many parts, ..}
+    constexpr uint32_t kGroups = kRenderObjects + 4, kGroupBytes = 16, kIsCleared = 8;
+    constexpr uint32_t kParts = kRenderObjects + 12376, kPartBytes = 88, kLevelBytes = 18;
+    // For each push it is noted how many groups there were
+    const uint32_t firstNew = Load16(kRenderListBegins + Load32(kRenderListLevel) * kLevelBytes);
+    for (uint32_t i = firstNew; i < Load16(kRenderObjects + 2); ++i)
     {
-        // Begin with the first group after that
-        index = index + 1;
-        entry = kState + 4 + uint32_t(index) * 16;
-    }
-    else
-    {
-        // None was added
-        index = -1;
-        entry = 0;
-    }
-    if (entry == 0)
-        return ctx.r3.u32;
-    uint32_t next = kState + 4 + uint32_t(index) * 16;
-    for (;;)
-    {
-        // Which parts belong to this group?
-        int32_t first = int32_t(Load32(entry + 4)), end = int32_t(Load16(entry + 8)) + first;
-        if (first < end)
+        const uint32_t group = kGroups + i * kGroupBytes, first = Load32(group + 4), end = first + Load16(group + 8);
+        // Clear the first word of each part, and note it for the group
+        for (uint32_t part = first; int32_t(part) < int32_t(end); ++part)
         {
-            // Clear the first word of each (88 bytes) and set flag 8 on the group
-            uint32_t at = kState + 12376 + uint32_t(first) * 88;
-            uint32_t left = uint32_t(end - first);
-            do
-            {
-                Store32(at, 0);
-                --left;
-                Store16(entry, Load16(entry) | 8);
-                at += 88;
-            } while (left != 0);
+            Store32(kParts + part * kPartBytes, 0);
+            Store16(group, Load16(group) | kIsCleared);
         }
-        // That was the last group
-        if (index >= int32_t(Load16(kState + 2)) - 1)
-            return ctx.r3.u32;
-        next += 16;
-        ++index;
-        entry = next;
-        if (entry == 0)
-            return ctx.r3.u32;
     }
+    return ctx.r3.u32;
 })
 
 // Switches the shaders to one of the scenario's lights.
@@ -401,14 +364,14 @@ H3_REPLACE_INT(82162750, render_state_clear_pending, {
 //   Out: its direction and colour in the shader constants (device +5872 and +5888), marked to be sent
 // (name unconfirmed)
 H3_REPLACE_INT(8216FB18, render_set_palette_light, {
-    constexpr uint32_t kMode = 0x8273A190, kVectors = 0x8281DC14, kDirty = 0x8319B000;
+    constexpr uint32_t kDirty = 0x8319B000;
     uint32_t result = ctx.r3.u32;
     // Another light than last time: get its direction and colour
-    if (Load32(kMode) != result)
+    if (Load32(kPaletteLightNow) != result)
     {
         GuestFrame frame(ctx, base, 16);
-        result = Call(ctx, base, sub_8216FBF8, result, kVectors, kVectors + 16);
-        Store32(kMode, result);
+        result = Call(ctx, base, scenario_object_palette_get_light, result, kPaletteLight, kPaletteLight + 16);
+        Store32(kPaletteLightNow, result);
     }
     // The first time, work out which "changed" bits these constants have (6 is bits 1 and 2)
     uint32_t once = Load32(kDirty + 16);
@@ -418,16 +381,16 @@ H3_REPLACE_INT(8216FB18, render_set_palette_light, {
         Store64(kDirty, 6);
         Store32(kDirty + 8, 0);
     }
-    uint32_t device = Load32(kDevice);
+    uint32_t device = Load32(kGraphicsDevice);
     // Copy both into the shader constants
     for (uint32_t i = 0; i < 16; i += 4)
-        Store32(device + 5872 + i, Load32(kVectors + 16 + i));
-    device = Load32(kDevice);
+        Store32(device + 5872 + i, Load32(kPaletteLight + 16 + i));
+    device = Load32(kGraphicsDevice);
     for (uint32_t i = 0; i < 16; i += 4)
-        Store32(device + 5888 + i, Load32(kVectors + i));
+        Store32(device + 5888 + i, Load32(kPaletteLight + i));
     // Mark them as changed
     uint32_t offset = Load32(kDirty + 8) * 8;
-    device = Load32(kDevice);
+    device = Load32(kGraphicsDevice);
     Store64(device + offset, Load64(device + offset) | Load64(kDirty));
     return result;
 })
@@ -438,7 +401,7 @@ H3_REPLACE_INT(8216FB18, render_set_palette_light, {
 //   Out: three fields of the slot's word in the device, marked to be sent to the GPU
 // (name unconfirmed)
 H3_REPLACE_INT(82167BE0, device_set_texture_clamp, {
-    constexpr uint32_t kCache = 0x827C6110, kCodes = 0x8273A1C8;
+    constexpr uint32_t kCache = 0x827C6110;
     uint32_t slot = ctx.r3.u32, source = ctx.r4.u32, op = ctx.r5.u32, destination = ctx.r6.u32;
     // Put the three settings into one number, to compare with what the slot has. Nothing to do if that is the same
     uint32_t packed = (((source << 4) | op) << 4) | destination;
@@ -449,9 +412,9 @@ H3_REPLACE_INT(82167BE0, device_set_texture_clamp, {
     uint32_t offset = (slot + 48) * 24;
     uint64_t dirty = ppc::Srd(1ull << 63, uint64_t(slot + 32));
     // One field for each direction; a table turns the game's setting into the hardware's
-    SetClampField(offset, Load32(kCodes + source * 4), 10, 19, 21, dirty);
-    SetClampField(offset, Load32(kCodes + op * 4), 13, 16, 18, dirty);
-    SetClampField(offset, Load32(kCodes + destination * 4), 16, 13, 15, dirty);
+    SetClampField(offset, Load32(kClampModes + source * 4), 10, 19, 21, dirty);
+    SetClampField(offset, Load32(kClampModes + op * 4), 13, 16, 18, dirty);
+    SetClampField(offset, Load32(kClampModes + destination * 4), 16, 13, 15, dirty);
     return 0;
 })
 
@@ -464,7 +427,39 @@ H3_REPLACE_INT(82148798, camera_init_from, {
     uint32_t camera = ctx.r3.u32, source = ctx.r4.u32;
     GuestFrame frame(ctx, base, 64);
     // Copy position, forward and up
-    if (source != 0)
+    if (source == 0)
+    {
+        // No camera: the default ones from the game's data
+        uint32_t width = Load32(kScreenWidth), height = Load32(kScreenHeight);  // 1152 and 640, to divide by
+        for (uint32_t i = 0; i < 12; i += 4)
+            Store32(camera + i, Load32(0x8203AA90 + i));
+        for (uint32_t i = 0; i < 12; i += 4)
+            Store32(camera + 12 + i, Load32(0x8203AACC + i));
+        for (uint32_t i = 0; i < 12; i += 4)
+            Store32(camera + 24 + i, Load32(0x8203AAE4 + i));
+        {
+            ppc::FlushModeOff flushModeOff(ctx);
+            // How much we see from top to bottom, worked out from how much we see from side to side and the screen's
+            // shape: the tangent of half the angle...
+            ctx.f1.f64 = Single(Real(0x827BE754) * Real(kHalf));
+        }
+        Call(ctx, base, game_tan);
+        {
+            ppc::FlushModeOff flushModeOff(ctx);
+            // ... divided by width / height...
+            double tangent = Single(ctx.f1.f64);
+            double aspect = Single(Single(double(int16_t(width))) / Single(double(int16_t(height))));
+            ctx.f1.f64 = Single(tangent / aspect);
+            ctx.f2.f64 = ppc::LoadDouble(0x82000C88);  // 1.0
+        }
+        Call(ctx, base, game_atan2);
+        ppc::FlushModeOff flushModeOff(ctx);
+        // ... and back to an angle (arctangent), times two
+        double angle = Single(ctx.f1.f64);
+        Store32(camera + 44, Load32(kOne));
+        StoreFloat(camera + 40, Single(angle * Real(0x820242D8)));
+    }
+    else
     {
         for (uint32_t i = 0; i < 12; i += 4)
             Store32(camera + i, Load32(source + i));
@@ -480,38 +475,6 @@ H3_REPLACE_INT(82148798, camera_init_from, {
         double scale = Real(0x8204B80C);  // 0.785
         StoreFloat(camera + 40, Single(Real(camera + 40) * scale));
         StoreFloat(camera + 44, Single(vertical * scale));
-    }
-    else
-    {
-        // No camera: the default ones from the game's data
-        uint32_t width = Load32(0x8273A248), height = Load32(0x8273A24C);  // 1152 and 640, to divide by
-        for (uint32_t i = 0; i < 12; i += 4)
-            Store32(camera + i, Load32(0x8203AA90 + i));
-        for (uint32_t i = 0; i < 12; i += 4)
-            Store32(camera + 12 + i, Load32(0x8203AACC + i));
-        for (uint32_t i = 0; i < 12; i += 4)
-            Store32(camera + 24 + i, Load32(0x8203AAE4 + i));
-        {
-            ppc::FlushModeOff flushModeOff(ctx);
-            // How much we see from top to bottom, worked out from how much we see from side to side and the screen's
-            // shape: the tangent of half the angle...
-            ctx.f1.f64 = Single(Real(0x827BE754) * Real(kHalf));
-        }
-        Call(ctx, base, sub_8211A438);
-        {
-            ppc::FlushModeOff flushModeOff(ctx);
-            // ... divided by width / height...
-            double tangent = Single(ctx.f1.f64);
-            double aspect = Single(Single(double(int16_t(width))) / Single(double(int16_t(height))));
-            ctx.f1.f64 = Single(tangent / aspect);
-            ctx.f2.f64 = ppc::LoadDouble(0x82000C88);  // 1.0
-        }
-        Call(ctx, base, sub_82081228);
-        ppc::FlushModeOff flushModeOff(ctx);
-        // ... and back to an angle (arctangent), times two
-        double angle = Single(ctx.f1.f64);
-        Store32(camera + 44, Load32(kOne));
-        StoreFloat(camera + 40, Single(angle * Real(0x820242D8)));
     }
     Store8(camera + 36, 0);
     // The nearest and farthest distance drawn
@@ -532,7 +495,7 @@ H3_REPLACE_INT(8214BCF0, effect_inputs_update, {
     uint32_t bits = Load32(inputs + 56) & ~done & ctx.r4.u32;
     if ((bits & 2) != 0)
     {
-        uint32_t time = objects::TlsSlot(ctx, 188);
+        uint32_t time = objects::TlsSlot(ctx, tls::kGameTimeGlobals);
         int32_t ticks = int16_t(Load16(time + 4)), now = int32_t(Load32(time + 12));
         // A division that has no answer: let the original do what it does there
         if (ticks == 0 || (now == INT_MIN && ticks == -1))
@@ -559,7 +522,7 @@ H3_REPLACE_INT(8214BCF0, effect_inputs_update, {
         // And the time within the current second, which repeats
         if ((bits & 2) != 0)
         {
-            uint32_t time = objects::TlsSlot(ctx, 188);
+            uint32_t time = objects::TlsSlot(ctx, tls::kGameTimeGlobals);
             int32_t ticks = int16_t(Load16(time + 4)), now = int32_t(Load32(time + 12));
             double scale = Real(time + 8);
             Store32(inputs + 52, done | bits);
@@ -579,16 +542,15 @@ H3_REPLACE_INT(8214BCF0, effect_inputs_update, {
 //   Out: +6276 (also copied to 0x827BB5F8 +1032) and +30856 = the values saved last
 // (name unconfirmed: what the two settings are isn't known)
 H3_REPLACE_INT(82163450, render_state_stack_pop, {
-    constexpr uint32_t kStack = 0x8281DC68, kMirror = 0x827BB5F8;
     // One fewer on the stack
-    uint32_t depth = Load32(kStack + 30860) - 1;
-    Store32(kStack + 30860, depth);
+    uint32_t depth = Load32(kDrawingSteps + 30860) - 1;
+    Store32(kDrawingSteps + 30860, depth);
     // Copy both settings back
-    uint32_t value = Load32(kStack + 30868 + depth * 4);
-    Store32(kStack + 6276, value);
-    uint32_t other = Load32(kStack + 30892 + depth * 4);
-    Store16(kMirror + 1032, value);
-    Store32(kStack + 30856, other);
+    uint32_t value = Load32(kDrawingSteps + 30868 + depth * 4);
+    Store32(kDrawingSteps + 6276, value);
+    uint32_t other = Load32(kDrawingSteps + 30892 + depth * 4);
+    Store16(kSortedParts + 1032, value);
+    Store32(kDrawingSteps + 30856, other);
     return ctx.r3.u32;
 })
 
@@ -597,7 +559,7 @@ H3_REPLACE_INT(82163450, render_state_stack_pop, {
 //   Out: +16384 and +0x3C004 (how many parts, see render_object_part_add) = the values saved last
 // (name unconfirmed)
 H3_REPLACE_INT(82172F50, render_object_stack_pop, {
-    uint32_t block = objects::TlsSlot(ctx, 740), counter = block + 0x3C00C;
+    uint32_t block = objects::TlsSlot(ctx, tls::kRenderObject), counter = block + 0x3C00C;
     // One fewer on the stack
     uint32_t depth = Load32(counter) - 1;
     Store32(counter, depth);
@@ -613,7 +575,7 @@ H3_REPLACE_INT(82172F50, render_object_stack_pop, {
 //   Out: r3 = the part's index in the list (room for 8192, 28 bytes each), or NONE when full
 // (name unconfirmed)
 H3_REPLACE_INT(821644B8, render_object_part_add, {
-    uint32_t owner = ctx.r3.u32, block = objects::TlsSlot(ctx, 740), counter = block + 0x3C004;
+    uint32_t owner = ctx.r3.u32, block = objects::TlsSlot(ctx, tls::kRenderObject), counter = block + 0x3C004;
     uint32_t index = Load32(counter);
     // The list is full
     if (int32_t(index) >= 8192)
@@ -640,16 +602,16 @@ H3_REPLACE_INT(821644B8, render_object_part_add, {
 //   In:  nothing ("interaction ripples": 128 entries of 40 bytes)
 // (name unconfirmed)
 H3_REPLACE_INT(8244ACE8, water_ripples_initialize_for_new_map, {
-    uint32_t entries = objects::TlsSlot(ctx, 480);
+    uint32_t entries = objects::TlsSlot(ctx, tls::kRipples);
     if (entries != 0)
     {
         // "None" in all 128 of them
         for (uint32_t i = 0; i < 128; ++i)
             Store32(entries + 36 + i * 40, kNone);
     }
-    Store32(0x8281DC64, 0);
+    Store32(kWaterCount, 0);
     Store32(0x828C46F0, 0);
-    Store32(0x8273A184, kNone);
+    Store32(kWaterMovedSince, kNone);
     return ctx.r3.u32;
 })
 
@@ -657,41 +619,41 @@ H3_REPLACE_INT(8244ACE8, water_ripples_initialize_for_new_map, {
 // (name unconfirmed)
 H3_REPLACE_INT(82170020, render_globals_reset, {
     // Each of these remembers what the graphics chip was last told. "None" is -1, with 16 or 32 bits
-    Store32(0x82738D1C, kNone);
+    Store32(kShaderPieceNow, kNone);
     // And this one is a real number: 0.0
-    Store32(0x828C4708, Load32(0x8202251C));
-    Store16(0x827BBAA4, 0xFFFF);
+    Store32(kShaderFade, Load32(0x8202251C));
+    Store16(kShaderRoomNow, 0xFFFF);
     Store32(0x82737704, kNone);
     Store16(0x827BBAA8, 0xFFFF);
-    Store32(0x8273A150, kNone);
+    Store32(kReflectionPictures, kNone);
     Store16(0x827BBAAC, 0xFFFF);
     Store32(0x8273A154, kNone);
-    Store32(0x828C470C, 0);
-    Store32(0x8273A158, kNone);
+    Store32(kShaderAskFunction, 0);
+    Store32(kShaderObjectNow, kNone);
     return ctx.r3.u32;
 })
 
 // Puts the renderer's debugging settings back to their defaults, if they were changed (0x828C4838).
 // (name unconfirmed: "debug" is a guess)
 H3_REPLACE_INT(82172B88, render_reset_debug_state, {
-    uint32_t pending = Load8(0x828C4838);
-    Store8(0x828C482F, 0);  // + 18479
+    uint32_t pending = Load8(kMustForgetPictures);
+    Store8(kRecordsCommands, 0);  // + 18479
     // Nothing was changed
     if (pending == 0)
         return ctx.r3.u32;
     GuestFrame frame(ctx, base, 16);
     // The defaults
-    Store32(0x8281DAB8, 13);
-    Store32(0x8281DAB4, 5);
-    Store32(0x8281DAB0, 8);
-    Store32(0x8281DAAC, 17);
-    uint32_t result = Call(ctx, base, sub_820800C8, 0x8273A1D8u, 0u, 104u);
-    Store8(0x828C4838, 0);
+    Store32(kBlendWay, 13);
+    Store32(kAlphaWay, 5);
+    Store32(kDepthWay, 8);
+    Store32(kStencilWay, 17);
+    uint32_t result = Call(ctx, base, large_memset, kChosenPictures, 0u, 104u);
+    Store8(kMustForgetPictures, 0);
     // And a vector (16 bytes), copied from where the original is kept
     for (uint32_t i = 0; i < 16; i += 4)
     {
         uint32_t word = Load32(0x8273A160 + i);
-        Store32(0x830F5D20 + i, word);
+        Store32(kLastMaterial + i, word);
     }
     return result;
 })
@@ -701,19 +663,18 @@ H3_REPLACE_INT(82172B88, render_reset_debug_state, {
 //   Out: the effect at 0x8286531C, covering 0 to 1 in both directions
 // (name unconfirmed)
 H3_REPLACE_INT(8217FDD0, render_fade_start, {
-    constexpr uint32_t kPending = 0x828C4843, kColor = 0x8286532C, kFade = 0x8286531C;
     // None is waiting
-    if (Load8(kPending) == 0)
+    if (Load8(kFadePartsWereAdded) == 0)
         return ctx.r3.u32;
-    Store64(kColor, Load64(ctx.r3.u32));
-    Store8(kPending, 0);
-    Store8(0x828C4848, 1);
+    Store64(kFadeSize, Load64(ctx.r3.u32));
+    Store8(kFadePartsWereAdded, 0);
+    Store8(kFadeHasBegun, 1);
     // The whole screen: from 0 to 1 in both directions
     uint32_t zero = Load32(0x8202251C), one = Load32(0x820221FC);  // 0.0; 1.0
-    Store32(kFade, zero);
-    Store32(kFade + 4, zero);
-    Store32(kFade + 8, one);
-    Store32(kFade + 12, one);
+    Store32(kFadeColor, zero);
+    Store32(kFadeColor + 4, zero);
+    Store32(kFadeColor + 8, one);
+    Store32(kFadeColor + 12, one);
     return ctx.r3.u32;
 })
 
@@ -724,12 +685,12 @@ H3_REPLACE_INT(8217FDD0, render_fade_start, {
 H3_REPLACE_INT(8244D778, scripted_exposure_set, {
     double stops = ctx.f1.f64;
     GuestFrame frame(ctx, base, 32);
-    h3::GuestRef<float>(objects::TlsSlot(ctx, 224) + 8) = float(ppc::Neg(stops));
+    h3::GuestRef<float>(objects::TlsSlot(ctx, tls::kScriptedExposure) + 8) = float(ppc::Neg(stops));
     // 2 to the power of the stops. (The game's power function takes f1 and f2)
     ctx.f1.f64 = ppc::LoadDouble(0x82001258);  // 2.0
     ctx.f2.f64 = stops;
-    Call(ctx, base, sub_82098C90);
-    h3::GuestRef<float>(objects::TlsSlot(ctx, 224) + 4) = float(ctx.f1.f64);
+    Call(ctx, base, game_pow);
+    h3::GuestRef<float>(objects::TlsSlot(ctx, tls::kScriptedExposure) + 4) = float(ctx.f1.f64);
     return ctx.r3.u32;
 })
 
@@ -738,7 +699,7 @@ H3_REPLACE_INT(8244D778, scripted_exposure_set, {
 //   Out: TLS 224: flag 4 on, +20 to +32 the values, +36 now, +40 when it ends (in ticks, rounded up)
 // (name unconfirmed)
 H3_REPLACE_INT(8244D6D0, scripted_exposure_start, {
-    uint32_t time = objects::TlsSlot(ctx, 188), marker = objects::TlsSlot(ctx, 224);
+    uint32_t time = objects::TlsSlot(ctx, tls::kGameTimeGlobals), marker = objects::TlsSlot(ctx, tls::kScriptedExposure);
     // Note what was asked for, and that it starts now
     Store32(marker, Load32(marker) | 4);
     StoreFloat(marker + 28, ctx.f3.f64);
@@ -752,9 +713,9 @@ H3_REPLACE_INT(8244D6D0, scripted_exposure_start, {
         double ticks = Single(double(int16_t(Load16(time + 4))));
         ctx.f1.f64 = Single(ticks * ctx.f5.f64);
     }
-    uint32_t result = Call(ctx, base, sub_820EDF18);
+    uint32_t result = Call(ctx, base, game_ceil);
     int32_t rounded = ppc::Fctiwz(Single(ctx.f1.f64));
-    marker = objects::TlsSlot(ctx, 224);
+    marker = objects::TlsSlot(ctx, tls::kScriptedExposure);
     Store32(marker + 40, Load32(marker + 36) + uint32_t(rounded));
     return result;
 })
@@ -766,12 +727,12 @@ H3_REPLACE_INT(82161858, texture_format_get_element_sizes, {
     uint32_t first = ctx.r4.u32, second = ctx.r5.u32;
     GuestFrame frame(ctx, base, 32);
     // Always ask for both, on the stack, and then copy those that are wanted
-    uint32_t result = Call(ctx, base, sub_82086FF0, ctx.r3.u32, frame.Address(0), frame.Address(4));
+    uint32_t elementSizes = Call(ctx, base, format_get_element_sizes, ctx.r3.u32, frame.Address(0), frame.Address(4));
     if (first != 0)
         Store32(first, Load32(frame.Address(0)));
     if (second != 0)
         Store32(second, Load32(frame.Address(4)));
-    return result;
+    return elementSizes;
 })
 
 // Gives a texture's width, height and depth in pixels. The hardware stores each minus 1, packed into one word in one
@@ -816,11 +777,11 @@ H3_REPLACE_INT(824649C8, beam_gpu_delete, {
         return kNone;
     GuestFrame frame(ctx, base, 48);
     // Free the chain of data that hangs from it, note that it has none, and then delete the entry itself
-    uint32_t entry = Load32(objects::TlsSlot(ctx, 488) + 68) + ((handle << 4) & 0x000FFFF0);
-    Call(ctx, base, sub_82464A28, Load32(entry + 8), 1u);
+    uint32_t entry = Load32(objects::TlsSlot(ctx, tls::kBeamGpu) + 68) + ((handle << 4) & 0x000FFFF0);
+    Call(ctx, base, rasterizer_chain_delete2, Load32(entry + 8));
     Store32(entry + 8, kNone);
     Store16(entry + 12, 0);
-    return Call(ctx, base, sub_82085528, objects::TlsSlot(ctx, 488), handle);
+    return Call(ctx, base, datum_delete, objects::TlsSlot(ctx, tls::kBeamGpu), handle);
 })
 
 // Takes some memory that lasts for one frame, in pieces of 32 bytes.
@@ -832,7 +793,7 @@ H3_REPLACE_INT(82157A88, render_scratch_allocate, {
     int32_t bytes = int32_t(ctx.r3.u32);
     if (bytes <= 0)
         return 0;
-    constexpr uint32_t kPool = 0x82761558, kUsed = kPool + 0x1FABC, kBlocks = kPool + 0x1F2BC;
+    constexpr uint32_t kUsed = kRenderObjects + 0x1FABC, kBlocks = kRenderObjects + 0x1F2BC;
     uint32_t used = Load16(kUsed);
     // How many pieces of 32 bytes that is, rounded up
     int32_t total = int32_t(used) + ((bytes + 31) >> 5);
@@ -854,16 +815,15 @@ H3_REPLACE_INT(8215ADD8, render_heap_allocate, {
     int32_t whole = bytes / 4 * 4, size = bytes;
     if (bytes - whole != 0)
         size = bytes - (bytes - whole) + 4;
-    constexpr uint32_t kHeap = 0x8283C2D0;  // memory for drawing: +8 how much is used
-    uint32_t used = Load32(kHeap + 8);
+    uint32_t used = Load32(kRenderHeap + 8);
     int32_t end = int32_t(used + uint32_t(size));
     // Full: 0x29000 is 164 KB
     if (end > 0x29000)
         return kNone;
-    Store32(kHeap + 8, uint32_t(end));
+    Store32(kRenderHeap + 8, uint32_t(end));
     // A new record
-    if (end > int32_t(Load32(kHeap + 0x2900C)))
-        Store32(kHeap + 0x2900C, uint32_t(end));
+    if (end > int32_t(Load32(kRenderHeap + 0x2900C)))
+        Store32(kRenderHeap + 0x2900C, uint32_t(end));
     // The start of our piece: what was used before
     return used & 0x0FFFFFFF;
 })
@@ -871,7 +831,7 @@ H3_REPLACE_INT(8215ADD8, render_heap_allocate, {
 // Stores where the renderer's per-frame records are (see render_frame_record_start).
 // (name unconfirmed)
 H3_REPLACE_INT(8219A960, global_828E3DB0_set, {
-    Store32(0x828E3DB0, ctx.r3.u32);
+    Store32(kGameStateHeader, ctx.r3.u32);
     return ctx.r3.u32;
 })
 
@@ -880,10 +840,11 @@ H3_REPLACE_INT(8219A960, global_828E3DB0_set, {
 //   Out: the record at +0xF940 of *0x828E3DB0
 // (name unconfirmed)
 H3_REPLACE_INT(8219B2A0, render_frame_record_start, {
-    uint32_t record = Load32(0x828E3DB0) + 0xF940;
+    uint32_t record = Load32(kGameStateHeader) + 0xF940;
     // Read everything first and then store it, as the original does
-    uint32_t a = Load32(0x828A1ECC), b = Load32(0x828A1ED4), c = Load32(0x828A1ED0), d = Load32(0x828A1ED8), e = Load32(0x828A1EDC);
-    uint32_t f = Load32(0x8274B79C);
+    uint32_t a = Load32(kActiveParts), b = Load32(kActiveZonesExtra), c = Load32(kActiveZones), d = Load32(kActiveCinematics),
+        e = Load32(kActiveCinematicsExtra);
+    uint32_t f = Load32(kZoneSet);
     // (the first 1 says that the rest is filled in)
     Store32(record, 1);
     Store32(record + 12, a);
@@ -903,8 +864,8 @@ H3_REPLACE_INT(8219B2A0, render_frame_record_start, {
 H3_REPLACE_INT(82199A80, structure_bsp_masks_get, {
     uint32_t out = ctx.r3.u32;
     // Three sets as they are
-    uint32_t a = Load32(0x828A1ED0), b = Load32(0x828A1ED4), c = Load32(0x828A1ED8);
-    int32_t map = int32_t(Load32(0x8274B79C));  // which set of the level's parts is loaded
+    uint32_t a = Load32(kActiveZones), b = Load32(kActiveZonesExtra), c = Load32(kActiveCinematics);
+    int32_t map = int32_t(Load32(kZoneSet));  // which set of the level's parts is loaded
     Store8(out, 1);
     Store32(out + 8, a);
     Store32(out + 12, b);
@@ -918,11 +879,11 @@ H3_REPLACE_INT(82199A80, structure_bsp_masks_get, {
         Store32(out + 20, 0);
         return out;
     }
-    Store32(out + 4, Load32(0x828A1ECC));
+    Store32(out + 4, Load32(kActiveParts));
     // What the zone set asks for, with the present state: `|` adds the ones in b, `& ~` takes away the ones in
     // `without`
-    uint32_t entry = Load32(Load32(0x827CFF08) + 88) + uint32_t(map) * 36;  // the level's definition (the "scenario")
-    uint32_t without = Load32(0x828A1EDC);
+    uint32_t entry = Load32(Load32(kScenario) + 88) + uint32_t(map) * 36;  // the level's definition (the "scenario")
+    uint32_t without = Load32(kActiveCinematicsExtra);
     uint32_t sixteen = Load32(entry + 16), twentyFour = Load32(entry + 24), twelve = Load32(entry + 12);
     Store32(out + 24, sixteen | b);
     Store32(out + 28, twentyFour & ~without);
@@ -937,15 +898,15 @@ H3_REPLACE_INT(82199A80, structure_bsp_masks_get, {
 // (name unconfirmed)
 H3_REPLACE_INT(821A81B8, render_frame_time_update, {
     GuestFrame frame(ctx, base, 32);
-    uint64_t stamp = Load64(0x830EA118);  // how long the last 15 frames took; +24 which is next
+    uint64_t stamp = Load64(kScreenPictures);  // how long the last 15 frames took; +24 which is next
     // Another thread writes this value: don't read anything after it earlier than it
     std::atomic_thread_fence(std::memory_order_acquire);  // the original's lwsync
-    uint32_t times = objects::TlsSlot(ctx, 312);
+    uint32_t times = objects::TlsSlot(ctx, tls::kMainTiming);
     Store64(times + 16, stamp);
     Store64(times + 24, stamp);
     Store64(times + 32, stamp);
-    uint32_t now = Call(ctx, base, sub_82080608);
-    times = objects::TlsSlot(ctx, 312);
+    uint32_t now = Call(ctx, base, system_milliseconds);
+    times = objects::TlsSlot(ctx, tls::kMainTiming);
     // Put the new 32 bits below the upper half of the old 64. If that is less than before, the clock has started
     // again at 0: add 1 to the upper half
     uint64_t last = Load64(times + 8), current = (last & 0xFFFFFFFF00000000ull) | now;
@@ -976,7 +937,7 @@ H3_REPLACE_INT(821744F0, device_get_transposed_matrix, {
 //   Out: TLS 164 ("render texture globals"); r3 is what sub_8244D370 left
 // (name unconfirmed)
 H3_REPLACE_INT(8244D4B0, texture_camera_set_view, {
-    uint32_t probe = objects::TlsSlot(ctx, 164), zero = Load32(0x8202251C);  // 0.0
+    uint32_t probe = objects::TlsSlot(ctx, tls::kTextureCamera), zero = Load32(0x8202251C);  // 0.0
     // Switch it on
     Store32(probe + 8, 1);
     Store32(probe + 12, 1);
@@ -994,7 +955,7 @@ H3_REPLACE_INT(8244D4B0, texture_camera_set_view, {
         Store32(probe + 76 + i, Load32(ctx.r6.u32 + i));
     // Then the field of view, which is still in f1
     ctx.r3.u64 = 0;
-    Call(ctx, base, sub_8244D370);
+    Call(ctx, base, texture_camera_set_field_of_view);
     return ctx.r3.u32;
 })
 
@@ -1004,7 +965,7 @@ H3_REPLACE_INT(8244D4B0, texture_camera_set_view, {
 // (name unconfirmed)
 H3_REPLACE_INT(8217A270, device_set_light_vectors, {
     uint32_t a = ctx.r3.u32, b = ctx.r4.u32, one = Load32(0x820221FC);  // 1.0
-    uint32_t device = Load32(kDevice);
+    uint32_t device = Load32(kGraphicsDevice);
     // Read all three before storing any, as the original does
     uint32_t a0 = Load32(a), a1 = Load32(a + 4), a2 = Load32(a + 8);
     Store32(device + 6192, a0);
@@ -1013,7 +974,7 @@ H3_REPLACE_INT(8217A270, device_set_light_vectors, {
     Store32(device + 6204, one);
     // Mark this constant as changed
     OrDirty(device + 8, 1ull << 61);
-    device = Load32(kDevice);
+    device = Load32(kGraphicsDevice);
     uint32_t b0 = Load32(b), b1 = Load32(b + 4), b2 = Load32(b + 8);
     Store32(device + 6224, b0);
     Store32(device + 6228, b1);
@@ -1042,8 +1003,8 @@ H3_REPLACE_INT(82466398, shader_send_function_values, {
     auto at = [&](uint32_t offset) { return frame.Address(offset - 80); };
     // Start with 0 for all eight (16 bytes each)
     Store32(at(96), Load32(0x8202251C));  // 0.0
-    Call(ctx, base, sub_8258E5C0, at(112), 0u, 112u);
-    uint32_t values = objects::TlsSlot(ctx, 568), first = Load32(owner + 8);
+    Call(ctx, base, memory_fill, at(112), 0u, 112u);
+    uint32_t values = objects::TlsSlot(ctx, tls::kBeamGpuRows), first = Load32(owner + 8);
     uint32_t count = 0;
     // Count the values: each has the handle of the next one at +8
     for (uint32_t handle = first; count < 8;)
@@ -1069,7 +1030,7 @@ H3_REPLACE_INT(82466398, shader_send_function_values, {
         entry -= 16;
     }
     // Send the block
-    return Call(ctx, base, sub_8214D8E0, state, Load32(state + 4), at(96));
+    return Call(ctx, base, shader_set_numbers, state, Load32(state + 4), at(96));
 })
 
 // The same for the values in TLS 544, whose number is at +12.
@@ -1080,8 +1041,8 @@ H3_REPLACE_INT(824632B0, shader_send_function_scalars, {
     // `at(96)` is the place that is at +96 in the original's stack
     auto at = [&](uint32_t offset) { return frame.Address(offset - 80); };
     Store32(at(96), Load32(0x8202251C));  // 0.0
-    Call(ctx, base, sub_8258E5C0, at(112), 0u, 112u);
-    uint32_t values = objects::TlsSlot(ctx, 544), first = Load32(owner + 8);
+    Call(ctx, base, memory_fill, at(112), 0u, 112u);
+    uint32_t values = objects::TlsSlot(ctx, tls::kContrailGpuRows), first = Load32(owner + 8);
     uint32_t count = 0;
     // See shader_send_function_values: count them, then fill the block from its end
     for (uint32_t handle = first; count < 8;)
@@ -1105,7 +1066,7 @@ H3_REPLACE_INT(824632B0, shader_send_function_scalars, {
         handle = Load32(value + 8);
         entry -= 16;
     }
-    return Call(ctx, base, sub_8214D8E0, state, Load32(state + 4) + 12, at(96));
+    return Call(ctx, base, shader_set_numbers, state, Load32(state + 4) + 12, at(96));
 })
 
 // The same as shader_send_function_values for another kind of shader.
@@ -1116,8 +1077,8 @@ H3_REPLACE_INT(82465F48, shader_send_function_colors, {
     // `at(96)` is the place that is at +96 in the original's stack
     auto at = [&](uint32_t offset) { return frame.Address(offset - 80); };
     Store32(at(96), Load32(0x8202251C));  // 0.0
-    Call(ctx, base, sub_8258E5C0, at(112), 0u, 112u);
-    uint32_t values = objects::TlsSlot(ctx, 568), first = Load32(owner + 8);
+    Call(ctx, base, memory_fill, at(112), 0u, 112u);
+    uint32_t values = objects::TlsSlot(ctx, tls::kBeamGpuRows), first = Load32(owner + 8);
     uint32_t count = 0;
     // See shader_send_function_values: count them, then fill the block from its end
     for (uint32_t handle = first; count < 8;)
@@ -1141,7 +1102,7 @@ H3_REPLACE_INT(82465F48, shader_send_function_colors, {
         handle = Load32(value + 8);
         entry -= 16;
     }
-    return Call(ctx, base, sub_8214D8E0, state, Load32(state + 4) + 12, at(96));
+    return Call(ctx, base, shader_set_numbers, state, Load32(state + 4) + 12, at(96));
 })
 
 // Prepares one part of an object to be drawn: takes a place in the draw queue and sets its textures.
@@ -1153,25 +1114,25 @@ H3_REPLACE_INT(82457368, render_object_add_textures, {
     GuestFrame frame(ctx, base, 48);
     // Set the registers by hand: when the call fails, the answer is what it leaves in r7
     ctx.r7.u64 = 0;
-    ctx.r3.u64 = 0x830F5D70;  // tables for drawing: entries, and how many
-    Call(ctx, base, sub_824572C8);
+    ctx.r3.u64 = kShaderRecords;  // tables for drawing: entries, and how many
+    Call(ctx, base, slot_table_allocate);
     uint32_t entry = ctx.r3.u32;
     if (entry == 0)
         return ctx.r7.u32;
-    constexpr uint32_t kDevice = 0x828368CC;  // the graphics chip's data
     // Find the geometry's data. Every thread has its own table
-    uint32_t table = Load32(Load32(0x8274B898 + 8) + 0x2B074);  // +8 leads to what is known about the loaded file
-    uint32_t values = Load32(Load32(table + objects::TlsSlot(ctx, 116) * 4) + 4);
+    uint32_t table = Load32(Load32(kResourceStore + 8) + 0x2B074);  // +8 leads to what is known about the loaded file
+    uint32_t values = Load32(Load32(table + objects::TlsSlot(ctx, tls::kThreadIndex) * 4) + 4);
     uint32_t value = values + (Load32(object + 124) & 0xFFFF) * 8;
     Store64(entry, uint64_t(Load32(value)) << 32 | Load32(value + 4));
     // Which index data to use, and what kind it is
-    uint32_t first = Call(ctx, base, sub_8215EC70, object, uint32_t(Load16(parts + 40)));
-    Call(ctx, base, sub_8214EA28, Load32(kDevice), Load32(first + 4));
+    uint32_t first = Call(ctx, base, geometry_get_index_buffer, object, uint32_t(Load16(parts + 40)));
+    Call(ctx, base, device_change_block, Load32(kPictureDevice), Load32(first + 4));
     Store32(out, Load8(first));
     // Set one of the streams of vertex data
     auto send = [&](uint32_t index, uint32_t stage, uint32_t kind) {
-        uint32_t texture = Call(ctx, base, sub_8215EB80, object, index);
-        Call(ctx, base, sub_8214CF40, Load32(kDevice), stage, Load32(texture + 4), 0u, uint32_t(Load8(texture + 1)), kind);
+        uint32_t texture = Call(ctx, base, geometry_get_vertex_buffer, object, index);
+        Call(ctx, base, device_set_vertex_buffer, Load32(kPictureDevice), stage, Load32(texture + 4), 0u, uint32_t(Load8(texture + 1)),
+            kind);
     };
     // The points themselves
     send(Load16(parts + 24), 0, 1);

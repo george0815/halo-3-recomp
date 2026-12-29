@@ -13,6 +13,7 @@
 
 #ifdef H3_HAVE_TAG_LAYOUTS
 
+#include "game_function.h"
 #include "memory.h"
 #include "guest_call.h"
 #include "objects/object_access.h"
@@ -21,6 +22,8 @@
 #include "tags/tag_cache.h"
 
 #include <cstring>
+
+H3_GAME_FUNCTION(82122D10, structure_bsp_get_resources);
 
 namespace
 {
@@ -152,7 +155,7 @@ H3_REPLACE_INT(823185E8, structure_clusters_have_pvs_bound_object, {
 
 // Looks up a tag resource (r3 guest address of its resource handle) in the game state's resource table -> guest
 // address of its entry (+4 the loaded data). Reads only.
-PPC_EXTERN_FUNC(sub_82088C60);  // tag_resource_data_get
+H3_GAME_FUNCTION(82088C60, tag_resource_data_get);
 
 // Gives the part of a BSP that is loaded separately.
 //   In:  r3 which BSP
@@ -180,11 +183,11 @@ H3_REPLACE_INT(82122D10, structure_bsp_get_resources, {
         return std::nullopt;
     // It is in the store for things that can be loaded again; or it always stays in memory
     if (Load32(bsp + kUseResourceItems) != 0)
-        return Load32(h3::native::Call(ctx, base, sub_82088C60, bsp + kResourceHandle) + 4);
+        return Load32(h3::native::Call(ctx, base, tag_resource_data_get, bsp + kResourceHandle) + 4);
     return Load32(Load32(bsp + kRawResources) + 4);
 })
 
-PPC_EXTERN_FUNC(sub_820AC748);  // object_try_and_get_and_verify_type
+H3_GAME_FUNCTION(820AC748, object_try_and_get_and_verify_type);
 
 // Whether something that was hit still exists: an object, or a piece of the level.
 //   In:  r3 which BSP; r4 which kind of instanced geometry, or r5 which instance of it (the other one is -1); r6
@@ -197,7 +200,7 @@ H3_REPLACE_INT(82345D50, structure_or_object_reference_valid, {
     uint32_t object = ctx.r6.u32;
     // An object of any type
     if (object != 0xFFFFFFFF)
-        return h3::native::Call(ctx, base, sub_820AC748, object, 0xFFFFFFFFu) != 0 ? 1u : 0u;
+        return h3::native::Call(ctx, base, object_try_and_get_and_verify_type, object, 0xFFFFFFFFu) != 0 ? 1u : 0u;
     // No object: then it is a part of the level itself
     int32_t index = int16_t(uint16_t(ctx.r3.u32));
     int32_t resourceInstance = int32_t(ctx.r4.u32);
@@ -226,12 +229,12 @@ H3_REPLACE_INT(82345D50, structure_or_object_reference_valid, {
         return 0u;
     if (!ScenarioBsp(index))
         return std::nullopt;
-    uint32_t resources = h3::native::Call(ctx, base, sub_82122D10, uint32_t(index));
+    uint32_t resources = h3::native::Call(ctx, base, structure_bsp_get_resources, uint32_t(index));
     return resourceInstance < int32_t(h3::native::objects::Load32(resources + kResourcesInstanceCount)) ? 1u : 0u;
 })
 
 // How far a point is from an opening between two rooms (a "portal")
-PPC_EXTERN_FUNC(sub_82127C50);  // disc_distance
+H3_GAME_FUNCTION(82127C50, disc_distance);
 
 // Gives how far away the nearest opening of an area is.
 //   In:  r3 point; r4 BSP * 256 + cluster
@@ -271,7 +274,7 @@ H3_REPLACE_FLOAT(82165520, cluster_get_nearest_portal_distance, {
     {
         uint32_t portal = clusterPortals + uint32_t(int32_t(portals[i].portal_index)) * kClusterPortalBytes;
         // An opening is treated as a disc
-        h3::native::Call(ctx, base, sub_82127C50, address, portal, point);
+        h3::native::Call(ctx, base, disc_distance, address, portal, point);
         if (!(nearest < ctx.f1.f64))
             nearest = ctx.f1.f64;
     }

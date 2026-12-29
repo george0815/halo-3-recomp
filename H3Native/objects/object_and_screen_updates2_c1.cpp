@@ -10,35 +10,39 @@
 #include "guest_call.h"
 #include "objects/object_reads.h"
 #include "replace.h"
+#include "types/variables_drawing.h"
+#include "types/variables_menus.h"
+#include "types/variables_network.h"
 
 #include <cstdint>
 #include <optional>
 
-PPC_EXTERN_FUNC(sub_820817B0);
-PPC_EXTERN_FUNC(sub_82082308);
-PPC_EXTERN_FUNC(sub_8208B370);  // controller_get_output_user
-PPC_EXTERN_FUNC(sub_820948E8);
-PPC_EXTERN_FUNC(sub_8209D1A0);
-PPC_EXTERN_FUNC(sub_820AC748);  // object_try_and_get_and_verify_type
-PPC_EXTERN_FUNC(sub_820E3730);  // object_get_render_description
-PPC_EXTERN_FUNC(sub_820E3C40);
-PPC_EXTERN_FUNC(sub_820F5268);  // game_engine_is_running
-PPC_EXTERN_FUNC(sub_820FC8C8);  // object_add_to_clusters
-PPC_EXTERN_FUNC(sub_820FC958);  // object_cluster_payload_set
-PPC_EXTERN_FUNC(sub_8210AE98);
-PPC_EXTERN_FUNC(sub_8212F300);  // output_user_find_state_entry
-PPC_EXTERN_FUNC(sub_82147618);  // device_begin_command_part
-PPC_EXTERN_FUNC(sub_821929C8);
-PPC_EXTERN_FUNC(sub_82193660);  // device_write_depth_state
-PPC_EXTERN_FUNC(sub_821B9F00);
-PPC_EXTERN_FUNC(sub_821BF918);
-PPC_EXTERN_FUNC(sub_821D74D8);
-PPC_EXTERN_FUNC(sub_8225E100);  // global_material_get_underwater_proxy
-PPC_EXTERN_FUNC(sub_824932C8);
-PPC_EXTERN_FUNC(sub_8258E5C0);  // memset
+H3_GAME_FUNCTION(820817B0, memory_copy_fast);
+H3_GAME_FUNCTION(82082308, text_print_256);
+H3_GAME_FUNCTION(8208B370, controller_get_output_user);
+H3_GAME_FUNCTION(820948E8, text_copy_bounded);
+H3_GAME_FUNCTION(8209D1A0, matrix4x3_multiply);
+H3_GAME_FUNCTION(820AC748, object_try_and_get_and_verify_type);
+H3_GAME_FUNCTION(820E3730, object_get_render_description);
+H3_GAME_FUNCTION(820E3C40, object_note_five_numbers);
+H3_GAME_FUNCTION(820F5268, game_engine_is_running);
+H3_GAME_FUNCTION(820FC8C8, object_add_to_clusters);
+H3_GAME_FUNCTION(820FC958, object_cluster_payload_set);
+H3_GAME_FUNCTION(8210AE98, vectors_from_direction_and_up);
+H3_GAME_FUNCTION(8212F300, output_user_find_state_entry);
+H3_GAME_FUNCTION(82147618, device_begin_command_part);
+H3_GAME_FUNCTION(821929C8, device_begin_pieces);
+H3_GAME_FUNCTION(82193660, device_write_depth_state);
+H3_GAME_FUNCTION(821B9F00, water_find_at);
+H3_GAME_FUNCTION(821BF918, text_list_find);
+H3_GAME_FUNCTION(821D74D8, player_traits_get_shield_multiplier);
+H3_GAME_FUNCTION(8225E100, global_material_get_underwater_proxy);
+H3_GAME_FUNCTION(824932C8, text_replace_special_characters);
+H3_GAME_FUNCTION(8258E5C0, memory_fill);  // memset
 
 namespace
 {
+    using namespace h3::native::vars;
     namespace objects = h3::native::objects;
     namespace ppc = h3::native::cseries::ppc;
     namespace tls = h3::native::game::tls;
@@ -87,24 +91,23 @@ H3_REPLACE_INT(82107D58, palette_copy_padded, {
     uint32_t palette = ctx.r3.u32, out = ctx.r5.u32;
     int32_t wanted = ctx.r4.s32, count = int32_t(Load32(palette + 48));
     // Copy as many as there are, but not more than wanted
-    uint32_t result = Call(ctx, base, sub_820817B0, out, Load32(palette + 452), uint32_t(wanted > count ? count : wanted) * 32);
+    uint32_t result = Call(ctx, base, memory_copy_fast, out, Load32(palette + 452), uint32_t(wanted > count ? count : wanted) * 32);
     // The rest gets the default
     for (int32_t i = int32_t(Load32(palette + 48)); i < wanted; i++)
-        result = Call(ctx, base, sub_820817B0, out + uint32_t(i) * 32, 0x8203AAA8u, 32u);
+        result = Call(ctx, base, memory_copy_fast, out + uint32_t(i) * 32, 0x8203AAA8u, 32u);
     return result;
 })
 
-// Whether a player still has to wait before coming back.
-//   In:  r3 player, or NONE
-//   Out: r3 = 1 while the timer (+720) has time left, or outside multiplayer; else 0
-// (name unconfirmed: the timer's meaning is a guess)
-H3_REPLACE_INT(8212F628, player_may_respawn, {
+// Tells whether a player has shields. (The settings of a match can take them away, for example from zombies.)
+//   In:  r3 the player, or kNone
+//   Out: r3 = 1 or 0; 1 outside of a match
+H3_REPLACE_INT(8212F628, player_has_shields, {
     ppc::FlushModeOff flushModeOff(ctx);
     uint32_t player = ctx.r3.u32;
-    if (!Truth(Call(ctx, base, sub_820F5268)) || player == kNone)
+    if (!Truth(Call(ctx, base, game_engine_is_running)) || player == kNone)
         return 1;
-    // How much time is left comes back in f1
-    Call(ctx, base, sub_821D74D8, TlsElement(ctx, tls::kPlayers, player, 880) + 720);
+    // +720 are the player's abilities ("traits", 28 bytes), +4 of them how much shield: 0 to 4 times the usual one
+    Call(ctx, base, player_traits_get_shield_multiplier, TlsElement(ctx, tls::kPlayers, player, 880) + 720);
     return ctx.f1.f64 > Real(kZero) ? 1 : 0;
 })
 
@@ -117,16 +120,16 @@ H3_REPLACE_INT(821935E0, device_write_fence, {
     uint32_t device = ctx.r3.u32, address = ctx.r4.u32, value = ctx.r5.u32;
     // The device is in a state where this is done another way
     if ((Load32(device + 22280) & 4) != 0)
-        return Call(ctx, base, sub_821929C8, device, address, value);
+        return Call(ctx, base, device_begin_pieces, device, address);
     uint32_t out = Load32(device + 48);
     // The buffer of commands is full: hand it to the GPU and start a new one
     if (out > Load32(device + 56))
-        out = Call(ctx, base, sub_82147618, device);
+        out = Call(ctx, base, device_begin_command_part, device);
     // The GPU needs a physical address: the upper three bits only say how the CPU sees the memory
     Store32(out + 4, 6212);
     Store32(out + 8, (((address >> 20) + 512) & 0x1000) + (address & 0x1FFFFFFF));
     Store32(device + 48, out + 8);
-    return Call(ctx, base, sub_82193660, device, value);
+    return Call(ctx, base, device_write_depth_state, device, value);
 })
 
 // Finds the material of the ground at a point, for something that may be under water.
@@ -141,9 +144,10 @@ H3_REPLACE_INT(820F4290, point_get_ground_material, {
     Store16(out, fallback);
     Store16(buffer.Address(76), 0xFFFF);
     // Look for the ground; what is found goes to the stack
-    bool found = Truth(Call(ctx, base, sub_821B9F00, 0u, point, point, buffer.Address(16)));
+    bool found = Truth(Call(ctx, base, water_find_at, 0u, point, point, buffer.Address(16)));
     if (found)
-        Store16(out, Load16(Call(ctx, base, sub_8225E100, buffer.Address(0), fallback, Load16(buffer.Address(76)))));
+        Store16(out, Load16(Call(ctx, base, global_material_get_underwater_proxy, buffer.Address(0), fallback,
+            Load16(buffer.Address(76)))));
     return out;
 })
 
@@ -158,7 +162,7 @@ H3_REPLACE_INT(8210AE10, matrix_from_point_and_axes, {
     for (uint32_t i = 40; i < 52; i += 4)
         Store32(matrix + i, Load32(kZero));
     // The three axes: forward, left (worked out from the other two) and up
-    uint32_t result = Call(ctx, base, sub_8210AE98, ctx.r5.u32, ctx.r6.u32, matrix + 4, matrix + 16, matrix + 28);
+    uint32_t result = Call(ctx, base, vectors_from_direction_and_up, ctx.r5.u32, ctx.r6.u32, matrix + 4, matrix + 16, matrix + 28);
     CopyVector(matrix + 40, point);
     return result;
 })
@@ -172,11 +176,11 @@ H3_REPLACE_INT(8210ED60, scenery_move_matrices, {
     if (parent == kNone)
         return ctx.r3.u32;
     // It has to exist (NONE has all bits set: any type is fine)
-    if (Call(ctx, base, sub_820AC748, parent, kNone) == 0)
+    if (Call(ctx, base, object_try_and_get_and_verify_type, parent, kNone) == 0)
         return 0;
     // An object says at +316 where the matrices of its bones begin
     uint32_t data = Data(ctx, parent);
-    return Call(ctx, base, sub_8209D1A0, data + uint32_t(Short(data + 316)), matrix, matrix);
+    return Call(ctx, base, matrix4x3_multiply, data + uint32_t(Short(data + 316)), matrix, matrix);
 })
 
 // For drawing: moves the matrix of a unit that is attached to another object along with that (the one that its own part names at
@@ -189,11 +193,11 @@ H3_REPLACE_INT(82109A48, unit_move_matrices, {
     if (other == kNone)
         return ctx.r3.u32;
     // It has to exist (NONE has all bits set: any type is fine)
-    if (Call(ctx, base, sub_820AC748, other, kNone) == 0)
+    if (Call(ctx, base, object_try_and_get_and_verify_type, other, kNone) == 0)
         return 0;
     // An object says at +316 where the matrices of its bones begin
     data = Data(ctx, other);
-    return Call(ctx, base, sub_8209D1A0, data + uint32_t(Short(data + 316)), matrix, matrix);
+    return Call(ctx, base, matrix4x3_multiply, data + uint32_t(Short(data + 316)), matrix, matrix);
 })
 
 // Gives a text for a player's screen, such as "Hold X to pick up".
@@ -204,17 +208,17 @@ H3_REPLACE_INT(82134408, output_user_get_prompt, {
     uint32_t user = ctx.r3.u32, which = ctx.r4.u32, out = ctx.r5.u32, globals = 0;
     // An empty text, in case we don't find any
     Store16(out, 0);
-    if (user > 3 || (globals = Load32(0x828C48DC)) == 0)
+    if (user > 3 || (globals = Load32(kDisplaySettings)) == 0)
         return user;
     // The player's entry (520 bytes) has a list of texts
-    uint32_t index = Call(ctx, base, sub_8212F300, user);
+    uint32_t index = Call(ctx, base, output_user_find_state_entry, user);
     uint32_t entry = Load32(globals + 4) + index * 520;
     uint32_t strings = Load32(entry + 360);
     if (strings == kNone)
         return kNone;
-    uint32_t result = Call(ctx, base, sub_821BF918, strings, which, out);
+    uint32_t result = Call(ctx, base, text_list_find, strings, which, out);
     // Fill in the places in it, such as the button's picture
-    return Truth(result) ? Call(ctx, base, sub_824932C8, user, out, 256u) : result;
+    return Truth(result) ? Call(ctx, base, text_replace_special_characters, user, out, 256u) : result;
 })
 
 // Finds the first window of the menus that belongs to a player.
@@ -231,7 +235,7 @@ H3_REPLACE_INT(8208D7F8, windows_find_by_user, {
             continue;
         // A window has a controller; 255 is for everybody
         uint32_t controller = Load32(window + 28);
-        if ((controller == 255 ? 4u : Call(ctx, base, sub_8208B370, controller, user)) == user)
+        if ((controller == 255 ? 4u : Call(ctx, base, controller_get_output_user, controller)) == user)
             return window;
     }
     return 0;
@@ -242,17 +246,16 @@ H3_REPLACE_INT(8208D7F8, windows_find_by_user, {
 //   Out: r3 is what sub_82082308 (which puts the two parts together) left
 // (name unconfirmed)
 H3_REPLACE_INT(82094860, storage_format_path, {
-    constexpr uint32_t kKeys = 0x8280A238;  // keys for signing files, 64 bytes each
     uint32_t out = ctx.r3.u32, key = 0x82001028, bytes = 16;
     // Use the first of two keys that is set (64 bytes), or the default (16 bytes)
-    if (Load8(kKeys) != 0 || Load8(kKeys + 64) != 0)
+    if (Load8(kSigningKeys) != 0 || Load8(kSigningKeys + 64) != 0)
     {
-        key = Load8(kKeys) != 0 ? kKeys : kKeys + 64;
+        key = Load8(kSigningKeys) != 0 ? kSigningKeys : kSigningKeys + 64;
         bytes = 64;
     }
     GuestFrame text(ctx, base, 272);
-    Call(ctx, base, sub_820948E8, text.Address(0), 256u, key, bytes);
-    return Call(ctx, base, sub_82082308, out, 0x82001014u, text.Address(0));
+    Call(ctx, base, text_copy_bounded, text.Address(0), 256u, key, bytes);
+    return Call(ctx, base, text_print_256, out, 0x82001014u, text.Address(0));
 })
 
 // Empties a thread's own cache of 256 numbers.
@@ -261,12 +264,12 @@ H3_REPLACE_INT(82094860, storage_format_path, {
 // (name unconfirmed)
 H3_REPLACE_INT(8209E700, thread_cache_reset, {
     // Every thread has 50196 bytes of its own (the thread's number begins at 1)
-    uint32_t cache = 0x82A18D30 + (objects::TlsSlot(ctx, tls::kThreadIndex) - 1) * 50196, entries = cache + 16400;
+    uint32_t cache = kSearchNotes + (objects::TlsSlot(ctx, tls::kThreadIndex) - 1) * 50196, entries = cache + 16400;
     Store8(cache + 16392, 1);
     // Count how often this was done, so that others can see that it is new
     Store32(cache + 16396, Load32(cache + 16396) + 1);
     // Every number is NONE
-    uint32_t result = Call(ctx, base, sub_8258E5C0, entries, kNone, 1024u);
+    uint32_t result = Call(ctx, base, memory_fill, entries, kNone, 1024u);
     Store16(entries + 33792, 0);
     return result;
 })
@@ -282,11 +285,11 @@ H3_REPLACE_INT(820FC838, object_refresh_clusters, {
     {
         GuestFrame bounds(ctx, base, 64);
         // How large is it, and where?
-        Call(ctx, base, sub_820E3730, object, bounds.Address(0));
-        Call(ctx, base, sub_820E3C40, object, bounds.Address(0));
-        Call(ctx, base, sub_820FC958, Load32(ctx.r13.u32) + 12, object, Load32(data + 80), 20u, bounds.Address(0));
+        Call(ctx, base, object_get_render_description, object, bounds.Address(0));
+        Call(ctx, base, object_note_five_numbers, object, bounds.Address(0));
+        Call(ctx, base, object_cluster_payload_set, Load32(ctx.r13.u32) + 12, object, Load32(data + 80), 20u, bounds.Address(0));
     }
-    return Call(ctx, base, sub_820FC8C8, object);
+    return Call(ctx, base, object_add_to_clusters, object);
 })
 
 // Puts an object into the lists of the clusters it is in. There are two sets of lists: one for objects that others
@@ -301,12 +304,12 @@ H3_REPLACE_INT(820FC8C8, object_add_to_clusters, {
         return object;
     // How large is it, and where?
     GuestFrame bounds(ctx, base, 64);
-    Call(ctx, base, sub_820E3730, object, bounds.Address(0));
+    Call(ctx, base, object_get_render_description, object, bounds.Address(0));
     if ((Load32(data + 4) & 0x200) != 0)
     {
-        Call(ctx, base, sub_820E3C40, object, bounds.Address(0));
+        Call(ctx, base, object_note_five_numbers, object, bounds.Address(0));
         partition = 12;
     }
     // r13 is the start of the thread's own memory; the two sets are found from there
-    return Call(ctx, base, sub_820FC958, Load32(ctx.r13.u32) + partition, object, Load32(data + 80), 20u, bounds.Address(0));
+    return Call(ctx, base, object_cluster_payload_set, Load32(ctx.r13.u32) + partition, object, Load32(data + 80), 20u, bounds.Address(0));
 })

@@ -4,8 +4,14 @@
 // They call other functions of the game or change its memory, in the same order as the original.
 // H3Native/README.md explains how to read these functions; names are guesses.
 
+#include "game/game_state_layout.h"
 #include "objects/call_helpers.h"
 #include "replace.h"
+#include "types/variables_drawing.h"
+#include "types/variables_levels.h"
+#include "types/variables_objects.h"
+#include "types/variables_program.h"
+#include "types/variables_sound.h"
 
 #include <cstdint>
 #include <optional>
@@ -19,88 +25,90 @@ PPC_EXTERN_FUNC(__imp__XamGetSystemVersion);
 PPC_EXTERN_FUNC(__imp__XamUserCheckPrivilege);
 PPC_EXTERN_FUNC(__imp__XamUserGetSigninState);
 
-PPC_EXTERN_FUNC(sub_82082070);  // csstrncpy
-PPC_EXTERN_FUNC(sub_82085528);  // datum_delete
-PPC_EXTERN_FUNC(sub_82085708);
-PPC_EXTERN_FUNC(sub_820900C8);
-PPC_EXTERN_FUNC(sub_82090108);
-PPC_EXTERN_FUNC(sub_820A8988);  // object_changed
-PPC_EXTERN_FUNC(sub_820AADA8);  // hs_thread_record_new
-PPC_EXTERN_FUNC(sub_820AAF90);
-PPC_EXTERN_FUNC(sub_820AC748);  // object_try_and_get_and_verify_type
-PPC_EXTERN_FUNC(sub_820DB528);  // animation_state_initialize
-PPC_EXTERN_FUNC(sub_820E3EC8);  // object_set_active
-PPC_EXTERN_FUNC(sub_820ED108);  // linked_flag_set
-PPC_EXTERN_FUNC(sub_820FC388);
-PPC_EXTERN_FUNC(sub_82101518);
-PPC_EXTERN_FUNC(sub_821036D0);  // memory_pool_is_full
-PPC_EXTERN_FUNC(sub_82106E50);
-PPC_EXTERN_FUNC(sub_82110A38);
-PPC_EXTERN_FUNC(sub_82110A98);
-PPC_EXTERN_FUNC(sub_8211E598);
-PPC_EXTERN_FUNC(sub_821421B8);  // milliseconds_stamp_widened_48
-PPC_EXTERN_FUNC(sub_82142420);
-PPC_EXTERN_FUNC(sub_82142500);  // milliseconds_stamp_widened_56
-PPC_EXTERN_FUNC(sub_8214C918);
-PPC_EXTERN_FUNC(sub_8214E7F0);
-PPC_EXTERN_FUNC(sub_82151DF0);
-PPC_EXTERN_FUNC(sub_82152178);
-PPC_EXTERN_FUNC(sub_82167A60);
-PPC_EXTERN_FUNC(sub_8216B798);
-PPC_EXTERN_FUNC(sub_8216B7B0);
-PPC_EXTERN_FUNC(sub_8216D528);
-PPC_EXTERN_FUNC(sub_821710C8);
-PPC_EXTERN_FUNC(sub_82171168);
-PPC_EXTERN_FUNC(sub_82175490);
-PPC_EXTERN_FUNC(sub_821878D0);  // set_last_error_thunk
-PPC_EXTERN_FUNC(sub_8219A840);
-PPC_EXTERN_FUNC(sub_821D5888);
-PPC_EXTERN_FUNC(sub_821E4640);
-PPC_EXTERN_FUNC(sub_821F6230);  // async_task_is_done
-PPC_EXTERN_FUNC(sub_8223CB20);
-PPC_EXTERN_FUNC(sub_82242710);  // object_get_havok_proxy
-PPC_EXTERN_FUNC(sub_82250B60);
-PPC_EXTERN_FUNC(sub_82251170);
-PPC_EXTERN_FUNC(sub_82251BE0);
-PPC_EXTERN_FUNC(sub_8225E758);
-PPC_EXTERN_FUNC(sub_8225E8D8);
-PPC_EXTERN_FUNC(sub_822605B0);
-PPC_EXTERN_FUNC(sub_82286E08);
-PPC_EXTERN_FUNC(sub_822AA950);
-PPC_EXTERN_FUNC(sub_822B1610);
-PPC_EXTERN_FUNC(sub_822FA908);  // animation_channel_reset
-PPC_EXTERN_FUNC(sub_82317420);
-PPC_EXTERN_FUNC(sub_8231BB18);
-PPC_EXTERN_FUNC(sub_823202D0);
-PPC_EXTERN_FUNC(sub_8232A060);
-PPC_EXTERN_FUNC(sub_82357718);
-PPC_EXTERN_FUNC(sub_8245C1F0);
-PPC_EXTERN_FUNC(sub_82482A48);  // triple_value_get
-PPC_EXTERN_FUNC(sub_824838C0);
-PPC_EXTERN_FUNC(sub_82489610);
-PPC_EXTERN_FUNC(sub_8248B808);
-PPC_EXTERN_FUNC(sub_8248D4C0);  // triple_value_reset
-PPC_EXTERN_FUNC(sub_824E4C10);  // draw_record_initialize
-PPC_EXTERN_FUNC(sub_824E5DB8);
-PPC_EXTERN_FUNC(sub_824E6D20);
+H3_GAME_FUNCTION(82082070, csstrncpy);
+H3_GAME_FUNCTION(82085528, datum_delete);
+H3_GAME_FUNCTION(82085708, job_give_back);
+H3_GAME_FUNCTION(820900C8, module_find);
+H3_GAME_FUNCTION(82090108, module_find_section);
+H3_GAME_FUNCTION(820A8988, object_changed);
+H3_GAME_FUNCTION(820AADA8, hs_thread_record_new);
+H3_GAME_FUNCTION(820AAF90, script_thread_evaluate);
+H3_GAME_FUNCTION(820AC748, object_try_and_get_and_verify_type);
+H3_GAME_FUNCTION(820DB528, animation_state_initialize);
+H3_GAME_FUNCTION(820E3EC8, object_set_active);
+H3_GAME_FUNCTION(820ED108, linked_flag_set);
+H3_GAME_FUNCTION(820FC388, object_set_frozen);
+H3_GAME_FUNCTION(82101518, used_list_begin_round);
+H3_GAME_FUNCTION(821036D0, memory_pool_is_full);
+H3_GAME_FUNCTION(82106E50, geometry_remove);
+H3_GAME_FUNCTION(82110A38, object_delete_at_once);
+H3_GAME_FUNCTION(82110A98, objects_detach);
+H3_GAME_FUNCTION(8211E598, unit_point_at_place);
+H3_GAME_FUNCTION(821421B8, milliseconds_stamp_widened_48);
+H3_GAME_FUNCTION(82142420, decal_lists_clear);
+H3_GAME_FUNCTION(82142500, milliseconds_stamp_widened_56);
+H3_GAME_FUNCTION(8214C918, drawing_table_find_entry);
+H3_GAME_FUNCTION(8214E7F0, vertex_shader_set_rows);
+H3_GAME_FUNCTION(82151DF0, render_set_view_part);
+H3_GAME_FUNCTION(82152178, device_set_rectangle);
+H3_GAME_FUNCTION(82167A60, device_set_texture);
+H3_GAME_FUNCTION(8216B798, picture_open_for_writing);
+H3_GAME_FUNCTION(8216B7B0, texture_open_part);
+H3_GAME_FUNCTION(8216D528, stencil_choose_way);
+H3_GAME_FUNCTION(821710C8, device_begin_corners);
+H3_GAME_FUNCTION(82171168, device_make_room);
+H3_GAME_FUNCTION(82175490, map_piece_draw);
+H3_GAME_FUNCTION(821878D0, set_last_error_thunk);
+H3_GAME_FUNCTION(8219A840, game_description_clear);
+H3_GAME_FUNCTION(821D5888, collected_data_hand_over);
+H3_GAME_FUNCTION(821E4640, main_request_menu);
+H3_GAME_FUNCTION(821F6230, async_task_is_done);
+H3_GAME_FUNCTION(8223CB20, shared_queue_make_empty);
+H3_GAME_FUNCTION(82242710, object_get_havok_proxy);
+H3_GAME_FUNCTION(82250B60, physics_list_delete);
+H3_GAME_FUNCTION(82251170, physics_delete_all);
+H3_GAME_FUNCTION(82251BE0, body_remove_from_world);
+H3_GAME_FUNCTION(8225E758, garbage_make_room);
+H3_GAME_FUNCTION(8225E8D8, physics_restart);
+H3_GAME_FUNCTION(822605B0, named_lock_take);
+H3_GAME_FUNCTION(82286E08, cache_delete_entry);
+H3_GAME_FUNCTION(822AA950, waiting_entry_take);
+H3_GAME_FUNCTION(822B1610, character_movement_set_way);
+H3_GAME_FUNCTION(822FA908, animation_channel_reset);
+H3_GAME_FUNCTION(82317420, fiber_holder_release);
+H3_GAME_FUNCTION(8231BB18, object_set_hidden);
+H3_GAME_FUNCTION(823202D0, object_note_pose);
+H3_GAME_FUNCTION(8232A060, unit_lose_item);
+H3_GAME_FUNCTION(82357718, unit_begin_task_with_animation);
+H3_GAME_FUNCTION(8245C1F0, menu_character_set_light);
+H3_GAME_FUNCTION(82482A48, triple_value_get);
+H3_GAME_FUNCTION(824838C0, menu_texts_check);
+H3_GAME_FUNCTION(82489610, menu_part_place);
+H3_GAME_FUNCTION(8248B808, menu_part_get_color);
+H3_GAME_FUNCTION(8248D4C0, triple_value_reset);
+H3_GAME_FUNCTION(824E4C10, draw_record_initialize);
+H3_GAME_FUNCTION(824E5DB8, text_widget_read_layout);
+H3_GAME_FUNCTION(824E6D20, text_look_apply_skin);
 PPC_EXTERN_FUNC(sub_82582CF0);
-PPC_EXTERN_FUNC(sub_8258A4F0);  // base_format_timeout
-PPC_EXTERN_FUNC(sub_8258E090);
-PPC_EXTERN_FUNC(sub_8258E5C0);
-PPC_EXTERN_FUNC(sub_8259F9E0);
-PPC_EXTERN_FUNC(sub_8259FC10);
-PPC_EXTERN_FUNC(sub_8259FC20);
-PPC_EXTERN_FUNC(sub_8259FD00);
+H3_GAME_FUNCTION(8258A4F0, base_format_timeout);
+H3_GAME_FUNCTION(8258E090, memory_copy);
+H3_GAME_FUNCTION(8258E5C0, memory_fill);  // memset
+H3_GAME_FUNCTION(8259F9E0, InterlockedPushEntrySList);
+H3_GAME_FUNCTION(8259FC10, GetCurrentFiber);
+H3_GAME_FUNCTION(8259FC20, ConvertThreadToFiber);
+H3_GAME_FUNCTION(8259FD00, CreateFiber);
+H3_GAME_FUNCTION(8260C210, havok_array_grow);
 PPC_EXTERN_FUNC(sub_825AA870);
-PPC_EXTERN_FUNC(sub_8260C210);
 PPC_EXTERN_FUNC(sub_8260C530);
 PPC_EXTERN_FUNC(sub_8260C540);
 PPC_EXTERN_FUNC(sub_8263AC40);
-PPC_EXTERN_FUNC(sub_8263AC60);
+H3_GAME_FUNCTION(8263AC60, havok_reference_remove);
 
 namespace
 {
     using namespace h3::native::objects::call_helpers;
+    namespace tls = h3::native::game::tls;  // the list of each thread: where the parts of the game's state are
+    using namespace h3::native::vars;
     using h3::native::Call;
     using h3::native::GuestFrame;
     using h3::native::objects::Load16;
@@ -119,7 +127,7 @@ namespace
     {
         if (Load32(list + 4) != (Load32(list + 8) & 0x3FFFFFFF))
             return result;
-        return Call(ctx, base, sub_8260C210, list, size);
+        return Call(ctx, base, havok_array_grow, list, size);
     }
 
     // Lets a creature begin its usual animation. Two of the values go on the stack, behind the first eight
@@ -129,7 +137,7 @@ namespace
         Store32(frame.Address(4), 31);
         Store8(frame.Address(15), 0);
         ctx.f1.f64 = Real(kZero);  // takes the place of the sixth value
-        Call(ctx, base, sub_82357718, object, 0u, kNone, 1u, 1u, 0u, 1u, 2u);
+        Call(ctx, base, unit_begin_task_with_animation, object, 0u, kNone, 1u, 1u, 0u, 1u, 2u);
     }
 
     // Shows another entry in a part of the menu: works out where the part is, and tells `apply` for the entry's tag and for the
@@ -138,7 +146,7 @@ namespace
     {
         GuestFrame frame(ctx, base, 48);
         const uint32_t place = frame.Address(0), target = widget + 212;
-        Call(ctx, base, sub_8248B808, Call(ctx, base, sub_82482A48, widget + 16), place);
+        Call(ctx, base, menu_part_get_color, Call(ctx, base, triple_value_get, widget + 16), place);
         // The look comes from two places: first the shared tag, if the entry names one, and then the entry itself.
         // The last value says whether an empty rectangle means "not given". That is only so when the tag has already
         // given one: without a tag, the entry's own rectangle always counts, or the part would have no place at all
@@ -158,20 +166,17 @@ namespace
 //   Out: r3 is what the last function leaves
 // (name unconfirmed)
 H3_REPLACE_INT(82084820, players_input_update, {
-    constexpr uint32_t kState = 0x8295E608;  // +4 what the game does now, +270 stopped
-    constexpr uint32_t kHasInput = 0x82948F78;
-    const uint32_t unchanged = ctx.r3.u32, doing = Load32(kState + 4);
+    const uint32_t unchanged = ctx.r3.u32, doing = Load32(kLevelStage + 4);
     // In these two situations nobody may play
     if (doing == 2 || doing == 6)
         return unchanged;
     GuestFrame frame(ctx, base, 63520);  // room for everything the players want to do
     // Ask all controllers
-    uint32_t result = Call(ctx, base, sub_8219A840, frame.Address(0));
+    uint32_t result = Call(ctx, base, game_description_clear, frame.Address(0));
     // Hand it on, unless the game stands still: then say that there is nothing to hand on
-    if (Load8(kState + 270) == 0)
-        result = Call(ctx, base, sub_821E4640);
-    else
-        Store8(kHasInput, 0);
+    if (Load8(kLevelStage + 270) == 0)
+        return Call(ctx, base, main_request_menu);
+    Store8(kMainRequests, 0);
     return result;
 })
 
@@ -198,14 +203,13 @@ H3_REPLACE_INT(820CC528, named_lock_remove_from_list, {
 //   Out: r3 is what the called function leaves
 // (name after what it does)
 H3_REPLACE_INT(8217FD48, texture_choose_surface, {
-    constexpr uint32_t kChosen = 0x8273A1D8, kSurfaces = 0x82832A88;
     const uint32_t texture = ctx.r3.u32, surface = ctx.r4.u32;
     // Forget what was chosen here, so that nobody thinks the old texture is still there
-    Store32(kChosen + texture * 4, kNone);
+    Store32(kChosenPictures + texture * 4, kNone);
     // Find the picture first; +4 is how shaders read it
-    const uint32_t made = Call(ctx, base, sub_8214C918, kSurfaces + surface * 80, surface);
+    const uint32_t made = Call(ctx, base, drawing_table_find_entry, kDrawTargets + surface * 80, surface);
     // The last value says which texture changes: one bit for each, from the top
-    return Call(ctx, base, sub_82167A60, Load32(kDevice), texture, Load32(made + 4), ShiftRight(0x80000000, texture));
+    return Call(ctx, base, device_set_texture, Load32(kDevice), texture, Load32(made + 4), ShiftRight(0x80000000, texture));
 })
 
 // Puts an item away that a character has, such as the weapon that isn't in its hands now: it isn't seen any more.
@@ -215,12 +219,12 @@ H3_REPLACE_INT(8217FD48, texture_choose_surface, {
 H3_REPLACE_INT(8235CDA0, item_put_away, {
     const uint32_t object = ctx.r3.u32, data = Data(ctx, object);
     if (Load32(data + 16) != kNone)
-        Call(ctx, base, sub_82110A98, object);  // it hangs on something: let go
+        Call(ctx, base, objects_detach, object);  // it hangs on something: let go
     // 2 = put away. Hide it and stop it, so that it is only in the list of what the character has
     Store8(data + 353, 2);
-    Call(ctx, base, sub_8231BB18, object, 1u);
-    Call(ctx, base, sub_820FC388, object, 1u);
-    return Call(ctx, base, sub_820E3EC8, object);
+    Call(ctx, base, object_set_hidden, object, 1u);
+    Call(ctx, base, object_set_frozen, object, 1u);
+    return Call(ctx, base, object_set_active, object);
 })
 
 // Where is an object's middle, or a certain point of it?
@@ -233,7 +237,7 @@ H3_REPLACE_INT(8211E510, object_get_point, {
     if ((ShiftBit(uint32_t(Byte(data + 154))) & 0x1003) != 0)
     {
         GuestFrame frame(ctx, base, 32);  // not used, but what comes back is an address on the stack
-        return Call(ctx, base, sub_8211E598);
+        return Call(ctx, base, unit_point_at_place);
     }
     // All other things have only their middle
     Copy(out, data + 32, 12);
@@ -245,21 +249,20 @@ H3_REPLACE_INT(8211E510, object_get_point, {
 //   Out: r3 is what the last function leaves
 // (name unconfirmed)
 H3_REPLACE_INT(82182688, drawn_picture_finish, {
-    constexpr uint32_t kPictures = 0x8281DC68, kStaysChosen = 0x828C484E;
-    const uint32_t picture = ctx.r4.u32, form = uint32_t(Short(kPictures + 6284 + picture * 16));
+    const uint32_t picture = ctx.r4.u32, form = uint32_t(Short(kDrawingSteps + 6284 + picture * 16));
     // Two ways to do it; the second one needs something prepared first
     uint32_t how = 3;
-    if (Load32(kPictures + 4 + form * 4) == 0)
+    if (Load32(kDrawingSteps + 4 + form * 4) == 0)
     {
         how = 5;
-        Call(ctx, base, sub_8245C1F0);
+        Call(ctx, base, menu_character_set_light);
     }
-    const uint32_t result = Call(ctx, base, sub_82175490, picture, how, 4u);
+    const uint32_t result = Call(ctx, base, map_piece_draw, picture, how, 4u);
     // Read this before the choice is forgotten
-    const bool stays = Load8(kStaysChosen) != 0;
+    const bool stays = Load8(kKeepsStates) != 0;
     for (uint32_t i = 0; i < 12; i += 4)
-        Store32(kPictures + 30912 + i, kNone);
-    return stays ? result : Call(ctx, base, sub_8216D528, 0u);
+        Store32(kDrawingSteps + 30912 + i, kNone);
+    return stays ? result : Call(ctx, base, stencil_choose_way, 0u);
 })
 
 // Takes away the flag of a team, or what stands for it, and its name.
@@ -267,18 +270,18 @@ H3_REPLACE_INT(82182688, drawn_picture_finish, {
 //   Out: r3 is what the called function leaves
 // (name unconfirmed)
 H3_REPLACE_INT(82240EA0, team_object_clear, {
-    constexpr uint32_t kTeams = 156, kNoName = 0x820009C0;
+    constexpr uint32_t kNoName = 0x820009C0;
     const uint32_t place = ctx.r3.u32 * 40;
     // Does it still have an object? Delete that, but only if it really exists, and forget it in any case
-    if (const uint32_t object = Load32(TlsSlot(ctx, kTeams) + place + 52); object != kNone)
+    if (const uint32_t object = Load32(TlsSlot(ctx, tls::kCinematicNow) + place + 52); object != kNone)
     {
-        if (Call(ctx, base, sub_820AC748, object, kNone) != 0)
-            Call(ctx, base, sub_82110A38, object);
-        Store32(TlsSlot(ctx, kTeams) + place + 52, kNone);
+        if (Call(ctx, base, object_try_and_get_and_verify_type, object, kNone) != 0)
+            Call(ctx, base, object_delete_at_once, object);
+        Store32(TlsSlot(ctx, tls::kCinematicNow) + place + 52, kNone);
     }
     // An empty name. At most 32 letters, and a 0 at the end to be sure
-    const uint32_t name = TlsSlot(ctx, kTeams) + place + 20;
-    const uint32_t result = Call(ctx, base, sub_82082070, name, kNoName, 32u);
+    const uint32_t name = TlsSlot(ctx, tls::kCinematicNow) + place + 20;
+    const uint32_t result = Call(ctx, base, csstrncpy, name, kNoName, 32u);
     Store8(name + 31, 0);
     return result;
 })
@@ -293,11 +296,11 @@ H3_REPLACE_INT(823282F0, unit_cancel_weapon_pickup, {
     if (weapon == kNone)
         return object;
     // Let go of it
-    Call(ctx, base, sub_8232A060, object, weapon, 1u);
+    Call(ctx, base, unit_lose_item, object, weapon, 1u);
     Store32(data + 640, kNone);
     Store32(data + 644, kNone);
     // Tell the other players' consoles
-    const uint32_t result = Call(ctx, base, sub_820A8988, object, 0x10000000u);
+    const uint32_t result = Call(ctx, base, object_changed, object, 0x10000000u);
     // If the computer plays this character, its AI has to forget the weapon as well
     if (const uint32_t actor = Load32(data + 364); actor != kNone)
         Store32(Actor(ctx, actor) + 96, kNone);
@@ -309,7 +312,6 @@ H3_REPLACE_INT(823282F0, unit_cancel_weapon_pickup, {
 //   Out: r3 is what the last function leaves
 // (name unconfirmed)
 H3_REPLACE_INT(8245CA80, picture_begin_whole, {
-    constexpr uint32_t kArea = 0x8281DA20;  // {the area that is drawn into, the same as it was asked for}
     const uint32_t picture = ctx.r3.u32;
     GuestFrame frame(ctx, base, 48);
     const uint32_t area = frame.Address(0), again = frame.Address(8);  // {top, left, bottom, right}, two bytes each
@@ -323,14 +325,14 @@ H3_REPLACE_INT(8245CA80, picture_begin_whole, {
     // Things are sorted by how far away they are, from 0 (near) to 1 (far): use all of that
     ctx.f2.f64 = Real(kOne);
     ctx.f1.f64 = Real(kZero);
-    Call(ctx, base, sub_82151DF0, area);
+    Call(ctx, base, render_set_view_part, area);
     // Note the area twice, as the chip's functions want it: {top and left in one word, bottom and right in the next}
     const uint32_t size = height << 16 | (width & 0xFFFF);
-    Store32(kArea + 8, 0);
-    Store32(kArea + 12, size);
-    const uint32_t result = Call(ctx, base, sub_82152178, again);
-    Store32(kArea, 0);
-    Store32(kArea + 4, size);
+    Store32(kDrawnArea + 8, 0);
+    Store32(kDrawnArea + 12, size);
+    const uint32_t result = Call(ctx, base, device_set_rectangle, again);
+    Store32(kDrawnArea, 0);
+    Store32(kDrawnArea + 4, size);
     return result;
 })
 
@@ -339,21 +341,20 @@ H3_REPLACE_INT(8245CA80, picture_begin_whole, {
 //   Out: r3 is what the last function leaves
 // (name unconfirmed)
 H3_REPLACE_INT(82103460, resources_make_room, {
-    constexpr uint32_t kBusy = 0x8274B963, kStore = 0x82DEEA7C;
     uint32_t result = ctx.r3.u32;
-    if (Load8(kBusy) != 0)
+    if (Load8(kPhysicsIsBusy) != 0)
         return result;  // this is already going on
-    Store8(kBusy, 1);
+    Store8(kPhysicsIsBusy, 1);
     // Look what could go; while there is something, throw it out and look again
     for (uint32_t i = 0; i < 4; ++i)
     {
-        Call(ctx, base, sub_8225E758);
-        result = Call(ctx, base, sub_821036D0, Load32(kStore));
+        Call(ctx, base, garbage_make_room);
+        result = Call(ctx, base, memory_pool_is_full, Load32(kPhysicsStoreSecond));
         if (!True(result))
             break;
-        result = Call(ctx, base, sub_8225E8D8);
+        result = Call(ctx, base, physics_restart);
     }
-    Store8(kBusy, 0);
+    Store8(kPhysicsIsBusy, 0);
     return result;
 })
 
@@ -362,16 +363,15 @@ H3_REPLACE_INT(82103460, resources_make_room, {
 //   Out: r3 is what the last function leaves
 // (name unconfirmed)
 H3_REPLACE_INT(82137AA8, recording_use_ended, {
-    constexpr uint32_t kRecordings = 0x827E3634;  // {the table (40 bytes each), .., +8 where the data is}
-    const uint32_t holder = ctx.r3.u32, recording = Element(Load32(kRecordings), Load32(holder + 8), 40);
+    const uint32_t holder = ctx.r3.u32, recording = Element(Load32(kSoundPieces), Load32(holder + 8), 40);
     // One less uses it
     Store8(recording + 2, Load8(recording + 2) - 1);
     // Is there anybody left?
-    const uint32_t inUse = Call(ctx, base, sub_821F6230, 0u, Load32(holder + 8));
+    const uint32_t inUse = Call(ctx, base, async_task_is_done, 0u, Load32(holder + 8));
     if (True(inUse) || Load32(recording + 28) != 0)
         return inUse;
     // Nobody: its memory can be used for something else
-    return Call(ctx, base, sub_82286E08, Load32(kRecordings + 8), Load32(holder + 8), 0u);
+    return Call(ctx, base, cache_delete_entry, Load32(kSoundPieces + 8), Load32(holder + 8), 0u);
 })
 
 // Puts something shared into a queue that several threads use.
@@ -380,7 +380,7 @@ H3_REPLACE_INT(82137AA8, recording_use_ended, {
 // (name unconfirmed)
 H3_REPLACE_INT(822606B8, shared_queue_add, {
     const uint32_t queue = ctx.r3.u32, thing = ctx.r4.u32, lock = queue + 32, list = queue + 8;
-    Call(ctx, base, sub_822605B0, lock);
+    Call(ctx, base, named_lock_take, lock);
     // A queue that is being closed doesn't take anything any more
     if (Load8(queue + 24) != 0)
     {
@@ -436,14 +436,14 @@ H3_REPLACE_INT(8213FAD8, cache_begin_round, {
     // The next round. The top bit stays 0, so the number is never negative
     Store32(cache + 84, (Load32(cache + 84) + 1) & 0x7FFFFFFF);
     // One bit for each block says "in use": set all of them to 0
-    Call(ctx, base, sub_8258E5C0, Load32(cache + 60), 0u, bytesForBits(Load32(cache + 64)));
+    Call(ctx, base, memory_fill, Load32(cache + 60), 0u, bytesForBits(Load32(cache + 64)));
     // The same for the other cache
     const uint32_t other = Load32(others);
-    Call(ctx, base, sub_8258E5C0, Load32(other + 36), 0u, bytesForBits(Load32(other + 40)));
+    Call(ctx, base, memory_fill, Load32(other + 36), 0u, bytesForBits(Load32(other + 40)));
     const uint32_t store = Load32(cache + 68);
     Store8(cache + 92, 1);
     Store32(cache + 88, 0);
-    return Call(ctx, base, sub_82101518, Load32(Load32(store) + 12));
+    return Call(ctx, base, used_list_begin_round, Load32(Load32(store) + 12));
 })
 
 // Ends the block of commands that is written now, and begins another.
@@ -490,10 +490,10 @@ H3_REPLACE_INT(824E64E8, text_widget_show_entry, {
     // Without an entry it stays as it is
     if (entry != 0)
     {
-        ShowEntry(ctx, base, widget, entry, sub_824E6D20);
+        ShowEntry(ctx, base, widget, entry, text_look_apply_skin);
         Store32(widget + 64, Load32(widget + 216));
     }
-    return Call(ctx, base, sub_82489610, widget);
+    return Call(ctx, base, menu_part_place, widget);
 })
 
 // Clears the notes about what threads have done, at the end of a round, and gives all their entries back.
@@ -501,21 +501,20 @@ H3_REPLACE_INT(824E64E8, text_widget_show_entry, {
 //   Out: r3 is what the last function leaves
 // (name unconfirmed)
 H3_REPLACE_INT(82142468, thread_notes_clear, {
-    constexpr uint32_t kCount = 0x828C4038, kLists = 0x82A31760;  // +10240 what was used, +10248 what is free
     const bool giveBack = True(ctx.r3.u32);
-    const uint32_t notes = TlsSlot(ctx, 612);
-    Store32(kCount, 0);
+    const uint32_t notes = TlsSlot(ctx, tls::kEffectMessages);
+    Store32(kEffectMessageCount, 0);
     // Each thread has its own notes; clear those of this one
-    uint32_t result = Call(ctx, base, sub_8223CB20, notes);
+    uint32_t result = Call(ctx, base, shared_queue_make_empty, notes);
     if (!giveBack)
         return result;
     // Takes the whole list at once, so that no other thread can come between
-    result = Call(ctx, base, __imp__InterlockedFlushSList, kLists + 10240);
+    result = Call(ctx, base, __imp__InterlockedFlushSList, kEffectNotes + 10240);
     // Put them all in the list of free ones, one after the other
     for (uint32_t entry = result; entry != 0;)
     {
         const uint32_t next = Load32(entry);
-        result = Call(ctx, base, sub_8259F9E0, kLists + 10248, entry);
+        result = Call(ctx, base, InterlockedPushEntrySList, kEffectNotes + 10248, entry);
         entry = next;
     }
     return result;
@@ -527,16 +526,16 @@ H3_REPLACE_INT(82142468, thread_notes_clear, {
 // (name unconfirmed)
 H3_REPLACE_INT(8228F1A8, animations_restart, {
     const uint32_t animations = ctx.r3.u32;
-    Call(ctx, base, sub_820DB528, animations + 52);
+    Call(ctx, base, animation_state_initialize, animations + 52);
     // Stop what is playing
     if (AnimationIsPlaying(animations))
-        Call(ctx, base, sub_822FA908, animations);
+        Call(ctx, base, animation_channel_reset, animations);
     const double zero = Real(kZero);
     // All times begin at 0 again
     StoreFloat(animations + 104, zero);
     StoreFloat(animations + 108, zero);
     Store16(animations + 114, 0);
-    return Call(ctx, base, sub_820ED108, animations, 1u);
+    return Call(ctx, base, linked_flag_set, animations, 1u);
 })
 
 // Prepares a small thread within this thread (a "fiber"): the game switches between them itself.
@@ -548,22 +547,22 @@ H3_REPLACE_INT(82317388, fiber_create, {
     const uint32_t fibers = ctx.r3.u32, argument = ctx.r5.u32;
     Store32(ctx.r1.u32 + 28, ctx.r4.u32);  // where the caller has left room for it
     // Give back what was here before
-    Call(ctx, base, sub_82317420, fibers);
+    Call(ctx, base, fiber_holder_release, fibers);
     if (Load32(fibers + 12) == 0)
     {
         // This thread must be a fiber itself. A small number means that it isn't one yet
-        uint32_t own = Call(ctx, base, sub_8259FC10);
+        uint32_t own = Call(ctx, base, GetCurrentFiber);
         Store32(fibers + 12, own);
         if (own < 0x10000)
         {
-            own = Call(ctx, base, sub_8259FC20, 0u);
+            own = Call(ctx, base, ConvertThreadToFiber, 0u);
             Store32(fibers + 12, own);
         }
         if (Load32(fibers + 12) == 0)
             return 0;
     }
     // Now the new one, with 32 KB of stack for itself
-    const uint32_t made = Call(ctx, base, sub_8259FD00, kStackSize, kFiberMain, argument);
+    const uint32_t made = Call(ctx, base, CreateFiber, kStackSize, kFiberMain, argument);
     Store32(fibers + 8, made);
     return made != 0 ? 1 : 0;
 })
@@ -576,7 +575,7 @@ H3_REPLACE_INT(822014C0, state_widget_create, {
     const uint32_t widget = ctx.r3.u32, owner = ctx.r4.u32, list = widget + 4;
     Store32(widget, 0x8203DCA8);  // the address of its functions
     // Begin with zeros
-    Call(ctx, base, sub_8258E5C0, widget + 80, 0u, 236u);
+    Call(ctx, base, memory_fill, widget + 80, 0u, 236u);
     const double zero = Real(kZero);
     Store32(widget + 320, owner);
     StoreFloat(widget + 316, zero);
@@ -606,7 +605,7 @@ H3_REPLACE_INT(8245ED90, buffer_open_for_writing, {
     const uint32_t opened = frame.Address(0);  // {how long a row is, address}
     // If the old corners don't have to stay, the chip needn't wait until it has read them
     constexpr uint32_t kThrowAway = 4096;
-    Call(ctx, base, sub_8216B798, buffer, 0u, opened, 0u, keeps == 0 ? kThrowAway : 0u);
+    Call(ctx, base, picture_open_for_writing, buffer, 0u, opened, 0u, keeps == 0 ? kThrowAway : 0u);
     const uint32_t address = Load32(opened + 4);
     Store32(out, Load32(opened));
     return address;
@@ -621,12 +620,12 @@ H3_REPLACE_INT(824E4D70, picture_widget_show_entry, {
     // Show the entry, and let its picture be loaded
     if (entry != 0)
     {
-        ShowEntry(ctx, base, widget, entry, sub_824E5DB8);
-        Call(ctx, base, sub_824838C0, Load32(widget + 288));
+        ShowEntry(ctx, base, widget, entry, text_widget_read_layout);
+        Call(ctx, base, menu_texts_check, Load32(widget + 288));
     }
     // The part is as large as what it shows
     Store32(widget + 64, Load32(widget + 216));
-    return Call(ctx, base, sub_82489610, widget);
+    return Call(ctx, base, menu_part_place, widget);
 })
 
 // Ends all waiting jobs of one owner.
@@ -636,7 +635,7 @@ H3_REPLACE_INT(824E4D70, picture_widget_show_entry, {
 H3_REPLACE_INT(820855F0, waiting_jobs_cancel, {
     const uint32_t jobs = ctx.r3.u32, owner = ctx.r4.u32, list = jobs + 208;
     // Take out those of this owner one by one, until there are none left
-    while (const uint32_t job = Call(ctx, base, sub_822AA950, jobs + 448, owner))
+    while (const uint32_t job = Call(ctx, base, waiting_entry_take, jobs + 448, owner))
     {
         const int32_t count = int32_t(Load32(list + 52));
         uint32_t found = 0;  // every job is in the list
@@ -645,7 +644,7 @@ H3_REPLACE_INT(820855F0, waiting_jobs_cancel, {
                 found = entry;
         // Its place in the list is free, and the job itself goes back to the free ones
         Store8(found + 28, 0);
-        Call(ctx, base, sub_82085708, jobs + 320, job);
+        Call(ctx, base, job_give_back, jobs + 320, job);
     }
     return 0;
 })
@@ -658,7 +657,7 @@ H3_REPLACE_INT(820855F0, waiting_jobs_cancel, {
 H3_REPLACE_INT(821710C8, device_begin_corners, {
     const uint32_t device = ctx.r3.u32, first = ctx.r4.u32, place = ctx.r5.u32, bytes = ctx.r6.u32 * 4;
     // A little more than the corners themselves: for the command and the empty words before it
-    const uint32_t room = Call(ctx, base, sub_82171168, device, bytes + 5);
+    const uint32_t room = Call(ctx, base, device_make_room, device, bytes + 5);
     if (room == 0)
         return 0;
     // The corners must begin at a multiple of 16: up to three empty commands before
@@ -692,9 +691,9 @@ H3_REPLACE_INT(82489570, widget_create, {
     Store8(widget + 15, 0);
     // Four empty lists
     for (uint32_t list = 16; list <= 52; list += 12)
-        Call(ctx, base, sub_8248D4C0, widget + list, 0u);
+        Call(ctx, base, triple_value_reset, widget + list);
     Store64(widget + 72, 0);
-    Call(ctx, base, sub_824E4C10, widget + 80);
+    Call(ctx, base, draw_record_initialize, widget + 80);
     Store32(widget + 192, 0);
     return widget;
 })
@@ -711,14 +710,14 @@ H3_REPLACE_INT(82084EF0, io_completion_wait, {
     GuestFrame frame(ctx, base, 64);
     const uint32_t which = frame.Address(0), done = frame.Address(8);  // `done` = {went well or not, bytes}
     // The console counts time in another way than in milliseconds
-    const uint32_t time = Call(ctx, base, sub_8258A4F0, frame.Address(16), milliseconds);
+    const uint32_t time = Call(ctx, base, base_format_timeout, frame.Address(16), milliseconds);
     const int32_t waited = int32_t(Call(ctx, base, __imp__NtRemoveIoCompletion, port, purposeOut, which, done, time));
     // It went wrong, or the time is over: note why, and answer no
     if (waited < 0 || waited == kTimeIsOver)
     {
         Store32(whichOut, 0);
         if (waited == kTimeIsOver)
-            Call(ctx, base, sub_821878D0, uint32_t(kTimeIsOver));
+            Call(ctx, base, set_last_error_thunk, uint32_t(kTimeIsOver));
         else
             Call(ctx, base, sub_82582CF0, uint32_t(waited));
         return 0;
@@ -750,7 +749,7 @@ H3_REPLACE_INT(82085708, job_give_back, {
     // An empty note takes it into the list
     const uint32_t note = Call(ctx, base, __imp__InterlockedPopEntrySList, jobs + 88);
     Store32(note + 4, job);
-    const uint32_t result = Call(ctx, base, sub_8259F9E0, jobs + 80, note);
+    const uint32_t result = Call(ctx, base, InterlockedPushEntrySList, jobs + 80, note);
     Store32(jobs + 392, Load32(jobs + 392) - 1);
     return result;
 })
@@ -777,37 +776,39 @@ H3_REPLACE_INT(821060B8, byte_list_add, {
     return count - 1;
 })
 
-// Creates one of the map's things that every player's game makes itself.
-//   In:  r3 which one, 52 bytes each: +32 of which sort, +36 tag; r4 the sort that it must be; r5 is passed on
-//   Out: r3 the new one, or -1
+// Starts a script of the level in a thread of its own: it runs beside the others from now on, a piece in each tick.
+//   In:  r3 which script (52 bytes each: +32 of which sort it is, +36 where its first step is); r4 the sort that it must be (4: a command
+//        script, which tells a character of the AI what to do); r5 what kind of thread
+//   Out: r3 the new thread, or kNone
 // (name unconfirmed)
-H3_REPLACE_INT(8224D250, map_thing_create, {
-    const uint32_t which = uint32_t(int16_t(ctx.r3.u32)), more = ctx.r5.u32;
-    const uint32_t thing = Load32(Load32(0x827CFF08) + 1016) + which * 52;
+H3_REPLACE_INT(8224D250, level_script_start, {
+    const uint32_t which = uint32_t(int16_t(ctx.r3.u32)), threadKind = ctx.r5.u32;
+    const uint32_t script = Load32(Load32(kScenario) + 1016) + which * 52;
     // It isn't of the right sort: whoever asks has made a mistake
-    if (uint32_t(Short(thing + 32)) != ctx.r4.u32)
+    if (uint32_t(Short(script + 32)) != ctx.r4.u32)
         return kNone;
-    const uint32_t made = Call(ctx, base, sub_820AADA8, more, which, 1u);
-    // Tie the new one to its tag
-    if (made != kNone)
-        Call(ctx, base, sub_820AAF90, made, Load32(thing + 36), 0x00030000u, 0u);  // two numbers in one: 3 and 0
-    return made;
+    const uint32_t thread = Call(ctx, base, hs_thread_record_new, threadKind, which);
+    // Begin with its first step
+    if (thread != kNone)
+        Call(ctx, base, script_thread_evaluate, thread, Load32(script + 36), 0x00030000u, 0u);  // two numbers in one: 3 and 0
+    return thread;
 })
 
-// Puts an entry at the end of a list.
-//   In:  r3 list's owner: +116 the list, 12 bytes for each entry; r4 which object; r5 and r6 two numbers; r7 a yes or no
+// Notes a joint that holds an object's bodies together, at the end of their list.
+//   In:  r3 the bodies of an object: +116 the joints, 12 bytes for each {has a motor, kind, number, .., +4, +8 the joint}; r4 the joint in the
+//        physics library; r5 its kind and r6 its number in the physics model; r7 (bool) it has a motor
 //   Out: r3 is what the called function leaves, or the owner
 // (name unconfirmed)
-H3_REPLACE_INT(822510D0, outfit_part_add, {
-    const uint32_t owner = ctx.r3.u32, object = ctx.r4.u32, list = owner + 116;
-    // Three small values share one word: the yes or no on top, then the two numbers
+H3_REPLACE_INT(822510D0, body_joint_add, {
+    const uint32_t owner = ctx.r3.u32, joint = ctx.r4.u32, list = owner + 116;
+    // Three small values share one word: the yes or no on top, then the kind and the number
     const uint32_t numbers = uint32_t(True(ctx.r7.u32)) << 24 | (ctx.r5.u32 & 0xFF) << 16 | (ctx.r6.u32 & 0xFF) << 8;
     // Make the list longer if it is full, then write the entry behind the last one
     const uint32_t result = MakeRoom(ctx, base, list, 12, owner);
     const uint32_t count = Load32(list + 4), entry = Load32(list) + count * 12;
     Store32(list + 4, count + 1);
     Store32(entry + 4, kNone);
-    Store32(entry + 8, object);
+    Store32(entry + 8, joint);
     Store32(entry, numbers);
     return result;
 })
@@ -829,7 +830,7 @@ H3_REPLACE_INT(82320230, object_set_display_part, {
     constexpr uint32_t kIsOn = 0x20000000;
     // Switched off only now: take it away from the display
     if (!on && (Load32(data + 4) & kIsOn) != 0)
-        result = Call(ctx, base, sub_823202D0, object, 0u);
+        result = Call(ctx, base, object_note_pose, object, 0u);
     // Remember it
     Store32(data + 4, on ? Load32(data + 4) | kIsOn : Load32(data + 4) & ~kIsOn);
     return result;
@@ -843,7 +844,7 @@ H3_REPLACE_INT(82392610, motor_creature_ground_enter, {
     const uint32_t object = ctx.r3.u32, data = Data(ctx, object), part = data + uint32_t(Short(data + 358));
     // Bit 5: it is busy with that
     Store16(data + 364, Load16(data + 364) | 0x20);
-    Call(ctx, base, sub_822B1610, data + 440, 1u);
+    Call(ctx, base, character_movement_set_way, data + 440, 1u);
     BeginUsualAnimation(ctx, base, object);
     // Three notes of what it did before
     Store8(part + 8, 0);
@@ -858,7 +859,7 @@ H3_REPLACE_INT(82392610, motor_creature_ground_enter, {
 // (name unconfirmed)
 H3_REPLACE_INT(82392F98, motor_creature_airborne_enter, {
     const uint32_t object = ctx.r3.u32, data = Data(ctx, object);
-    Call(ctx, base, sub_822B1610, data + 440, 2u);
+    Call(ctx, base, character_movement_set_way, data + 440, 2u);
     BeginUsualAnimation(ctx, base, object);
     // Bit 5: it is busy with that
     Store16(data + 364, Load16(data + 364) | 0x20);
@@ -870,26 +871,25 @@ H3_REPLACE_INT(82392F98, motor_creature_airborne_enter, {
 //   Out: r3 is what the last function leaves
 // (name unconfirmed)
 H3_REPLACE_INT(82080278, round_notes_hand_over, {
-    constexpr uint32_t kThreads = 0x82948F68, kNotes = 0x8294CA9C, kRound = 208;
     uint32_t result = ctx.r3.u32;
     // Only with one thread, and only if there are any notes
-    if (Load32(kThreads) != 1 || (Load32(TlsSlot(ctx, kRound)) & 0xFFF) == 0)
+    if (Load32(kChipUser) != 1 || (Load32(TlsSlot(ctx, tls::kGameStateTiming)) & 0xFFF) == 0)
         return result;
-    Call(ctx, base, sub_821421B8);
-    result = Call(ctx, base, sub_821D5888, kNotes);
+    Call(ctx, base, milliseconds_stamp_widened_48);
+    result = Call(ctx, base, collected_data_hand_over, kMappingStatePart);
     // Nobody wants them now
     if (!True(result))
         return result;
     // Begin new notes
-    const uint32_t round = TlsSlot(ctx, kRound);
+    const uint32_t round = TlsSlot(ctx, tls::kGameStateTiming);
     const double zero = Real(kZero);
     StoreFloat(round + 4, zero);
     Store32(round, 0);
     StoreFloat(round + 8, zero);
     Store32(round + 16, 0);
     StoreFloat(round + 12, zero);
-    Call(ctx, base, sub_82142420);
-    return Call(ctx, base, sub_82142500);
+    Call(ctx, base, decal_lists_clear);
+    return Call(ctx, base, milliseconds_stamp_widened_56);
 })
 
 // Finds one of the console's own programs' data that is part of the game's file.
@@ -904,9 +904,9 @@ H3_REPLACE_INT(82090020, embedded_data_find, {
     const uint32_t start = frame.Address(0), length = frame.Address(4);
     Store32(start, 0);
     Store32(length, 0);
-    uint32_t result = Call(ctx, base, sub_820900C8, 0u);  // the game's file itself
+    uint32_t result = Call(ctx, base, module_find, 0u);  // the game's file itself
     if (result != 0)
-        result = Call(ctx, base, sub_82090108, result, 0x82000B30u, start, length);  // the part with this name
+        result = Call(ctx, base, module_find_section, result, 0x82000B30u, start, length);  // the part with this name
     // Not there, or not complete: say "nothing"
     const uint32_t data = Load32(start);
     if (data == 0 || int32_t(Load32(length)) < kAll)
@@ -927,7 +927,7 @@ H3_REPLACE_INT(82090020, embedded_data_find, {
 //   Out: r3 is what the called function leaves
 // (name unconfirmed)
 H3_REPLACE_INT(8216B798, picture_open_for_writing, {
-    return Call(ctx, base, sub_8216B7B0, ctx.r3.u32, 0u, ctx.r4.u32, ctx.r5.u32, ctx.r6.u32, ctx.r7.u32);
+    return Call(ctx, base, texture_open_part, ctx.r3.u32, 0u, ctx.r4.u32, ctx.r5.u32, ctx.r6.u32, ctx.r7.u32);
 })
 
 // Gives the shaders the bones of a model: three rows of four numbers for each.
@@ -935,17 +935,17 @@ H3_REPLACE_INT(8216B798, picture_open_for_writing, {
 //   Out: r3 is what the called function leaves
 // (name unconfirmed)
 H3_REPLACE_INT(82171020, shader_set_bones, {
-    constexpr uint32_t kThroughCommands = 0x828C46E7, kBones = 0x8281DC00, kBoneCount = 0x8281DACC;
+    constexpr uint32_t kBones = 0x8281DC00, kBoneCount = 0x8281DACC;
     const uint32_t bones = ctx.r3.u32, count = ctx.r4.u32;
     uint32_t result;
     // There are two ways to the chip: right behind the command to draw, or in its registers
-    if (Load8(kThroughCommands) != 0)
-    {
-        const uint32_t room = Call(ctx, base, sub_821710C8, Load32(kDevice), 0u, 16u, ((count + 1) * 3) & ~3u);
-        result = Call(ctx, base, sub_8258E090, room, bones, count * 48);
-    }
+    if (Load8(kInFirstPass) == 0)
+        result = Call(ctx, base, vertex_shader_set_rows, 16u, count * 3, bones);
     else
-        result = Call(ctx, base, sub_8214E7F0, 16u, count * 3, bones);
+    {
+        const uint32_t room = Call(ctx, base, device_begin_corners, Load32(kDevice), 0u, 16u, ((count + 1) * 3) & ~3u);
+        result = Call(ctx, base, memory_copy, room, bones, count * 48);
+    }
     // Note which bones it has now, so that the same ones aren't sent twice
     Store32(kBones, bones);
     Store32(kBoneCount, count);
@@ -957,46 +957,48 @@ H3_REPLACE_INT(82171020, shader_set_bones, {
 //   Out: r3 is what the last function leaves
 // (name unconfirmed)
 H3_REPLACE_INT(82242238, object_hanging_things_delete, {
-    constexpr uint32_t kHanging = 416, kHasHanging = 0x4000;
-    const uint32_t object = ctx.r3.u32, giveBack = ctx.r4.u32, handle = Call(ctx, base, sub_82242710, object);
+    constexpr uint32_t kHasHanging = 0x4000;
+    const uint32_t object = ctx.r3.u32, giveBack = ctx.r4.u32, handle = Call(ctx, base, object_get_havok_proxy, object);
     uint32_t result = handle;
     // It has none
     if (handle == kNone)
         return result;
-    const uint32_t data = Data(ctx, object), entry = TlsElement(ctx, kHanging, handle, 68);
+    const uint32_t data = Data(ctx, object), entry = TlsElement(ctx, tls::kPhysicsProxies, handle, 68);
     // First out of the physics, then let go of them
-    if (const uint32_t things = Load32(entry + 4); things != 0)
+    const uint32_t things = result = Load32(entry + 4);
+    if (things != 0)
     {
-        Call(ctx, base, sub_82106E50, things);
-        result = Call(ctx, base, sub_8263AC60, Load32(entry + 4));  // one less uses them
+        Call(ctx, base, geometry_remove, things);
+        result = Call(ctx, base, havok_reference_remove, Load32(entry + 4));  // one less uses them
         Store32(entry + 4, 0);
     }
     // The bit says that there are such things: take it away together with the entry
     if (True(giveBack))
     {
         Store32(data + 172, Load32(data + 172) & ~kHasHanging);
-        result = Call(ctx, base, sub_82085528, TlsSlot(ctx, kHanging), handle);
+        return Call(ctx, base, datum_delete, TlsSlot(ctx, tls::kPhysicsProxies), handle);
     }
     return result;
 })
 
-// The end of what a character wears.
-//   In:  r3 the outfit: +4 bits, +116 list (12 bytes each) and +124 how many have room, +128 its pictures
-//   Out: r3 the outfit
+// The end of the bodies that an object has in the physics simulation.
+//   In:  r3 the bodies: +4 bits (8 they are in the world), +116 their joints (12 bytes each) and +124 how many have room, +128 one more thing
+//        of the physics library that belongs to them
+//   Out: r3 the bodies
 // (name unconfirmed)
-H3_REPLACE_INT(82250570, outfit_destroy, {
-    const uint32_t outfit = ctx.r3.u32;
-    // It is still being made: stop that first
-    if ((Load32(outfit + 4) & 8) != 0)
-        Call(ctx, base, sub_82251BE0, outfit);
-    Call(ctx, base, sub_82251170, outfit);
-    // The pictures belong to this outfit alone, so they go with it
-    if (const uint32_t pictures = Load32(outfit + 128); pictures != 0)
+H3_REPLACE_INT(82250570, physics_bodies_destroy, {
+    const uint32_t bodies = ctx.r3.u32;
+    // They are still in the world: take them out first
+    if ((Load32(bodies + 4) & 8) != 0)
+        Call(ctx, base, body_remove_from_world, bodies);
+    Call(ctx, base, physics_delete_all, bodies);
+    // This belongs to these bodies alone, so it goes with them
+    if (const uint32_t owned = Load32(bodies + 128); owned != 0)
     {
-        Call(ctx, base, sub_82250B60, pictures, 1u);
-        Store32(outfit + 128, 0);
+        Call(ctx, base, physics_list_delete, owned);
+        Store32(bodies + 128, 0);
     }
-    if (const uint32_t room = Load32(outfit + 124); (room & 0x80000000) == 0)  // else the memory belongs to somebody else
-        ReleaseMemory(ctx, base, outfit + 116, (room & 0x3FFFFFFF) * 12, 21);
-    return outfit;
+    if (const uint32_t room = Load32(bodies + 124); (room & 0x80000000) == 0)  // else the memory belongs to somebody else
+        ReleaseMemory(ctx, base, bodies + 116, (room & 0x3FFFFFFF) * 12, 21);
+    return bodies;
 })

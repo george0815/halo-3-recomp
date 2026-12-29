@@ -54,6 +54,32 @@ Core headers in this folder:
 | `objects/object_reads.h` | `Load8/16/32`, `LoadFloat`, `Single`, `TlsSlot`, `RawTagAddress` |
 | `cseries/ppc_float.h` | The PowerPC's float rules: `Fctiwz`, `FlushModeOff`, `LoadDouble`, `Srd` |
 
+Helpers for one part of the game each. Look here before you write something yourself; every header begins with an
+explanation of what it is about, which also makes them a good introduction to that part:
+
+| File | What it is for |
+|---|---|
+| `objects/call_helpers.h` | The everyday helpers for natives that call others: `Real`, `StoreFloat`, `TlsElement`, `Data`, `CallMethod`, `NextRandomUnit`, ... |
+| `game/game_state_layout.h` | Names for places in memory that many files need |
+| `cseries/vectors.h`, `cseries/four_numbers.h` | Places and directions (x, y, z); calculating with four numbers at once |
+| `cseries/whole_numbers.h` | Dividing and shifting as the console does it (dividing by 0 gives 0 there) |
+| `cseries/random_seeds.h` | The two kinds of random numbers, and why only one of them must be the same everywhere |
+| `cseries/bit_streams.h`, `game/change_writer.h`, `game/shared_values.h` | Messages to other consoles: packed bit by bit, only what has changed |
+| `game/state_pieces.h` | How a part of the game gets its memory when the program starts |
+| `game/screen_marks.h`, `game/next_goal.h`, `game/forge.h`, `game/match_statistics_layout.h` | Multiplayer: marks on the screen, the next hill, Forge, the statistics |
+| `ai/what_actors_know.h`, `ai/actor_wishes.h` | AI: what characters know about others; how a behavior says where its character should go and look |
+| `interface/widget_kinds.h`, `interface/menu_events.h`, `interface/page_parts.h` | Menus: what a page consists of, what happens when a button is pressed |
+
+And the game's own names for its numbers, so that nobody has to read `42` in the code:
+
+| File | Names for |
+|---|---|
+| `types/string_names.h`, `types/menu_names.h` | Numbers that stand for texts ("string ids") |
+| `types/behavior_names.h`, `types/motor_names.h`, `types/speech_names.h` | What AI characters do, what bodies can do, what characters talk about |
+| `types/network_names.h`, `types/simulation_kinds.h`, `types/shared_things_names.h` | Sessions, how consoles work together, what they tell each other |
+| `types/character_names.h`, `types/weapon_names.h`, `types/graphics_names.h` | Kinds of characters and weapons; pictures and shaders |
+| `types/variables_*.h` | The game's single variables, by subject |
+
 ## Anatomy of a native
 
 A real one (`cseries/geometry_math_calls.cpp`), with every line explained:
@@ -95,23 +121,29 @@ H3_REPLACE_INT(82156290, bounds2d_add_points, {
   `return std::nullopt;` to say "I can't handle this case": the original
   then runs instead. That is how a native leaves odd inputs to the oracle.
 
-Natives that need a function nobody has rewritten yet call it with
-`Call(ctx, base, sub_XXXXXXXX, arg1, arg2, ...)`, which returns its r3 (and
-leaves a float result in `ctx.f1.f64`). Each file declares the ones it calls
-at the top with `PPC_EXTERN_FUNC(sub_XXXXXXXX);`.
+### Calling other functions
 
-### The older form: `H3_REPLACE_STORES`
+```cpp
+H3_GAME_FUNCTION(8209B308, vector3d_normalize);   // at the top of the file
+...
+Call(ctx, base, vector3d_normalize, direction);   // in the body
+```
 
-Many files use `H3_REPLACE_STORES` (or `_STORES_FLOAT`). It does the same job, but writes through an object
-instead of directly, so that a check can compare the list of writes:
+- **`H3_GAME_FUNCTION(address, name);`** says which function of the game a
+  name stands for. It doesn't matter whether that function is a native
+  already: the call goes to the native if there is one, and else to the
+  generated original.
+- **`Call(ctx, base, name, arg1, arg2, ...)`** puts the arguments in r3, r4,
+  and so on, calls the function and returns its r3 (a float result is in
+  `ctx.f1.f64` afterwards). `CallIndirect(ctx, base, address, ...)` does the
+  same for a function whose address the game has in memory.
+- A few functions have no name yet: `Call(ctx, base, sub_XXXXXXXX, ...)`.
 
-| You see | It means |
-|---|---|
-| `stores.Store32(address, value)` | Write to guest memory, and remember the write |
-| `if (run == Run::Check) stores.Watch(address, 12);` | Only when checking: also compare these 12 bytes, even if nothing is written there. It doesn't change what the function does |
-| `address >= 0x10000` | A guard for checks: recordings can contain bad pointers, which must not be watched |
-
-New natives use the plain `H3_REPLACE_INT` and `Store32`: the replay check now sees every write by itself.
+You don't have to look up names or write the lines at the top yourself.
+Write the call with the address, `sub_8209B308`, and then run
+`python3 tools/re/naming/call_names.py H3Native/<your file>.cpp`: it puts the
+names in and adds the lines. (Names of library functions, such as
+`memory_copy`, are in `tools/re/naming/library_names.txt`.)
 
 ## Reading the comments
 
@@ -156,7 +188,8 @@ rewritten file by file. In both forms:
 | handle, datum | A reference into such a table: index in the low 16 bits, a "salt" in the high 16 that catches stale references |
 | `NONE` | `0xFFFFFFFF` (-1): no handle / not found |
 | `0x8202251C  // lis -32254 + 9500` | An address in the game's image; the comment shows how the original code builds it (two 16-bit halves), so you can find it in the listing |
-| `sub_820C9B58` | A function that is still generated (not yet rewritten) |
+| `sub_820C9B58` | A function of the game by its address; it has no name yet |
+| `H3_GAME_FUNCTION(8209B308, vector3d_normalize);` | From here on `vector3d_normalize` stands for the game's function at 0x8209B308 |
 | `(name unconfirmed)` | The name describes the behaviour; it may not be what Bungie called it |
 | `(name from the game's own list of behaviors: "cover")` | The game has a list of these names with their functions, so this one is certain |
 | `(name from the game's own list ...)` | The real name: the game has a table of all functions that level scripts can call, and this is one of them (or the one it calls to do the work) |
@@ -207,42 +240,45 @@ forces a few habits that look odd at first:
   original relied on a register keeping whatever an earlier call left in
   it. The comment says so when it happens.
 
-## Adding a native
+## Changing a native
 
-1. **Pick a function.** `python3 tools/re/port.py scan --nodep` lists
-   candidates: functions the recordings call, whose callees are all
-   rewritten or simple. Start small.
-2. **Read the original.** `port.py asm ADDR` shows its PowerPC listing,
-   `port.py fn ADDR` the generated C++, `port.py const lis,offset` a constant,
-   `port.py info ADDR` its callees and how often the recordings call it.
-3. **Write it** in the file of its subsystem (or a new one; the build picks
-   up every `.cpp` here), with the comment above it. Include `native_helpers.h`
-   for the usual helpers; `ai/ai_targets.cpp` is a good file to copy the
-   layout from.
-4. **Build**: `cmake --build build/dev`.
-5. **Check it** (next section). A function no recording calls is
-   unverified: say so in the log.
-6. **Log it** in the batch log (`private/re/port_log.md`; maintainers do
-   this) and rebuild the tool cache: `python3 tools/re/port.py index`.
+Every function of Halo 3's own code has a native now, so the work is to make them clearer and to correct them.
+
+1. **Read the original** if you change what the code does, not only names and comments. `python3 tools/re/port.py asm ADDR`
+   shows its PowerPC listing, `port.py fn ADDR` the generated C++, `port.py const lis,offset` a constant.
+2. **Change it** in the file of its subsystem, and keep the comment above it true. Include `native_helpers.h` for the usual
+   helpers.
+3. **Build**: `cmake --build build/dev`.
+4. **Check it** (next section).
 
 `tools/re/README.md` describes every tool; `docs/NATIVE_PORT_STATUS.md`
 says where the port stands.
 
 ## Checking a native
 
-- **Replay check (every native):** recordings of real play
+- **Made-up inputs (every native):** `tools/twin/compare.sh <name, address or file>` gives the native and its original the same
+  thousands of made-up inputs, and compares the calls, everything they write, and the result. It takes seconds and needs no
+  recording ([twin test](../tools/twin/README.md)).
+- **Replay check:** recordings of real play
   (`tools/films/record_calls.sh`) capture thousands of calls with the
   memory around them. `tools/films/replay_calls.sh <recording> <names>`
   runs each recorded call through the native and the original and reports
   any different result or write (`MISSED STORE`: the original wrote a byte
   the native did not; `CALLEE STORE`: a function both call wrote something
   different). Zero differences on every recording is the bar.
-- **Changed inputs (every native, after the replay check):**
+- **Changed inputs (after the replay check):**
   `tools/films/fuzz_calls.sh <recording> <names>` takes the same recorded
   calls, but changes some of the values the function reads, again and
   again. So it also tests the branches that the recorded moment didn't
-  need, where most of the faults that films found had been hiding. Read
+  need, where most of the bugs that films found had been hiding. Read
   what it reports: some inputs can't happen in the game.
+- **During the game (Linux):** `H3_LIVE_CHECK` compares the native with the
+  original each time the running game calls it
+  ([how](../docs/debugging.md#comparing-all-native-functions-while-the-game-runs)).
+  It sees the values that a function really gets, so it finds what changed
+  inputs miss. The first bug it found was one wrong digit in an address:
+  the larger of two numbers is used there, and the wrong one of them rarely
+  was the larger.
 - **Read the jumps twice.** Most mistakes that were found late had the same
   cause: an `if` in the original that skips only one step, where the native
   returned early or put the following steps inside the `if` as well. Look up

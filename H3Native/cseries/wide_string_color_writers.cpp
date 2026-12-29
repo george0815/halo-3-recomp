@@ -1,28 +1,20 @@
-// Texts of 16-bit characters (capitals, copies, from UTF-8) and one colour conversion (docs/ROADMAP.md 6.2).
+// Texts of 16-bit characters (capitals, copies, from UTF-8) and one color conversion (docs/ROADMAP.md 6.2).
 // H3Native/README.md explains how to read these functions; names are guesses.
 
 #include "cseries/ppc_float.h"
-#include "cseries/store_overlay.h"
-#include "objects/object_reads.h"
+#include "objects/call_helpers.h"
 #include "replace.h"
 
 #include <cstdint>
-#include <optional>
 
 namespace
 {
-    namespace objects = h3::native::objects;
-    namespace ppc = h3::native::cseries::ppc;
-    using h3::native::cseries::StoreOverlay;
+    using namespace h3::native;
+    using namespace h3::native::objects::call_helpers;
+    using objects::Load16;
+    using objects::Load8;
     using objects::Single;
-    using objects::SingleBits;
-
-    // A longer text can't be right: then the original function handles it
-    constexpr uint32_t kMaxCharacters = 0x10000;
-
-    constexpr uint32_t kCopyCharacters = 256;  // 821BFE40: u16 [256], the last forced to 0
-
-    constexpr uint32_t kByteScale = 0x82039294;  // 1 / 255
+    namespace ppc = cseries::ppc;
 
     // From small to capital letters: a to z, the letters with accents, and the Greek ones
     uint16_t UpperCase(uint16_t c)
@@ -43,159 +35,106 @@ namespace
 
 // Turns the letters of a text of 16-bit characters into capitals, in place, accented and Greek ones too.
 //   In:  r3 the text; r4 how many characters at most, minus 1
-//   Out: r3 unchanged
+//   Out: r3 as it came
 // (name unconfirmed)
-H3_REPLACE_STORES(821AB068, wide_string_to_upper, {
-    uint32_t string = ctx.r3.u32;
-    int32_t limit = int32_t(ctx.r4.u32);
-    StoreOverlay memory(stores);
-    // An empty text: done
-    if (memory.Load16(string) == 0)
-        return string;
-    uint32_t at = string;
-    for (uint32_t n = 0;; n++)
-    {
-        // The limit is used up
-        if (limit < 0)
-            return string;
-        // No text is this long: let the original function handle it
-        if (n >= kMaxCharacters)
-            return std::nullopt;
-        // Written back even when nothing changed, as the original does
-        memory.Store16(at, UpperCase(memory.Load16(at)));
-        at += 2;
-        limit--;
-        // The end of the text
-        if (memory.Load16(at) == 0)
-            return string;
-    }
+H3_REPLACE_INT(821AB068, wide_string_to_upper, {
+    const uint32_t text = ctx.r3.u32, most = ctx.r4.u32;
+    // Written back even when nothing changes, as the original does
+    int32_t left = int32_t(most);
+    for (uint32_t at = text; Load16(at) != 0 && left >= 0; at += 2, left--)
+        Store16(at, UpperCase(Load16(at)));
+    return text;
 })
 
-// Copies a text of 16-bit characters into a space for 256 of them.
+// Copies a text of 16-bit characters into a space for 256 of them. The copy always ends with a 0.
 //   In:  r3 where to; r4 the text
-//   Out: r3 unchanged. The copy always ends with a 0
+//   Out: r3 as it came
 // (name unconfirmed)
-H3_REPLACE_STORES(821BFE40, wide_string_copy_256, {
-    uint32_t dest = ctx.r3.u32, source = ctx.r4.u32;
-    StoreOverlay memory(stores);
-    for (uint32_t i = 0; i < kCopyCharacters; i++)
+H3_REPLACE_INT(821BFE40, wide_string_copy_256, {
+    const uint32_t out = ctx.r3.u32, text = ctx.r4.u32;
+    constexpr uint32_t kPlaces = 256;
+    for (uint32_t i = 0; i < kPlaces; i++)
     {
-        // Copy character by character (2 bytes each), up to and including the 0 at the end
-        uint16_t c = memory.Load16(source + 2 * i);
-        memory.Store16(dest + 2 * i, c);
-        if (c == 0)
+        const uint32_t character = Load16(text + i * 2);
+        Store16(out + i * 2, character);
+        if (character == 0)
             break;
     }
-    // Always put a 0 in the last place (255 * 2), in case the text was too long
-    memory.Store16(dest + 510, 0);
-    return dest;
-})
-
-// Turns a colour from four bytes (0 to 255 each) into four floats (0 to 1).
-//   In:  r3 the colour: from the top byte down alpha, red, green, blue
-//   Out: r4 {alpha, red, green, blue}; r3 = r4
-// (name unconfirmed)
-H3_REPLACE_STORES(822987C8, pixel32_to_real_argb, {
-    // Graphics code uses another way of rounding very small numbers: let the original function handle that
-    if (ppc::FlushModeOn())
-        return std::nullopt;
-    uint64_t color = ctx.r3.u64;
-    uint32_t out = ctx.r4.u32, sp = ctx.r1.u32;
-    // Move each byte to the bottom and keep only that one (0xFF)
-    uint64_t red = (color >> 16) & 0xFF, alpha = (color >> 24) & 0xFF, green = (color >> 8) & 0xFF, blue = color & 0xFF;
-    // The original puts them on the stack to turn them into floats; the check compares that
-    stores.Store64(sp - 24, red);
-    stores.Store64(sp - 32, alpha);
-    stores.Store64(sp - 16, green);
-    stores.Store64(sp - 8, blue);
-    // 1/255, so 255 becomes 1. Single() rounds to a float after each step, as the console does
-    double scale = double(objects::LoadFloat(kByteScale));
-    stores.Store32(out + 4, SingleBits(Single(Single(double(red)) * scale)));
-    stores.Store32(out + 0, SingleBits(Single(Single(double(alpha)) * scale)));
-    stores.Store32(out + 8, SingleBits(Single(Single(double(green)) * scale)));
-    stores.Store32(out + 12, SingleBits(Single(Single(double(blue)) * scale)));
+    // Always put a 0 in the last place, in case the text was too long
+    Store16(out + (kPlaces - 1) * 2, 0);
     return out;
 })
 
-// Turns UTF-8 text into 16-bit characters.
-// UTF-8 uses 1 byte for plain letters and up to 4 for others. The first byte tells how many; all that follow
-// start with the bits 10. Bytes that don't fit this are skipped.
-//   In:  r3 the text; r4 where to; r5 the size of that space, in characters
-//   Out: r3 unchanged. The result ends with a 0
+// Turns a color from four bytes (0 to 255 each) into four real numbers (0 to 1).
+//   In:  r3 the color: from the top byte down how solid, red, green, blue; r4 where to put the four numbers, in the same order
+//   Out: r3 = that address
 // (name unconfirmed)
-H3_REPLACE_STORES(821AB440, utf8_string_to_wide, {
-    uint32_t source = ctx.r3.u32, out = ctx.r4.u32;
-    int32_t capacity = int32_t(ctx.r5.u32);
-    // The original saves these registers on the stack; the check compares that too
-    const PPCRegister* saved[] = { &ctx.r24, &ctx.r25, &ctx.r26, &ctx.r27, &ctx.r28, &ctx.r29, &ctx.r30, &ctx.r31 };
-    for (uint32_t i = 0; i < 8; i++)
-        stores.Store64(ctx.r1.u32 - 72 + 8 * i, saved[i]->u64);
-    stores.Store32(ctx.r1.u32 - 8, uint32_t(ctx.lr));
-    StoreOverlay memory(stores);
-    uint32_t at = 0;
-    int32_t count = 0;
-    while (memory.Load8(source + at) != 0)
+H3_REPLACE_INT(822987C8, pixel32_to_real_argb, {
+    const uint32_t color = ctx.r3.u32, out = ctx.r4.u32;
+    constexpr uint32_t kByteToUnit = 0x82039294;  // 1 / 255
+    ppc::FlushModeOff flushModeOff(ctx);
+    for (uint32_t i = 0; i < 4; i++)
     {
-        if (at >= kMaxCharacters)
-            return std::nullopt;
-        // The first byte of a character. The bits at its top say how many bytes the character has
-        uint32_t lead = memory.Load8(source + at);
-        uint32_t length = 1, value = 0;
-        bool valid = true;
-        // 0xxxxxxx: one byte, a plain letter
-        if ((lead & 0x80) == 0)
-            value = lead;
-        else if ((lead & 0xE0) == 0xC0)
-            // 110xxxxx: two bytes. The x bits are the first part of the character's number
-            value = lead & 0x1F, length = 2;
-        else if ((lead & 0xF0) == 0xE0)
-            // 1110xxxx: three bytes
-            value = lead & 0x0F, length = 3;
-        else if ((lead & 0xF8) == 0xF0)
-            // 11110xxx: four bytes
-            value = lead & 0x07, length = 4;
-        else
-            // Not the start of a character
-            valid = false;
-        for (uint32_t i = 1; valid && i < length; i++)
+        // The original leaves each byte on the stack; so do we
+        const uint32_t part = color >> (24 - i * 8) & 0xFF;
+        Store64(ctx.r1.u32 - 32 + i * 8, part);
+        StoreFloat(out + i * 4, Single(ToReal(part) * Real(kByteToUnit)));
+    }
+    return out;
+})
+
+// Turns UTF-8 text into 16-bit characters. UTF-8 uses 1 byte for plain letters and up to 4 for others. The first byte tells how many; all that
+// follow start with the bits 10. Bytes that don't fit this are skipped.
+//   In:  r3 the text; r4 where to; r5 the size of that space, in characters
+//   Out: r3 as it came. The result ends with a 0
+// (name unconfirmed)
+H3_REPLACE_INT(821AB440, utf8_string_to_wide, {
+    const uint32_t text = ctx.r3.u32, out = ctx.r4.u32, places = ctx.r5.u32;
+    uint32_t at = text, written = 0;
+    while (Load8(at) != 0)
+    {
+        // The bits at the top of the first byte say how many bytes the character has: 0 one, 110 two, 1110 three, 11110 four. (0: this byte isn't
+        // the beginning of a character.) The bits below them are the first part of the character's number
+        const uint32_t lead = Load8(at),
+                       bytes = lead < 0x80 ? 1
+            : (lead & 0xE0) == 0xC0        ? 2
+            : (lead & 0xF0) == 0xE0        ? 3
+            : (lead & 0xF8) == 0xF0        ? 4
+                                           : 0;
+        uint32_t character = bytes < 2 ? lead : lead & 0xFF >> (bytes + 1);
+        bool isValid = bytes != 0;
+        // Each byte that follows (10xxxxxx) adds 6 bits at the bottom
+        for (uint32_t i = 1; isValid && i < bytes; i++)
         {
-            // Each byte that follows (10xxxxxx) adds 6 bits at the bottom
-            uint32_t next = memory.Load8(source + at + i);
-            value = ((value << 6) & 0xFFFFFFC0) | (next & 0x3F);
-            // It doesn't start with 10: this isn't a real character
-            if ((next & 0xC0) != 0x80)
-                valid = false;
+            const uint32_t next = Load8(at + i);
+            character = character << 6 | (next & 0x3F);
+            isValid = (next & 0xC0) == 0x80;
         }
         // Go on after the character, or one byte further when it wasn't a real one
-        at += valid ? length : 1;
-        // Write it while there is room. Only the low 16 bits fit
-        if (valid && count < capacity)
-        {
-            memory.Store16(out + 2 * uint32_t(count), uint16_t(value));
-            count++;
-        }
+        at += isValid ? bytes : 1;
+        // Write it while there is room. Only the lower 16 bits fit
+        if (isValid && int32_t(written) < int32_t(places))
+            Store16(out + written++ * 2, character);
     }
     // End with a 0: after the last character, or over it when the space is full
-    if (count < capacity)
-        memory.Store16(out + 2 * uint32_t(count), 0);
-    else if (count > 0)
-        memory.Store16(out + 2 * uint32_t(count) - 2, 0);
-    return ctx.r3.u32;
+    if (int32_t(written) < int32_t(places))
+        Store16(out + written * 2, 0);
+    else if (written != 0)
+        Store16(out + written * 2 - 2, 0);
+    return text;
 })
 
 // Turns a text's first character into a 16-bit one (C's mbtowc, for characters of one byte).
 //   In:  r3 where to, or 0; r4 the text; r5 its length
 //   Out: r3 = 1, or 0 when there is no character
 // (name unconfirmed)
-H3_REPLACE_STORES(821885A0, character_to_wide, {
-    uint32_t out = ctx.r3.u32, string = ctx.r4.u32;
-    // No text, or no characters in it
-    if (string == 0 || ctx.r5.u32 == 0)
-        return 0u;
-    // The first byte is the character. It is only stored when the caller gave a place for it
-    uint8_t c = objects::Load8(string);
+H3_REPLACE_INT(821885A0, character_to_wide, {
+    const uint32_t out = ctx.r3.u32, text = ctx.r4.u32, bytes = ctx.r5.u32;
+    if (text == 0 || bytes == 0)
+        return 0;
+    // 0 means that the text ends here; it is stored, too
+    const uint32_t character = Load8(text);
     if (out != 0)
-        stores.Store16(out, c);
-    // 0 means the text ends here
-    return c != 0 ? 1u : 0u;
+        Store16(out, character);
+    return character != 0;
 })

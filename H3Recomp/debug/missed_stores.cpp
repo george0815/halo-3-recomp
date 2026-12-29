@@ -4,6 +4,8 @@
 
 #include "missed_stores.h"
 
+#include "live_check.h"
+
 #include "memory.h"
 
 #if defined(__linux__)
@@ -104,6 +106,38 @@ namespace h3::native
         }
     }
 
+    // One word of memory after our version and after the original
+    struct TwoWords
+    {
+        uint32_t ours, original;
+
+        // Both hold "not a number" (NaN), only with other bits. That comes from a calculation with numbers that make no sense, and the
+        // bits depend on the order in which the processor got them. Nothing in the game looks at them
+        bool OnlyNanBits() const
+        {
+            const auto isNan = [](uint32_t bits) { return (bits & 0x7F800000) == 0x7F800000 && (bits & 0x007FFFFF) != 0; };
+            return isNan(ours) && isNan(original);
+        }
+    };
+
+    static TwoWords WordsAt(uint32_t address)
+    {
+        TwoWords words{0, 0};
+        const uint32_t start = address & ~3u;
+        for (uint32_t i = start; i < start + 4; i++)
+        {
+            // What was there before both of them
+            uint8_t before = g_base[i];
+            for (uint32_t page = 0; page < g_count; page++)
+                if (g_pages[page].watched && g_pages[page].address == (i & ~(kPage - 1)))
+                    before = g_pages[page].bytes[i & (kPage - 1)];
+            const auto stored = g_callees.find(i);
+            words.ours = words.ours << 8 | (stored != g_callees.end() ? stored->second : before);
+            words.original = words.original << 8 | g_base[i];
+        }
+        return words;
+    }
+
     void EnableMissedStores()
     {
         // Room for the copies. Without it, the check stays off
@@ -120,6 +154,8 @@ namespace h3::native
 
     bool BeginBody()
     {
+        if (live::On())  // the comparison inside the running game does the same in another way
+            return live::BeginBody();
         if (!g_enabled || g_busy)
             return false;
         g_busy = true;
@@ -131,6 +167,8 @@ namespace h3::native
 
     void EndBody(uint32_t stackPointer)
     {
+        if (live::On())
+            return live::EndBody(stackPointer);
         // What our version has stored directly was done by the functions that it calls. Note it, then
         // undo it all
         g_active = false;
@@ -144,6 +182,8 @@ namespace h3::native
 
     bool BeginOriginal()
     {
+        if (live::On())
+            return live::BeginOriginal();
         if (!g_enabled || g_busy)
             return false;
         g_busy = true;
@@ -154,12 +194,15 @@ namespace h3::native
     bool EndOriginal(const char* name, uint32_t stackPointer, bool (*covered)(const void* stores, uint32_t address),
         const void* stores)
     {
+        if (live::On())
+            return live::EndOriginal(name, stackPointer, covered, stores);
         g_active = false;
         g_busy = false;
         // Too much has changed to keep up with it: say nothing
         if (g_overflow || g_skip)
             return true;
         bool same = true;
+        uint32_t nanAt = 0;  // where both have a number that is none, but with other bits
         // Only the first difference is printed, unless somebody wants to see them all
         static const bool all = getenv("H3_MISSED_STORES_ALL") != nullptr;
         auto isCovered = [&](uint32_t address) { return covered && covered(stores, address); };
@@ -167,9 +210,15 @@ namespace h3::native
         EachChange(stackPointer, [&](uint32_t address, uint8_t before, uint8_t now) {
             if (isCovered(address) || g_callees.count(address))
                 return;
+            const TwoWords words = WordsAt(address);
+            if (words.OnlyNanBits())
+            {
+                nanAt = address;
+                return;
+            }
             if (same || all)
-                fprintf(stderr, "[native] %s: MISSED STORE at %08X (r1 %08X): %02X became %02X in the original\n", name, address,
-                    stackPointer, before, now);
+                fprintf(stderr, "[native] %s: MISSED STORE at %08X (r1 %08X): %02X became %02X in the original (word %08X, original %08X)\n",
+                    name, address, stackPointer, before, now, words.ours, words.original);
             same = false;
         });
         // And the other way round: something that our version has done isn't as the original leaves it
@@ -177,11 +226,19 @@ namespace h3::native
         {
             if (isCovered(address) || g_base[address] == value)
                 continue;
+            const TwoWords words = WordsAt(address);
+            if (words.OnlyNanBits())
+            {
+                nanAt = address;
+                continue;
+            }
             if (same || all)
-                fprintf(stderr, "[native] %s: CALLEE STORE at %08X (r1 %08X): native %02X, original %02X\n", name, address, stackPointer,
-                    value, g_base[address]);
+                fprintf(stderr, "[native] %s: CALLEE STORE at %08X (r1 %08X): native %02X, original %02X (word %08X, original %08X)\n", name,
+                    address, stackPointer, value, g_base[address], words.ours, words.original);
             same = false;
         }
+        if (same && nanAt != 0)
+            fprintf(stderr, "[native] %s: only the bits of a NaN differ, at %08X\n", name, nanAt);
         return same;
     }
 }

@@ -54,7 +54,7 @@ namespace
 }
 
 // Moves the decorators' wind on by one picture (r3 = wind tag, r4 = state).
-PPC_FUNC_IMPL(__imp__sub_8257ED30);
+PPC_EXTERN_FUNC(h3_game_sub_8257ED30);  // the native behind this hook
 PPC_FUNC(sub_8257ED30)
 {
     if (h3::hooks::FilmDeterminism())
@@ -83,5 +83,5 @@ PPC_FUNC(sub_8257ED30)
         lastLevel = level;
         lastTick = tick;
     }
-    __imp__sub_8257ED30(ctx, base);
+    h3_game_sub_8257ED30(ctx, base);
 }

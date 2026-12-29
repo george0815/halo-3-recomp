@@ -4,10 +4,13 @@
 // They call other functions of the game or change its memory, in the same order as the original.
 // H3Native/README.md explains how to read these functions; names are guesses.
 
+#include "game/game_state_layout.h"
 #include "hooks/random_seed.h"
 #include "objects/call_helpers.h"
 #include "replace.h"
 #include "types/string_names.h"
+#include "types/variables_levels.h"
+#include "types/variables_sound.h"
 
 #include <bit>
 #include <cmath>
@@ -16,54 +19,56 @@
 
 namespace names = h3::native::names;  // the game's own names for parts, animations and values
 
-PPC_EXTERN_FUNC(sub_82081358);
-PPC_EXTERN_FUNC(sub_82081428);
-PPC_EXTERN_FUNC(sub_82084740);  // data_iterator_next
-PPC_EXTERN_FUNC(sub_82087C20);  // record_flags_predicate
-PPC_EXTERN_FUNC(sub_8209B308);  // vector3d_normalize
-PPC_EXTERN_FUNC(sub_820A1CB8);  // vehicle_passenger_iterator_new
-PPC_EXTERN_FUNC(sub_820A1D78);  // object_passenger_iterator_next
-PPC_EXTERN_FUNC(sub_820AC2E8);  // attachment_get_world_matrix
-PPC_EXTERN_FUNC(sub_820AC748);  // object_try_and_get_and_verify_type
-PPC_EXTERN_FUNC(sub_820AC7C0);  // datum_try_and_get
-PPC_EXTERN_FUNC(sub_820AE5E0);  // actor_find_behavior_depth
-PPC_EXTERN_FUNC(sub_820AF9F0);  // prop_reference_position
-PPC_EXTERN_FUNC(sub_820B5108);  // exp
-PPC_EXTERN_FUNC(sub_820B67E0);  // actor_behavior_choose_child
-PPC_EXTERN_FUNC(sub_820BF098);  // actor_get_engage_properties
-PPC_EXTERN_FUNC(sub_820BF9A8);  // actor_update_steady_fire_flag
-PPC_EXTERN_FUNC(sub_820DB528);  // animation_state_initialize
-PPC_EXTERN_FUNC(sub_820DE6A0);  // object_get_damage_info
-PPC_EXTERN_FUNC(sub_820ED798);  // animation_channel_start_playing
-PPC_EXTERN_FUNC(sub_820F8B88);  // sound_get_maximum_distance
-PPC_EXTERN_FUNC(sub_820F8C08);  // sound_get_dont_play_distance
-PPC_EXTERN_FUNC(sub_820F8C88);  // sound_find_nearest_listener
-PPC_EXTERN_FUNC(sub_820F9188);  // sound_distances_get
-PPC_EXTERN_FUNC(sub_820F9318);  // real_inverse_interpolate_clamped
-PPC_EXTERN_FUNC(sub_820F9390);  // sound_get_gain
-PPC_EXTERN_FUNC(sub_820F9528);  // gain_to_decibels
-PPC_EXTERN_FUNC(sub_820F9790);  // decibels_clamp
-PPC_EXTERN_FUNC(sub_820FA4F8);  // sound_permutation_pick_random
-PPC_EXTERN_FUNC(sub_820FC278);  // user_next_with_player
-PPC_EXTERN_FUNC(sub_8211A438);  // tan
-PPC_EXTERN_FUNC(sub_82120E88);  // object_update_node_functions
-PPC_EXTERN_FUNC(sub_82129A18);  // sound_is_xma
-PPC_EXTERN_FUNC(sub_82129C18);  // object_get_relative_velocities
-PPC_EXTERN_FUNC(sub_821F6900);  // sound_pitch_range_get_first_runtime_permutation_flag
-PPC_EXTERN_FUNC(sub_821F8F90);  // sound_source_from_sound
-PPC_EXTERN_FUNC(sub_821F9AA0);  // cone_random_velocity
-PPC_EXTERN_FUNC(sub_82205B58);  // real_inverse_interpolate_scaled
-PPC_EXTERN_FUNC(sub_822232F0);  // teams_are_allied_now
-PPC_EXTERN_FUNC(sub_822AB988);  // cache_block_request
-PPC_EXTERN_FUNC(sub_822FC408);  // animation_graph_get_animation
-PPC_EXTERN_FUNC(sub_82528238);  // creature_second_list_iterator_next
-PPC_EXTERN_FUNC(sub_82557400);  // actor_clump_delete_prop
-PPC_EXTERN_FUNC(sub_8258E090);
+H3_GAME_FUNCTION(82081358, math_sine);  // sin
+H3_GAME_FUNCTION(82081428, math_cosine);  // cos
+H3_GAME_FUNCTION(82084740, data_iterator_next);
+H3_GAME_FUNCTION(82087C20, record_flags_predicate);
+H3_GAME_FUNCTION(8209B308, vector3d_normalize);
+H3_GAME_FUNCTION(820A1CB8, vehicle_passenger_iterator_new);
+H3_GAME_FUNCTION(820A1D78, object_passenger_iterator_next);
+H3_GAME_FUNCTION(820AC2E8, attachment_get_world_matrix);
+H3_GAME_FUNCTION(820AC748, object_try_and_get_and_verify_type);
+H3_GAME_FUNCTION(820AC7C0, datum_try_and_get);
+H3_GAME_FUNCTION(820AE5E0, actor_find_behavior_depth);
+H3_GAME_FUNCTION(820AF9F0, prop_reference_position);
+H3_GAME_FUNCTION(820B5108, game_exp);  // exp
+H3_GAME_FUNCTION(820B67E0, actor_behavior_choose_child);
+H3_GAME_FUNCTION(820BF098, actor_get_engage_properties);
+H3_GAME_FUNCTION(820BF9A8, actor_update_steady_fire_flag);
+H3_GAME_FUNCTION(820DB528, animation_state_initialize);
+H3_GAME_FUNCTION(820DE6A0, object_get_damage_info);
+H3_GAME_FUNCTION(820ED798, animation_channel_start_playing);
+H3_GAME_FUNCTION(820F8B88, sound_get_maximum_distance);
+H3_GAME_FUNCTION(820F8C08, sound_get_dont_play_distance);
+H3_GAME_FUNCTION(820F8C88, sound_find_nearest_listener);
+H3_GAME_FUNCTION(820F9188, sound_distances_get);
+H3_GAME_FUNCTION(820F9318, real_inverse_interpolate_clamped);
+H3_GAME_FUNCTION(820F9390, sound_get_gain);
+H3_GAME_FUNCTION(820F9528, gain_to_decibels);
+H3_GAME_FUNCTION(820F9790, decibels_clamp);
+H3_GAME_FUNCTION(820FA4F8, sound_permutation_pick_random);
+H3_GAME_FUNCTION(820FC278, user_next_with_player);
+H3_GAME_FUNCTION(8211A438, game_tan);  // tan
+H3_GAME_FUNCTION(82120E88, object_update_node_functions);
+H3_GAME_FUNCTION(82129A18, sound_is_xma);
+H3_GAME_FUNCTION(82129C18, object_get_relative_velocities);
+H3_GAME_FUNCTION(821F6900, sound_pitch_range_get_first_runtime_permutation_flag);
+H3_GAME_FUNCTION(821F8F90, sound_source_from_sound);
+H3_GAME_FUNCTION(821F9AA0, cone_random_velocity);
+H3_GAME_FUNCTION(82205B58, real_inverse_interpolate_scaled);
+H3_GAME_FUNCTION(822232F0, teams_are_allied_now);
+H3_GAME_FUNCTION(822AB988, cache_block_request);
+H3_GAME_FUNCTION(822FC408, animation_graph_get_animation);
+H3_GAME_FUNCTION(82528238, creature_second_list_iterator_next);
+H3_GAME_FUNCTION(82557400, actor_clump_delete_prop);
+H3_GAME_FUNCTION(8258E090, memory_copy);
 
 namespace
 {
     using namespace h3::native::objects::call_helpers;
+    using namespace h3::native::vars;
     namespace objects = h3::native::objects;
+    namespace tls = h3::native::game::tls;  // the list of each thread: where the parts of the game's state are
     namespace ppc = h3::native::cseries::ppc;
     using h3::native::Call;
     using h3::native::GuestFrame;
@@ -74,10 +79,6 @@ namespace
     using objects::Single;
     using objects::TlsSlot;
 
-    constexpr uint32_t kAi = 112;                   // slot of the thread's own storage: the state of all AI characters together
-    constexpr uint32_t kSoundCache = 0x827E3640;    // the address of what the game knows about all sounds
-    constexpr uint32_t kSoundWideCount = 0x827E3644;  // which of two numbers of variants counts (one byte)
-    constexpr uint32_t kSoundState = 0x827D1F10;    // the address of the sound system's state
     constexpr uint32_t kSilence = 0x8203AA58;       // the quietest a sound can be, in decibels
 
     // Some functions give a float in r3, as its 32 bits
@@ -99,12 +100,12 @@ namespace
     uint32_t VariantCount(uint32_t variants)
     {
         const uint32_t counts = Load32(variants + 8);
-        return Load8(kSoundWideCount) != 0 ? counts >> 26 : counts >> 20 & 63;
+        return Load8(kSoundTagsAreWide) != 0 ? counts >> 26 : counts >> 20 & 63;
     }
     // A sound's entry in the table of its variants: 12 bytes, found through the number at +6 of its tag
-    uint32_t SoundVariants(uint32_t sound) { return Load32(Load32(kSoundCache) + 64) + uint32_t(Short(sound + 6)) * 12; }
+    uint32_t SoundVariants(uint32_t sound) { return Load32(Load32(kSoundTags) + 64) + uint32_t(Short(sound + 6)) * 12; }
     // What sounds of the same kind have in common: 68 bytes, through the number at +12
-    uint32_t SoundClass(uint32_t sound) { return Load32(Load32(kSoundCache) + 16) + uint32_t(Short(sound + 12)) * 68; }
+    uint32_t SoundClass(uint32_t sound) { return Load32(Load32(kSoundTags) + 16) + uint32_t(Short(sound + 12)) * 68; }
 
     // How strongly something pushes at a distance: 0 at the edge, 1 a `reach` further. Never outside of that
     double PushPart(double distance, double reach)
@@ -132,10 +133,10 @@ H3_REPLACE_INT(820F4F78, actor_scale_damage, {
     if (attacker == kNone)
         return 0;
     // Is it a player, an AI character, or one that rides with a player?
-    const uint32_t vitality = Call(ctx, base, sub_820DE6A0, victim);
+    const uint32_t vitality = Call(ctx, base, object_get_damage_info, victim);
     uint32_t actor = 0;
     bool isPlayer = false, withPlayer = false;
-    if (const uint32_t unit = Call(ctx, base, sub_820AC748, attacker, 0x1003u))
+    if (const uint32_t unit = Call(ctx, base, object_try_and_get_and_verify_type, attacker, 0x1003u))
     {
         if (Load32(unit + 364) == kNone)
             isPlayer = Load32(unit + 380) != kNone;
@@ -148,8 +149,8 @@ H3_REPLACE_INT(820F4F78, actor_scale_damage, {
                 // Look at everybody in the same vehicle
                 GuestFrame frame(ctx, base, 112);
                 const uint32_t search = frame.Address(0);
-                Call(ctx, base, sub_820A1CB8, search, vehicle);
-                while (!withPlayer && True(Call(ctx, base, sub_820A1D78, search)))
+                Call(ctx, base, vehicle_passenger_iterator_new, search, vehicle);
+                while (!withPlayer && True(Call(ctx, base, object_passenger_iterator_next, search)))
                     withPlayer = Load32(Data(ctx, Load32(search + 16)) + 380) != kNone;
             }
         }
@@ -172,22 +173,22 @@ H3_REPLACE_INT(820F4F78, actor_scale_damage, {
         if (Load32(game + 16) == 1 && Load32(data + 380) != kNone)
         {
             // In the campaign, a player is hit. Is the attacker one of the eight that may finish a player off?
-            const uint32_t ai = TlsSlot(ctx, kAi);
+            const uint32_t ai = TlsSlot(ctx, tls::kAiGlobals);
             bool listed = false;
             for (uint32_t i = 0; i < 8 && !listed; ++i)
                 listed = Load32(ai + 1020 + i * 16) == Load32(actor + 20);
-            if (listed && True(Call(ctx, base, sub_822232F0, uint32_t(Short(actor + 32)), 1u)))
+            if (listed && True(Call(ctx, base, teams_are_allied_now, uint32_t(Short(actor + 32)), 1u)))
             {
                 Store32(hit + 4, bits | 4);
                 return 1;
             }
         }
         // An AI character hits another one: that has its own strength, and other ones in a vehicle and with a player
-        const uint32_t globals = Load32(0x827CF604);
+        const uint32_t globals = Load32(kGameGlobalsTag);
         if (Load32(data + 364) != kNone && globals != 0 && int32_t(Load32(globals + 200)) > 0)
         {
             const uint32_t strengths = Load32(globals + 204);
-            if (TlsSlot(ctx, kAi) != 0)
+            if (TlsSlot(ctx, tls::kAiGlobals) != 0)
             {
                 double part = Real(strengths + (Load32(actor + 904) == kNone ? 0 : withPlayer ? 8 : 4));
                 if (part > zero)
@@ -229,8 +230,8 @@ H3_REPLACE_INT(82557798, ai_forget_object, {
             {
                 const uint32_t search = frame.Address(0);
                 Store32(search + 4, kNone);
-                Store32(search, Load32(TlsElement(ctx, 292, group, 52) + 24));
-                while (other == kNone && (result = Call(ctx, base, sub_82528238, search)) != 0)
+                Store32(search, Load32(TlsElement(ctx, tls::kSwarms, group, 52) + 24));
+                while (other == kNone && (result = Call(ctx, base, creature_second_list_iterator_next, search)) != 0)
                     if (Load32(search + 4) != object)
                     {
                         other = Load32(search + 4);
@@ -244,11 +245,11 @@ H3_REPLACE_INT(82557798, ai_forget_object, {
 
     // Go through all squads (264 bytes each), and through the targets that a squad knows (196 bytes each, a list)
     const uint32_t search = frame.Address(20);
-    if (Load8(TlsSlot(ctx, kAi) + 1) != 0)
+    if (Load8(TlsSlot(ctx, tls::kAiGlobals) + 1) != 0)
         BeginTableSearch(search, TlsSlot(ctx, kActorSquads));
-    while (Load8(TlsSlot(ctx, kAi) + 1) != 0)
+    while (Load8(TlsSlot(ctx, tls::kAiGlobals) + 1) != 0)
     {
-        const uint32_t squad = result = Call(ctx, base, sub_82084740, search);
+        const uint32_t squad = result = Call(ctx, base, data_iterator_next, search);
         if (squad == 0)
             break;
         bool found = false;
@@ -266,7 +267,7 @@ H3_REPLACE_INT(82557798, ai_forget_object, {
                     Store32(target + 8, other);
                 else
                 {
-                    result = Call(ctx, base, sub_82557400, squad, handle);
+                    result = Call(ctx, base, actor_clump_delete_prop, squad, handle);
                     removed = true;
                 }
             }
@@ -300,7 +301,7 @@ H3_REPLACE_INT(82557798, ai_forget_object, {
     if (Load8(data + 154) == 1)
     {
         BeginTableSearch(search, TlsSlot(ctx, kTrackings));
-        while (const uint32_t tracking = result = Call(ctx, base, sub_82084740, search))
+        while (const uint32_t tracking = result = Call(ctx, base, data_iterator_next, search))
             if (Load32(tracking + 72) == object)
                 Store32(tracking + 72, kNone);
     }
@@ -328,7 +329,7 @@ H3_REPLACE_INT(8223DCF8, sound_choose_variant, {
     }
     // Where in the long row of bits is the sound's memory? It has one bit for each variant that was played already, and behind
     // them the number of the last one
-    const uint32_t memory = result = Call(ctx, base, sub_821F6900, result, sound);
+    const uint32_t memory = result = Call(ctx, base, sound_pitch_range_get_first_runtime_permutation_flag, result, sound);
     if (memory == kNone)
         // It has none: any variant, by chance
         Store8(out + 1, NextRandomBelow(TlsSlot(ctx, kRandomSeed), int32_t(count)));
@@ -354,7 +355,7 @@ H3_REPLACE_INT(8223DCF8, sound_choose_variant, {
         const uint32_t game = TlsSlot(ctx, kGame);
         const uint32_t settings = Load32(game + 16) == 1 ? Load32(game + 344) : 0;
         const uint32_t seed = TlsSlot(ctx, kRandomSeed);
-        result = Call(ctx, base, sub_820FA4F8, sound, 0u, uint32_t(int32_t(int16_t(last))), playedAddress, seed, flag,
+        result = Call(ctx, base, sound_permutation_pick_random, sound, 0u, uint32_t(int32_t(int16_t(last))), playedAddress, seed, flag,
                       settings >> 4 & 1);
         Store8(out + 1, result);
         // Remember it
@@ -375,28 +376,29 @@ H3_REPLACE_INT(8223DCF8, sound_choose_variant, {
 H3_REPLACE_INT(821A3CD0, sound_can_be_heard, {
     const uint32_t tag = ctx.r3.u32, source = ctx.r4.u32 + 12, listenerOut = ctx.r5.u32, reasonOut = ctx.r6.u32;
     ppc::FlushModeOff flushModeOff(ctx);
-    auto answer = [&](uint32_t reason) {
+    enum Reason : uint32_t { kCanBeHeard = 0, kByChance = 1, kTooQuiet = 4, kNoSound = 5 };
+    auto Tell = [&](Reason reason) {
         if (reasonOut != 0)
             Store32(reasonOut, reason);
-        return uint32_t(reason == 0);
+        return uint32_t(reason == kCanBeHeard);
     };
     // The sound system has to run, and the sound has to be loaded
-    const uint32_t state = Load32(kSoundState);
+    const uint32_t state = Load32(kSoundSystem);
     if (Load8(state + 152) == 0 || Load8(state + 153) == 0 || Load8(state + 154) == 0)
-        return answer(5);
-    if (!True(Call(ctx, base, sub_82129A18, tag)))
-        return answer(5);
+        return Tell(kNoSound);
+    if (!True(Call(ctx, base, sound_is_xma, tag)))
+        return Tell(kNoSound);
     // Some sounds are only played now and then
     const uint32_t sound = TagData(tag);
     const double chance = NextRandomUnit(h3::hooks::LocalRandomSeedAddress()), likely = Real(source + 4);
-    const uint32_t range = Load32(Load32(kSoundCache) + 28) + uint32_t(Short(sound + 14)) * 20;
+    const uint32_t range = Load32(Load32(kSoundTags) + 28) + uint32_t(Short(sound + 14)) * 20;
     double skip = Single(Single(Real(range + 16) - Real(range + 12)) * likely + Real(range + 12));
     skip = Single(Real(SoundClass(sound) + 20) * skip);
     if (!(chance > skip))
-        return answer(1);
+        return Tell(kByChance);
     // It needs at least one variant
-    if (!True(Call(ctx, base, sub_82129A18, tag)) || Load8(sound + 3) == 0 || VariantCount(SoundVariants(sound)) == 0)
-        return answer(4);
+    if (!True(Call(ctx, base, sound_is_xma, tag)) || Load8(sound + 3) == 0 || VariantCount(SoundVariants(sound)) == 0)
+        return Tell(kTooQuiet);
     // How far can it be heard? Bit 3: whoever plays it says that
     GuestFrame frame(ctx, base, 128);  // +0 a number, +16 the four distances {silent below, quieter from, .., silent from}
     double farthest;
@@ -404,20 +406,20 @@ H3_REPLACE_INT(821A3CD0, sound_can_be_heard, {
         farthest = Real(source + 64);
     else
     {
-        Call(ctx, base, sub_820F8B88, tag);
+        Call(ctx, base, sound_get_maximum_distance, tag);
         farthest = ctx.f1.f64;
     }
     ctx.f2.f64 = farthest;
-    Call(ctx, base, sub_820F8C08, tag);
+    Call(ctx, base, sound_get_dont_play_distance, tag);
     // Who is the nearest listener, and how far away?
     ctx.f2.f64 = farthest;
     ctx.r6.u64 = frame.Address(0);  // the 4th place: floats take one each too
-    const uint32_t listener = Call(ctx, base, sub_820F8C88, source);
+    const uint32_t listener = Call(ctx, base, sound_find_nearest_listener, source);
     Store32(listenerOut, listener);
     if (listener == kNone)
-        return answer(4);
+        return Tell(kTooQuiet);
     const uint32_t limits = frame.Address(16);
-    Call(ctx, base, sub_820F9188, source, tag, limits);
+    Call(ctx, base, sound_distances_get, source, tag, limits);
     double distance = Real(frame.Address(0));
     if (distance < Real(limits + 4))
     {
@@ -433,19 +435,19 @@ H3_REPLACE_INT(821A3CD0, sound_can_be_heard, {
         ctx.f2.f64 = Real(limits + 12);
         ctx.f1.f64 = Real(limits + 8);
     }
-    Call(ctx, base, sub_82205B58);
+    Call(ctx, base, real_inverse_interpolate_scaled);
     const double part = ctx.f1.f64;
     // How loud is that all together, in decibels?
     ctx.f1.f64 = likely;
-    const double own = FromBits(Call(ctx, base, sub_820F9390, sound, Load32(source + 8)));
+    const double own = FromBits(Call(ctx, base, sound_get_gain, sound, Load32(source + 8)));
     ctx.f1.f64 = part;
-    const double byDistance = FromBits(Call(ctx, base, sub_820F9528));
+    const double byDistance = FromBits(Call(ctx, base, gain_to_decibels));
     const double loudness = Single(Real(SoundClass(sound) + 28) + Single(own + byDistance));
     // Bits 8 and 11: it doesn't matter how loud
     const uint32_t bits = Load16(source);
     if ((bits >> 11 & 1) != 0 || (bits >> 8 & 1) != 0 || loudness > Real(kSilence))
-        return answer(0);
-    return answer(4);
+        return Tell(kCanBeHeard);
+    return Tell(kTooQuiet);
 })
 
 // Puts what was asked for into an object's animation state: which animation to play, and how to change over to it.
@@ -458,7 +460,7 @@ H3_REPLACE_INT(82120B80, animation_state_apply_request, {
     const uint32_t state = ctx.r3.u32, request = ctx.r4.u32, second = state + 52, names = state + 132;
     ppc::FlushModeOff flushModeOff(ctx);
     // Stops an animation
-    auto stop = [&](uint32_t animation) { Call(ctx, base, sub_820DB528, animation); };
+    auto stop = [&](uint32_t animation) { Call(ctx, base, animation_state_initialize, animation); };
     // Bit 0 of an animation's bits: it stands still at its end when nothing follows it; note that it does
     auto hold = [&]() {
         if ((Load16(state + 12) & 1) != 0)
@@ -488,7 +490,7 @@ H3_REPLACE_INT(82120B80, animation_state_apply_request, {
     {
         uint32_t missing = 0;
         bool lookUp = true;
-        if (Load16(request + 70) < 0x8000 && True(Call(ctx, base, sub_820ED798, state, request + 60)))
+        if (Load16(request + 70) < 0x8000 && True(Call(ctx, base, animation_channel_start_playing, state, request + 60)))
         {
             plays = true;
             // And the second one
@@ -497,7 +499,7 @@ H3_REPLACE_INT(82120B80, animation_state_apply_request, {
                 stop(second);
                 lookUp = false;
             }
-            else if (True(Call(ctx, base, sub_820ED798, second, request + 16)))
+            else if (True(Call(ctx, base, animation_channel_start_playing, second, request + 16)))
             {
                 hold();
                 lookUp = false;
@@ -518,7 +520,7 @@ H3_REPLACE_INT(82120B80, animation_state_apply_request, {
         }
         // Look up the one that couldn't play, which makes sure that it gets loaded
         if (lookUp)
-            Call(ctx, base, sub_822FC408, TagData(Load32(state + 124)), missing);
+            Call(ctx, base, animation_graph_get_animation, TagData(Load32(state + 124)), missing);
         if (plays)
         {
             // Remember the names, and those before
@@ -531,7 +533,7 @@ H3_REPLACE_INT(82120B80, animation_state_apply_request, {
             if (object != kNone && seconds > Real(kAlmostNothing) && (Load16(request + 104) >> 11 & 1) == 0)
             {
                 ctx.f1.f64 = seconds;
-                Call(ctx, base, sub_82120E88, object);
+                Call(ctx, base, object_update_node_functions, object);
             }
         }
     }
@@ -575,12 +577,12 @@ H3_REPLACE_INT(822645F0, four_part_record_initialize, {
 //   Out: r3 = 1 if so; 0 when it doesn't change at all
 // (name unconfirmed)
 H3_REPLACE_INT(8213D038, sound_fade_is_audible, {
-    const uint32_t played = Load32(Load32(0x827D1F0C) + 68) + (ctx.r3.u32 & 0xFFFF) * 192;
+    const uint32_t played = Load32(Load32(kPlayedSounds) + 68) + (ctx.r3.u32 & 0xFFFF) * 192;
     if ((Load16(played + 4) >> 7 & 1) == 0)
         return 0;
     ppc::FlushModeOff flushModeOff(ctx);
     // The clock counts thousandths of a second. Without times, both numbers are relative to now; note when that is
-    const uint32_t state = Load32(kSoundState);
+    const uint32_t state = Load32(kSoundSystem);
     if (Load32(played + 184) == kNone || Load32(played + 188) == kNone)
     {
         const uint32_t end = Load32(played + 188);
@@ -591,11 +593,11 @@ H3_REPLACE_INT(8213D038, sound_fade_is_audible, {
     const bool louder = begin < end;
     // How much of the time is over, 0 to 1?
     const int32_t later = begin > end ? begin : end;
-    ctx.f1.f64 = Single(double(int32_t(uint32_t(begin) - uint32_t(later))));
-    ctx.f2.f64 = Single(double(int32_t(uint32_t(end) - uint32_t(later))));
-    ctx.f3.f64 = Single(double(int32_t(Load32(state + 168) - uint32_t(later))));
+    ctx.f1.f64 = ToReal(uint32_t(begin) - uint32_t(later));
+    ctx.f2.f64 = ToReal(uint32_t(end) - uint32_t(later));
+    ctx.f3.f64 = ToReal(Load32(state + 168) - uint32_t(later));
     ctx.r6.u64 = louder ? 1 : 0;  // the 4th place: floats take one each too
-    Call(ctx, base, sub_820F9318);
+    Call(ctx, base, real_inverse_interpolate_clamped);
     const double part = ctx.f1.f64;
 
     // From where to where, in decibels; in between it goes by real loudness, so change both
@@ -605,10 +607,10 @@ H3_REPLACE_INT(8213D038, sound_fade_is_audible, {
     double loudness = 0;
     if (uint32_t(shape) >= 3)
         // Unknown: silent
-        return Call(ctx, base, sub_820F9790, 0u);
+        return Call(ctx, base, decibels_clamp, 0u);
     auto toLoudness = [&](double decibels) {
         ctx.f1.f64 = Single(decibels * Real(0x820009BC));
-        Call(ctx, base, sub_820B5108);
+        Call(ctx, base, game_exp);
         return Single(ctx.f1.f64);
     };
     const double first = toLoudness(fromDecibels), last = toLoudness(toDecibels), one = Real(kOne);
@@ -627,8 +629,8 @@ H3_REPLACE_INT(8213D038, sound_fade_is_audible, {
         loudness = Single(way * curve + first);
     }
     ctx.f1.f64 = loudness;
-    const uint32_t decibels = Call(ctx, base, sub_820F9528);
-    return Call(ctx, base, sub_820F9790, decibels);
+    const uint32_t decibels = Call(ctx, base, gain_to_decibels);
+    return Call(ctx, base, decibels_clamp, decibels);
 })
 
 // Gives points to the places where an AI character could stand to shoot: which one is the best?
@@ -661,10 +663,10 @@ H3_REPLACE_INT(8255F920, firing_positions_score, {
         each([&](uint32_t place) {
             const double angle = Real(Load32(place) + 36);
             ctx.f1.f64 = angle;
-            Call(ctx, base, sub_82081358);
+            Call(ctx, base, math_sine);
             const double first = Single(ctx.f1.f64);
             ctx.f1.f64 = angle;
-            Call(ctx, base, sub_82081428);
+            Call(ctx, base, math_cosine);
             const double second = Single(ctx.f1.f64);
             double side = Single(Real(place + 64) * second + Single(Real(place + 72) * zero));
             side = Single(Real(place + 68) * first + side);
@@ -722,7 +724,7 @@ H3_REPLACE_INT(82532F40, behavior_engage_decide, {
     const uint32_t handle = ctx.r3.u32, actor = Actor(ctx, handle);
     const int32_t slot = int16_t(ctx.r4.u32);
     ppc::FlushModeOff flushModeOff(ctx);
-    const uint32_t chosen = Call(ctx, base, sub_820B67E0, handle, ctx.r4.u32, ctx.r5.u32);
+    const uint32_t chosen = Call(ctx, base, actor_behavior_choose_child, handle, ctx.r4.u32, ctx.r5.u32);
     // It has something to do, and sees its target: the wait is over
     if (int16_t(chosen) != -1 && Load32(actor + 1196) != kNone)
     {
@@ -730,9 +732,9 @@ H3_REPLACE_INT(82532F40, behavior_engage_decide, {
         if (seen == 1 || seen == 2)
             Store16(actor + 1064, 0);
     }
-    Call(ctx, base, sub_820BF9A8, handle);
+    Call(ctx, base, actor_update_steady_fire_flag, handle);
     // Bit 3: this kind never holds back
-    const uint32_t habits = Call(ctx, base, sub_820BF098, handle);
+    const uint32_t habits = Call(ctx, base, actor_get_engage_properties, handle);
     if (habits != 0 && (Load32(habits) & 8) != 0)
     {
         Store8(actor + 1630, 1);
@@ -748,7 +750,7 @@ H3_REPLACE_INT(82532F40, behavior_engage_decide, {
         Store8(state + 36, 0);
     else if (Load8(actor + 60) != 0)
     {
-        const uint32_t place = Call(ctx, base, sub_820AF9F0, TlsElement(ctx, kProps, target, 60));
+        const uint32_t place = Call(ctx, base, prop_reference_position, TlsElement(ctx, kProps, target, 60));
         const bool holds = Load8(state + 36) != 0;
         // The direction to the target. Whoever holds back does so until it is closer than usual
         constexpr uint32_t kMuch = 0x820242D8;
@@ -757,7 +759,7 @@ H3_REPLACE_INT(82532F40, behavior_engage_decide, {
         const uint32_t direction = frame.Address(0);
         for (uint32_t i = 0; i < 12; i += 4)
             StoreFloat(direction + i, Single(Real(place + 4 + i) - Real(actor + 856 + i)));
-        Call(ctx, base, sub_8209B308, direction);
+        Call(ctx, base, vector3d_normalize, direction);
         if (!(ctx.f1.f64 > close))
             Store8(state + 36, 0);
         else
@@ -773,7 +775,7 @@ H3_REPLACE_INT(82532F40, behavior_engage_decide, {
                 next = Load32(other + 112);
                 if (other == actor || Load32(other + 904) != kNone)
                     continue;
-                if (int16_t(Call(ctx, base, sub_820AE5E0, friendHandle, 25u)) == -1)
+                if (int16_t(Call(ctx, base, actor_find_behavior_depth, friendHandle, 25u)) == -1)
                     continue;
                 double dx = Single(Real(other + 856) - Real(actor + 856)), dy = Single(Real(other + 860) - Real(actor + 860));
                 double dz = Single(Real(other + 864) - Real(actor + 864));
@@ -801,7 +803,7 @@ H3_REPLACE_INT(82532F40, behavior_engage_decide, {
 // (name unconfirmed)
 H3_REPLACE_INT(820D3998, box_push_away, {
     const uint32_t settings = ctx.r3.u32, point = ctx.r4.u32, strengthOut = ctx.r5.u32, direction = ctx.r6.u32;
-    const uint32_t movedOut = ctx.r8.u32, level = Load32(0x827CFF08);
+    const uint32_t movedOut = ctx.r8.u32, level = Load32(kScenario);
     // Two directions of the box, or three
     const uint32_t axes = (ctx.r7.u32 & 0xFF) != 0 ? 2 : 3;
     ppc::FlushModeOff flushModeOff(ctx);
@@ -820,7 +822,7 @@ H3_REPLACE_INT(820D3998, box_push_away, {
         return settings;
     GuestFrame frame(ctx, base, 160);  // where the box is: +0 scale, +4 its three directions, +40 its corner
     const uint32_t place = frame.Address(0);
-    uint32_t result = Call(ctx, base, sub_820AC2E8, Load32(level + 612) + uint32_t(index) * 68, place);
+    uint32_t result = Call(ctx, base, attachment_get_world_matrix, Load32(level + 612) + uint32_t(index) * 68, place);
     if (!True(result))
         return result;
     // How large is it in each direction?
@@ -847,21 +849,19 @@ H3_REPLACE_INT(820D3998, box_push_away, {
         }
         // Near the opposite side?
         const double size = Real(sizes + i * 4);
-        if (!(along < Single(size - reach)))
-        {
-            const double push = Single(Single(one - PushPart(Single(size - along), reach)) * full);
-            MoveAlong(direction, axis, -push);
-            if (push > strongest)
-                strongest = push;
-            if (moves && along > Real(sizes + i * 4))
-            {
-                const double back = Single(Real(sizes + i * 4) - along);
-                Store8(movedOut, 1);
-                MoveAlong(point, axis, back);
-            }
-        }
+        if (along < Single(size - reach))
+            continue;
+        const double push = Single(Single(one - PushPart(Single(size - along), reach)) * full);
+        MoveAlong(direction, axis, -push);
+        if (push > strongest)
+            strongest = push;
+        if (!moves || !(along > Real(sizes + i * 4)))
+            continue;
+        const double back = Single(Real(sizes + i * 4) - along);
+        Store8(movedOut, 1);
+        MoveAlong(point, axis, back);
     }
-    result = Call(ctx, base, sub_8209B308, direction);
+    result = Call(ctx, base, vector3d_normalize, direction);
     StoreFloat(strengthOut, strongest);
     return result;
 })
@@ -888,7 +888,7 @@ H3_REPLACE_INT(820EEB00, object_get_motion_part, {
     {
         GuestFrame frame(ctx, base, 64);
         const uint32_t velocity = frame.Address(0);
-        Call(ctx, base, sub_82129C18, object, 0u, velocity, 0u, 0u);
+        Call(ctx, base, object_get_relative_velocities, object, 0u, velocity, 0u, 0u);
         // How fast it goes, whatever the direction, times a fixed number
         const double x = Real(velocity), y = Real(velocity + 4), z = Real(velocity + 8);
         const double speed = Single(std::sqrt(Single(z * z + Single(y * y + Single(x * x)))));
@@ -936,9 +936,9 @@ H3_REPLACE_INT(82140DE8, cache_entry_use, {
     check = upper ? check | 0x8000 : check & 0x7FFF;
     const uint32_t handle = check << 16 | (((given << 1) & 0x1FFFE) + (upper ? 0 : 1));
     const uint32_t entries = Load32(user + 8);
-    result = Call(ctx, base, sub_820AC7C0, entries, handle);
+    result = Call(ctx, base, datum_try_and_get, entries, handle);
     if (result == 0)
-        return result;
+        return 0;
     const uint32_t index = handle & 0xFFFF, entry = Load32(entries + 68) + index * 8;
     const uint32_t opposite = 0x80000000 | ((~(handle >> 16) & 0x7FFF) << 16) | (handle >> 1 & 0x7FFF);
     // Describe it for the functions that are called
@@ -974,12 +974,12 @@ H3_REPLACE_INT(82140DE8, cache_entry_use, {
     {
         if (Load8(entry + 3) == 0)
             Store8(entry + 3, 1);
-        result = Call(ctx, base, sub_822AB988, Load32(Load32(user + 68)), Load32(entry + 4), passed);
+        result = Call(ctx, base, cache_block_request, Load32(Load32(user + 68)), Load32(entry + 4), passed);
         // Nothing more now if that one is still not there
         Store8(mayLoad, notLoaded() ? 0 : 1);
     }
     // Is it there and good? Then note that it was used, here and in the other half
-    result = Call(ctx, base, sub_82087C20, use);
+    result = Call(ctx, base, record_flags_predicate, use);
     if (True(result))
     {
         SetBit(Load32(user + 60), index, true);
@@ -1054,7 +1054,7 @@ H3_REPLACE_INT(8217C6B0, projected_light_describe, {
         else if (!(angle < most))
             angle = most;
         ctx.f1.f64 = Single(angle * half);
-        Call(ctx, base, sub_8211A438);
+        Call(ctx, base, game_tan);
         const double widens = Single(ctx.f1.f64);
         size = Real(cone + 28);
         StoreFloat(cone + 20, widens);
@@ -1097,15 +1097,15 @@ H3_REPLACE_INT(8217C6B0, projected_light_describe, {
 // (name unconfirmed)
 H3_REPLACE_INT(821F9748, looping_sound_make_start_message, {
     const uint32_t looping = ctx.r3.u32, handle = ctx.r4.u32, message = ctx.r5.u32, sound = message + 12;
-    const uint32_t source = Element(Load32(0x827E3650), handle, 292);
+    const uint32_t source = Element(Load32(kLoopingSoundTable), handle, 292);
     ppc::FlushModeOff flushModeOff(ctx);
     // Begin with what the source says about its sound
-    Call(ctx, base, sub_8258E090, sound, source + 16, 76u);
+    Call(ctx, base, memory_copy, sound, source + 16, 76u);
     const uint32_t tag = TagData(Load32(looping + 16));
     Store8(sound + 2, 0);
     StoreFloat(sound + 8, Single(Real(looping + 28) + Real(sound + 8)));
     // What kind of class does it have?
-    const uint32_t classes = Load32(Load32(kSoundCache) + 4);
+    const uint32_t classes = Load32(Load32(kSoundTags) + 4);
     Store32(message + 8, 16);
     Store32(message + 4, Load8(classes + uint32_t(Short(tag + 4)) * 3 + 1) == 0 ? 2 : 0);
 
@@ -1118,16 +1118,16 @@ H3_REPLACE_INT(821F9748, looping_sound_make_start_message, {
         // It has a place already
         starts = 1;
         Store8(sound + 3, 0x10 | (Load8(sound + 3) & 0xF));
-        Call(ctx, base, sub_821F9AA0, looping, place);
+        Call(ctx, base, cone_random_velocity, looping, place);
         Store32(place + 12, Load32(looping + 32));
-        Call(ctx, base, sub_821F8F90, handle, Load32(looping + 16), place, sound);
+        Call(ctx, base, sound_source_from_sound, handle, Load32(looping + 16), place, sound);
         Store32(message + 88, handle);
         Store32(message, 47);
         Store32(message + 96, kPlaceName);
         Copy(message + 100, place, 16);
         Store16(message + 148, 16);
     }
-    else if (const uint32_t players = TlsSlot(ctx, 216); Short(players + 180) > 0)
+    else if (const uint32_t players = TlsSlot(ctx, tls::kPlayerMappingGlobals); Short(players + 180) > 0)
     {
         // Choose one of the players at this console by chance: begin at the first one, and go on that many times
         int32_t steps = int16_t(NextRandomBelow(h3::hooks::LocalRandomSeedAddress(), Short(players + 180)));
@@ -1136,19 +1136,19 @@ H3_REPLACE_INT(821F9748, looping_sound_make_start_message, {
             if (Load32(players + 184 + i * 4) != kNone)
                 player = i;
         for (; steps > 0; --steps)
-            player = Call(ctx, base, sub_820FC278, player);
-        const uint32_t listener = Load32(kSoundState) + player * 80 + 172;
+            player = Call(ctx, base, user_next_with_player, player);
+        const uint32_t listener = Load32(kSoundSystem) + player * 80 + 172;
         if (Load8(listener + 10) != 0)
         {
             starts = 1;
             Store8(sound + 3, 0x10 | (Load8(sound + 3) & 0xF));
             // A place near that listener
-            Call(ctx, base, sub_821F9AA0, looping, place);
+            Call(ctx, base, cone_random_velocity, looping, place);
             for (uint32_t i = 0; i < 12; i += 4)
                 StoreFloat(sound + 12 + i, Single(Real(listener + 52 + i) + Real(place + i)));
             Copy(place, sound + 12, 12);
             Store32(place + 12, Load32(looping + 32));
-            Call(ctx, base, sub_821F8F90, handle, Load32(looping + 16), place, sound);
+            Call(ctx, base, sound_source_from_sound, handle, Load32(looping + 16), place, sound);
             // It doesn't move and points nowhere
             Copy(sound + 52, listener + 4, 4);
             Copy(sound + 24, kNoPlace, 16);

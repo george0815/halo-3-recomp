@@ -204,8 +204,9 @@ More in the [player guide](docs/guide.md#system-link).
 4. **The ISO tool** (`h3setup`) runs step 1, and the build, on your own
    machine from your disc, so the release itself contains only our code.
 
-Over time, recompiled functions get replaced with hand-written C++ (the
-native port). The approach follows [Unleashed Recompiled](https://github.com/hedge-dev/UnleashedRecomp);
+In the development version (branch `native-port`) all of Halo 3's own functions
+are replaced with hand-written C++ (`H3Native/`,
+[status](docs/NATIVE_PORT_STATUS.md)). The approach follows [Unleashed Recompiled](https://github.com/hedge-dev/UnleashedRecomp);
 [Xenia](https://github.com/xenia-project/xenia) is the reference for the
 360's kernel and GPU. More on the [architecture](docs/ARCHITECTURE.md) and
 how the project [tests itself with recorded films](docs/testing.md).
@@ -230,9 +231,9 @@ conventions and the common changes step by step.
 ## Status
 
 Version 0.75: the campaign, multiplayer, Forge and Theater play through at
-60 Hz on Linux and Windows. Next is the native port: replacing the
-recompiled code with readable C++, subsystem by subsystem. See the
-[roadmap](docs/ROADMAP.md).
+60 Hz on Linux and Windows. In development: the native port. All of Halo 3's
+own code is rewritten as readable C++; next come the game's data in the PC's own
+layout and a renderer of our own. See the [roadmap](docs/ROADMAP.md).
 
 ## Credits
 

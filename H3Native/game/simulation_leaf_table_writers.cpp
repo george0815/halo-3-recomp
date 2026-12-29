@@ -1,86 +1,65 @@
 // Different functions that go through tables: all definitions of a kind, the parts of effects that wait to be used again,
 // and places with a certain strength.
 //
-// These versions keep what they want to change in "stores", and it is written at the end.
 // H3Native/README.md explains how to read these functions; names are guesses.
 
 #include "cseries/ppc_float.h"
-#include "cseries/store_overlay.h"
+#include "cseries/vectors.h"
 #include "game/game_state_layout.h"
-#include "objects/object_reads.h"
+#include "objects/call_helpers.h"
 #include "replace.h"
+#include "types/variables_levels.h"
+#include "types/variables_sound.h"
 
 #include <cmath>
 #include <cstdint>
-#include <optional>
+
+H3_GAME_FUNCTION(821A1B68, tag_iterator_next);
 
 namespace
 {
-    namespace objects = h3::native::objects;
-    namespace ppc = h3::native::cseries::ppc;
-    namespace tls = h3::native::game::tls;
-    using h3::native::GuestStores;
-    using h3::native::cseries::StoreOverlay;
+    using namespace h3::native;
+    using namespace h3::native::objects::call_helpers;
+    using namespace h3::native::cseries::vectors;
     using objects::Load16;
     using objects::Load32;
     using objects::Load8;
-    using objects::LoadS16;
     using objects::Single;
-    using objects::SingleBits;
+    namespace ppc = cseries::ppc;
+    using namespace h3::native::vars;
 
-    constexpr uint32_t kNone = 0xFFFFFFFF;
-    constexpr uint32_t kDataOffset = 68;  // data array: the elements
-
-    constexpr uint32_t kRealZero = 0x8202251C;  // 0.0
-    constexpr uint32_t kRealOne = 0x820221FC;  // 1.0
-    constexpr uint32_t kRealEpsilon = 0x8202490C;  // 0.0001
     constexpr uint32_t kRealMinusEpsilon = 0x8273A1C4;  // -0.0001
     constexpr uint32_t kRealThousand = 0x820336F0;  // 1000.0
-    constexpr uint32_t kTagsHeaderPointer = 0x82948F60;  // where the beginning of the tag table is
-    constexpr uint32_t kTagInstances = 0x827CFF0C;  // the tag table: 8 bytes for each definition, +4 where it is
-    constexpr uint32_t kScenario = 0x827CFF08;  // the level's definition (the "scenario")
-    constexpr uint32_t kActiveBsp = 0x8274B79C;  // which set of the level's parts is loaded
 
-    constexpr uint32_t kSoundPlayback = 0x827E3640;  // the file with what is known about all sounds; +4 which way its numbers are stored
-
-    // On to the next definition of a kind. The original calls a function for this (tag_iterator_next), which
-    // leaves a register on the stack; so do we
-    uint32_t TagIteratorNext(StoreOverlay& memory, uint32_t sp, uint64_t r31, uint32_t iterator)
+    // a1 * a2 + b1 * b2 + c1 * c2. Only the first product is rounded alone, as in the original
+    double Sum(double a1, double a2, double b1, double b2, double c1, double c2)
     {
-        // The original leaves its registers on the stack; so do we
-        memory.Store32(sp - 8, uint32_t(r31 >> 32));
-        memory.Store32(sp - 4, uint32_t(r31));
-        uint32_t header = memory.Load32(kTagsHeaderPointer), instances = memory.Load32(kTagInstances);
-        int32_t count = int32_t(memory.Load32(header + 8));
-        uint32_t wanted = memory.Load32(iterator + 16), groups = memory.Load32(header + 4);
-        for (int32_t index = int32_t(memory.Load32(iterator + 12)); index < count; index++)
-        {
-            // Next time go on after this one
-            memory.Store32(iterator + 12, uint32_t(index) + 1);
-            uint32_t instance = instances + uint32_t(index) * 8;
-            // This place isn't used
-            if (instance == 0 || memory.Load16(instance + 2) == 0xFFFF || int16_t(memory.Load16(instance)) == -1)
-                continue;
-            // Is it of the kind that is wanted? A kind can belong to a more general one ("weapon" is an "item", that
-            // is an "object")
-            uint32_t group = groups + uint32_t(int32_t(int16_t(memory.Load16(instance)))) * 16;
-            if (wanted != kNone && wanted != memory.Load32(group) && wanted != memory.Load32(group + 4) &&
-                wanted != memory.Load32(group + 8))
-                continue;
-            // The lower half is the number, the upper half the salt
-            uint32_t handle = uint32_t(memory.Load16(instance + 2)) << 16 | uint32_t(index);
-            memory.Store32(iterator + 8, handle);
-            return handle;
-        }
-        return kNone;
+        return Single(c1 * c2 + Single(b1 * b2 + Single(a1 * a2)));
     }
 
-    void SaveGprLr27(GuestStores& stores, const PPCContext& ctx)
+    // Many lists here have one bit for each number, 32 in each word. This is the address of the word
+    uint32_t BitWord(uint32_t bits, uint32_t number)
     {
-        const PPCRegister* registers[] = { &ctx.r27, &ctx.r28, &ctx.r29, &ctx.r30, &ctx.r31 };
-        for (uint32_t i = 0; i < 5; i++)
-            stores.Store64(ctx.r1.u32 - 48 + i * 8, registers[i]->u64);
-        stores.Store32(ctx.r1.u32 - 8, uint32_t(ctx.lr));
+        return bits + (number >> 5) * 4;
+    }
+    void SetBit(uint32_t bits, uint32_t number)
+    {
+        const uint32_t word = BitWord(bits, number);
+        Store32(word, Load32(word) | 1u << (number & 31));
+    }
+    void ClearBit(uint32_t bits, uint32_t number)
+    {
+        const uint32_t word = BitWord(bits, number);
+        Store32(word, Load32(word) & ~(1u << (number & 31)));
+    }
+
+    // Adds to one list of bits what is in another one
+    void AddBits(uint32_t bits, uint32_t others, uint32_t count)
+    {
+        // Round up to whole words
+        const int32_t words = int32_t(count + 31) >> 5;
+        for (int32_t i = 0; i < words; i++)
+            Store32(bits + uint32_t(i) * 4, Load32(others + uint32_t(i) * 4) | Load32(bits + uint32_t(i) * 4));
     }
 }
 
@@ -88,300 +67,241 @@ namespace
 //   In:  r3 cursor {+8 this one, +12 next number, +16 kind, or NONE for all}
 //   Out: r3 = its handle, NONE at the end
 // (name unconfirmed)
-H3_REPLACE_STORES(821A1B68, tag_iterator_next, {
-    StoreOverlay memory(stores);
-    return TagIteratorNext(memory, ctx.r1.u32, ctx.r31.u64, ctx.r3.u32);
+H3_REPLACE_INT(821A1B68, tag_iterator_next, {
+    const uint32_t cursor = ctx.r3.u32;
+    constexpr uint32_t kPlaceBytes = 8, kKindBytes = 16;
+    const uint32_t table = Load32(kTagTable), kinds = Load32(table + 4), places = Load32(kTagAddresses);
+    const int32_t count = int32_t(Load32(table + 8));
+    while (int32_t(Load32(cursor + 12)) < count)
+    {
+        const uint32_t index = Load32(cursor + 12), place = places + index * kPlaceBytes;
+        Store32(cursor + 12, index + 1);
+        // This place isn't used
+        if (place == 0 || Load16(place + 2) == 0xFFFF || Load16(place) == 0xFFFF)
+            continue;
+        // Is it of the kind that is wanted? A kind can belong to a more general one ("weapon" is an "item", that is an "object")
+        const uint32_t kind = kinds + SignedShort(place) * kKindBytes, wanted = Load32(cursor + 16);
+        if (wanted != kNone && wanted != Load32(kind) && wanted != Load32(kind + 4) && wanted != Load32(kind + 8))
+            continue;
+        // The lower half of a handle is the number, the upper half tells it from others that had this place before
+        const uint32_t tag = uint32_t(Load16(place + 2)) << 16 | index;
+        Store32(cursor + 8, tag);
+        return tag;
+    }
+    return kNone;
 })
 
 // Lets all sounds that have several steps begin anew.
 //   Out: r3 = NONE
 // (name unconfirmed)
-H3_REPLACE_STORES(820F9A98, sound_tags_playback_reset, {
-    StoreOverlay memory(stores);
-    uint32_t sp = ctx.r1.u32, frame = sp - 144, iterator = frame + 80;
-    // What the original function leaves on the stack
-    const PPCRegister* registers[] = { &ctx.r28, &ctx.r29, &ctx.r30, &ctx.r31 };
-    for (uint32_t i = 0; i < 4; i++)
-        stores.Store64(sp - 40 + i * 8, registers[i]->u64);
-    memory.Store32(sp - 8, uint32_t(ctx.lr));
-    memory.Store32(frame, sp);
-    // Set up a cursor over all sounds on the stack. 0x736E6421 is "snd!"
-    memory.Store32(iterator + 12, 0);
-    memory.Store32(iterator + 16, 0x736E6421);
-    uint64_t r31 = ctx.r31.u64;
-    // Look at one sound after another
-    for (;;)
+H3_REPLACE_INT(820F9A98, sound_tags_playback_reset, {
+    constexpr uint32_t kSound = 0x736E6421;  // "snd!": the kind of tag that sounds have
+    constexpr uint32_t kSettingsBytes = 36;
+    GuestFrame frame(ctx, base, 64);
+    // Look at one sound after another. The cursor is the one of tag_iterator_next
+    const uint32_t cursor = frame.Address(0);
+    Store32(cursor + 12, 0);
+    Store32(cursor + 16, kSound);
+    for (uint32_t sound = Call(ctx, base, tag_iterator_next, cursor); sound != kNone; sound = Call(ctx, base, tag_iterator_next, cursor))
     {
-        uint32_t tag = TagIteratorNext(memory, frame, r31, iterator);
-        if (tag == kNone)
-            return kNone;
-        // Which table of playback settings does this sound use?
-        uint32_t playback = memory.Load32(kSoundPlayback);
-        r31 = playback;
-        int32_t index = int8_t(memory.Load8(objects::RawTagAddress(tag) + 16));
-        // Not every sound has steps
-        uint32_t entry = index == -1 ? 0 : uint32_t(index * 36) + memory.Load32(playback + 164);
-        if (entry == 0)
+        // Which of the settings for sounds with steps does it use? NONE: it has no steps
+        const uint32_t which = Signed8(Load8(TagData(sound) + 16)), settings = Load32(Load32(kSoundTags) + 164) + which * kSettingsBytes;
+        if (which == kNone || settings == 0)
             continue;
-        memory.Store32(entry + 24, kNone);
-        memory.Store32(entry + 28, 0);
-        memory.Store32(entry + 32, 0);
+        Store32(settings + 24, kNone);
+        Store32(settings + 28, 0);
+        Store32(settings + 32, 0);
     }
+    return kNone;
 })
 
 // Tells where a plane is as seen from an object: moves, turns and scales it back with the object's matrix.
 //   In:  r3 matrix {size, forward, left, up, position}; r4 plane {vector, distance}; r5 where to put it
 //   Out: r3 = where it was put
 // (name unconfirmed)
-H3_REPLACE_STORES(821ECD58, plane_transform, {
-    if (ppc::FlushModeOn())
-        return std::nullopt;
-    StoreOverlay memory(stores);
-    auto real = [&](uint32_t address) { return double(memory.LoadFloat(address)); };
-    uint32_t matrix = ctx.r3.u32, plane = ctx.r4.u32, out = ctx.r5.u32;
-    // Not a number: let the original function handle it
-    for (uint32_t i = 0; i < 52; i += 4)
-        if (std::isnan(real(matrix + i)) || (i < 16 && std::isnan(real(plane + i))))
-            return std::nullopt;
-    double y = real(plane + 4), z = real(plane + 8), x = real(plane + 0);
+H3_REPLACE_INT(821ECD58, plane_transform, {
+    const uint32_t matrix = ctx.r3.u32, plane = ctx.r4.u32, out = ctx.r5.u32;
+    ppc::FlushModeOff flushModeOff(ctx);
     // Move it back: how far is the object along the plane's vector?
-    double dot = Single(real(matrix + 44) * y);
-    dot = Single(real(matrix + 48) * z + dot);
-    dot = Single(real(matrix + 40) * x + dot);
-    double offset = Single(real(plane + 12) - dot);
-    if (std::isnan(offset))
-        return std::nullopt;
-    memory.Store32(out + 12, SingleBits(offset));
-    double scale = real(matrix + 0);
+    const double moved = Sum(Real(matrix + 44), Real(plane + 4), Real(matrix + 48), Real(plane + 8), Real(matrix + 40), Real(plane));
+    const double distance = Single(Real(plane + 12) - moved);
+    StoreFloat(out + 12, distance);
     // Scale it back. Keep the size away from 0
-    if (scale != real(kRealOne))
+    double size = Real(matrix);
+    if (size != Real(kOne))
     {
-        if (scale < real(kRealZero))
-            scale = scale > real(kRealMinusEpsilon) ? real(kRealMinusEpsilon) : scale;
+        if (size < Real(kZero))
+            size = size > Real(kRealMinusEpsilon) ? Real(kRealMinusEpsilon) : size;
         else
-            scale = scale > real(kRealEpsilon) ? scale : real(kRealEpsilon);
-        memory.Store32(out + 12, SingleBits(Single(offset / scale)));
+            size = size > Real(kAlmostNothing) ? size : Real(kAlmostNothing);
+        StoreFloat(out + 12, Single(distance / size));
     }
-    y = real(plane + 4), z = real(plane + 8), x = real(plane + 0);
+    // Turn it back: how much of the vector goes forward, left, up?
+    const Vector vector = ReadVector(plane);
     for (uint32_t i = 0; i < 3; i++)
     {
-        // Turn it back: how much of the vector goes forward, left, up?
-        uint32_t row = matrix + 4 + i * 12;
-        double value = Single(real(row + 4) * y);
-        value = Single(real(row + 8) * z + value);
-        value = Single(real(row + 0) * x + value);
-        memory.Store32(out + i * 4, SingleBits(value));
+        const uint32_t side = matrix + 4 + i * 12;
+        StoreFloat(out + i * 4, Sum(Real(side + 4), vector.y, Real(side + 8), vector.z, Real(side), vector.x));
     }
     return out;
 })
 
 // Puts lists of clusters or the like together: what is in one of them is in the result. One bit for each.
-//   In:  r3 {how many bits, the first list, how many bits, the second list, +16 a flag}; r4 where to take from
+//   In:  r3 {how many bits, the first list, how many bits, the second list, +16 a flag}; r4 where to take from {+4 and +40 for the first list,
+//          the latter only with the flag, +88 for the second}
 //   Out: r3 as it came
 // (name unconfirmed)
-H3_REPLACE_STORES(82220088, bit_masks_merge, {
-    StoreOverlay memory(stores);
-    uint32_t masks = ctx.r3.u32, source = ctx.r4.u32;
-    // 32 bits in each word; round up
-    auto merge = [&](uint32_t to, uint32_t from, uint32_t bits) {
-        int32_t words = int32_t(bits + 31) >> 5;
-        for (int32_t i = 0; i < words; i++)
-            memory.Store32(to + uint32_t(i) * 4, memory.Load32(from + uint32_t(i) * 4) | memory.Load32(to + uint32_t(i) * 4));
-        return words < 0x10000;
-    };
-    // The first list, from one or two others
-    if (memory.Load32(masks + 4) != 0)
+H3_REPLACE_INT(82220088, bit_masks_merge, {
+    const uint32_t lists = ctx.r3.u32, source = ctx.r4.u32;
+    // Each list only if there is one. The first can take from two others
+    if (Load32(lists + 4) != 0)
     {
-        if (int32_t(memory.Load32(masks)) > 0x200000)
-            return std::nullopt;
-        merge(memory.Load32(masks + 4), memory.Load32(source + 4), memory.Load32(masks));
-        if (memory.Load8(masks + 16) != 0)
-            merge(memory.Load32(masks + 4), memory.Load32(source + 40), memory.Load32(masks));
+        AddBits(Load32(lists + 4), Load32(source + 4), Load32(lists));
+        if (Load8(lists + 16) != 0)
+            AddBits(Load32(lists + 4), Load32(source + 40), Load32(lists));
     }
-    // The second
-    if (memory.Load32(masks + 12) != 0)
-    {
-        if (int32_t(memory.Load32(masks + 8)) > 0x200000)
-            return std::nullopt;
-        merge(memory.Load32(masks + 12), memory.Load32(source + 88), memory.Load32(masks + 8));
-    }
-    return masks;
+    if (Load32(lists + 12) != 0)
+        AddBits(Load32(lists + 12), Load32(source + 88), Load32(lists + 8));
+    return lists;
 })
 
-// Says that a part of a cache is used one time less. When nobody uses it any more, its place may be used for
-// something else.
-//   In:  r3 cache; r4 number
+// Says that a part of a cache is used one time less. When nobody uses it any more, its place may be used for something else.
+//   In:  r3 cache {.. {+0 table of parts {+3 state, +4 how many use it}, +28 and +36 lists of parts, one bit each}}; r4 number
 //   Out: r3 as it came
 // (name unconfirmed)
-H3_REPLACE_STORES(822ACD30, pooled_entry_release, {
-    StoreOverlay memory(stores);
-    uint32_t pool = memory.Load32(ctx.r3.u32), index = ctx.r4.u32 & 0xFFFF;
-    uint32_t entry = memory.Load32(memory.Load32(pool) + kDataOffset) + index * 20;
-    uint16_t uses = uint16_t(memory.Load16(entry + 4) - 1);
-    memory.Store16(entry + 4, uses);
+H3_REPLACE_INT(822ACD30, pooled_entry_release, {
+    const uint32_t cache = ctx.r3.u32, number = ctx.r4.u32;
+    constexpr uint32_t kPartBytes = 20, kUnused = 3;  // the state "there, but nobody uses it"
+    const uint32_t lists = Load32(cache), index = number & 0xFFFF, part = Element(Load32(lists), index, kPartBytes);
+    Store16(part + 4, Load16(part + 4) - 1);
     // Others still use it
-    if (int16_t(uses) > 0)
-        return ctx.r3.u32;
-    entry = memory.Load32(memory.Load32(pool) + kDataOffset) + index * 20;
-    // 3 is "there, but nobody uses it"
-    uint8_t state = memory.Load8(entry + 3);
-    memory.Store8(entry + 3, 3);
-    // One bit for each. >> 5 picks the word (32 bits in each), & 31 the bit
-    uint32_t word = (index >> 5) * 4, bit = 1u << (index & 31);
+    if (Short(part + 4) > 0)
+        return cache;
+    const uint32_t state = Load8(part + 3);
+    Store8(part + 3, kUnused);
     // Take it out of one list, or put it into another
-    if (state > 3)
-    {
-        uint32_t mask = memory.Load32(pool + 36) + word;
-        memory.Store32(mask, memory.Load32(mask) & ~bit);
-    }
-    else if (state < 3)
-    {
-        uint32_t mask = memory.Load32(pool + 28) + word;
-        memory.Store32(mask, memory.Load32(mask) | bit);
-    }
-    return ctx.r3.u32;
+    if (state > kUnused)
+        ClearBit(Load32(lists + 36), index);
+    else if (state < kUnused)
+        SetBit(Load32(lists + 28), index);
+    return cache;
 })
 
 // Lets go of a part of a cache at once, whoever may still use it.
-//   In:  r3 cache; r4 number
+//   In:  r3 cache {+8 table of parts {+2 flags, +4 what it holds on to}, +28 and +44 lists of parts, one bit each, +68 the other table}; r4
+//          number
 //   Out: r3 as it came
 // (name unconfirmed)
-H3_REPLACE_STORES(822AEB40, pooled_reference_drop, {
-    StoreOverlay memory(stores);
-    uint32_t cache = ctx.r3.u32, index = ctx.r4.u32 & 0xFFFF;
-    uint32_t element = memory.Load32(memory.Load32(cache + 8) + kDataOffset) + index * 8;
-    // 0x40: it holds on to something in another table
-    if ((memory.Load8(element + 2) & 0x40) != 0)
+H3_REPLACE_INT(822AEB40, pooled_reference_drop, {
+    const uint32_t cache = ctx.r3.u32, number = ctx.r4.u32;
+    constexpr uint32_t kPartBytes = 8, kHeldBytes = 20, kOwnerBytes = 24, kHolds = 0x40;
+    const uint32_t index = number & 0xFFFF, part = Element(Load32(cache + 8), index, kPartBytes);
+    if ((Load8(part + 2) & kHolds) != 0)
     {
-        memory.Store8(element + 2, uint8_t(memory.Load8(element + 2) & 0xBF));
-        uint32_t pool = memory.Load32(cache + 68), named = memory.Load32(element + 4) & 0xFFFF;
-        uint32_t table = memory.Load32(pool);
-        uint32_t entry = memory.Load32(memory.Load32(table) + kDataOffset) + named * 20;
-        int16_t uses = int16_t(memory.Load16(entry + 6));
-        memory.Store16(entry + 6, 0);
+        // It holds on to something in another table: nobody uses that any more
+        Store8(part + 2, Load8(part + 2) & ~kHolds);
+        const uint32_t tables = Load32(Load32(cache + 68)), held = Load32(part + 4);
+        const uint32_t entry = Element(Load32(tables), held, kHeldBytes);
+        const int32_t uses = Short(entry + 6);
+        Store16(entry + 6, 0);
         // Tell the owner, too
-        if ((memory.Load8(entry + 2) & 1) != 0 && uses >= 2)
+        if ((Load8(entry + 2) & 1) != 0 && uses >= 2)
         {
-            uint32_t owners = memory.Load32(memory.Load32(memory.Load32(table + 12) + 112) + kDataOffset);
-            uint32_t flags = owners + named * 24 + 2;
-            memory.Store16(flags, uint16_t(memory.Load16(flags) & 0xFFFD));
+            const uint32_t flags = Element(Load32(Load32(tables + 12) + 112), held, kOwnerBytes) + 2;
+            Store16(flags, Load16(flags) & ~2u);
         }
     }
-    // And take it out of both lists. >> 5 picks the word (32 bits in each), & 31 the bit
-    uint32_t word = (index >> 5) * 4, bit = 1u << (index & 31);
-    for (uint32_t offset : { 28u, 44u })
-    {
-        uint32_t mask = memory.Load32(cache + offset) + word;
-        memory.Store32(mask, memory.Load32(mask) & ~bit);
-    }
-    return ctx.r3.u32;
+    // And take it out of both lists
+    ClearBit(Load32(cache + 28), index);
+    ClearBit(Load32(cache + 44), index);
+    return cache;
 })
 
 // Whether a machine (a door) is on the border of a cluster that is in a list: what stands in a doorway is in both rooms.
-//   In:  r3 object {+562 first portal, +564 how many, +566 part of the level}; r4 list of clusters, one bit each,
-//        32 bytes for each part of the level; r5 where to put a 1 when it is so
+//   In:  r3 object {+562 first portal, +564 how many, +566 part of the level}; r4 list of clusters, one bit each, 32 bytes for each part of
+//          the level; r5 where to put a 1 when it is so
 //   Out: r3 = 1, or 0 when the object isn't in any portal
-// (named after its place in the game's table of what objects consist of; see types/object_parts.md)
-H3_REPLACE_STORES(82348ED0, machine_is_in_clusters, {
-    // What the original function leaves on the stack
-    SaveGprLr27(stores, ctx);
-    uint32_t data = Load32(Load32(objects::TlsSlot(ctx, tls::kObjects) + kDataOffset) + ((ctx.r3.u32 << 4) & 0x000FFFF0) + 12);
-    int32_t count = LoadS16(data + 564), first = LoadS16(data + 562), zone = LoadS16(data + 566);
-    if (count <= 0)
+// (named after its place in the game's table of what objects of each type do)
+H3_REPLACE_INT(82348ED0, machine_is_in_clusters, {
+    const uint32_t object = ctx.r3.u32, clusters = ctx.r4.u32, isInside = ctx.r5.u32;
+    constexpr uint32_t kPartBytes = 108, kPortalBytes = 40, kSetBytes = 36, kLoadedBytes = 44, kDoorsBytes = 24;
+    const uint32_t data = Data(ctx, object), first = SignedShort(data + 562), count = SignedShort(data + 564), part = SignedShort(data + 566);
+    if (int32_t(count) <= 0)
         return 0;
-    uint32_t scenario = Load32(kScenario);
-    uint32_t tag = objects::RawTagAddress(Load32(Load32(scenario + 24) + uint32_t(zone * 108) + 12));
-    // All portals of that part of the level, 40 bytes each
-    uint32_t records = Load32(tag + 112);
-    // For each set of loaded parts the level knows which portals doors belong to
-    uint32_t owner = Load32(Load32(scenario + 88) + Load32(kActiveBsp) * 36 + 4) * 44 + Load32(scenario + 64);
-    uint32_t list = Load32(Load32(owner + 36) + uint32_t(zone * 24) + 16);
-    int32_t high = int16_t(uint16_t(uint32_t(zone) << 10));
-    for (int32_t i = first; i < first + count; i++)
+    // All portals of that part of the level
+    const uint32_t level = Load32(kScenario), portals = Load32(TagData(Load32(Load32(level + 24) + part * kPartBytes + 12)) + 112);
+    // For each set of parts that are loaded together, the level knows which portals belong to the doors
+    const uint32_t loaded = Load32(level + 64) + Load32(Load32(level + 88) + Load32(kZoneSet) * kSetBytes + 4) * kLoadedBytes;
+    const uint32_t doors = Load32(Load32(loaded + 36) + part * kDoorsBytes + 16);
+    for (uint32_t i = first; int32_t(i) < int32_t(first + count); i++)
     {
-        // The number has 10 bits
-        uint32_t packed = uint32_t(Load16(list + uint32_t(i) * 2) & 0x3FF) | uint32_t(high);
-        int32_t index = int32_t(packed << 22) >> 22;
-        uint32_t record = records + uint32_t(index * 40);
-        // A portal has a cluster on both sides. >> 5 picks the word (32 bits in each), & 31 the bit
-        for (uint32_t half = 0; half < 4; half += 2)
+        // The number has 10 bits, the highest one is its sign
+        const int32_t index = int32_t(Load16(doors + i * 2) << 22) >> 22;
+        // A portal has a cluster on both sides
+        const uint32_t portal = portals + uint32_t(index) * kPortalBytes;
+        for (uint32_t side = 0; side < 2; side++)
         {
-            int32_t bit = LoadS16(record + half);
-            uint32_t word = Load32(uint32_t((bit >> 5) + zone * 8) * 4 + ctx.r4.u32);
-            if ((word & (1u << (bit & 31))) != 0)
-            {
-                stores.Store8(ctx.r5.u32, 1);
-                return 1;
-            }
+            const uint32_t cluster = SignedShort(portal + side * 2);
+            const uint32_t word = Load32(clusters + part * 32 + uint32_t(int32_t(cluster) >> 5) * 4);
+            if ((word >> (cluster & 31) & 1) == 0)
+                continue;
+            Store8(isInside, 1);
+            return 1;
         }
     }
     return 1;
 })
 
 // Sets all six places that an object remembers of where it was: when it is put somewhere else, for example.
-//   In:  r3 object; r4 point
+//   In:  r3 object {+716 the places}; r4 point
 //   Out: r3 as it came
 // (name unconfirmed)
-H3_REPLACE_STORES(82329B30, object_history_points_set, {
-    StoreOverlay memory(stores);
-    uint32_t data = Load32(Load32(objects::TlsSlot(ctx, tls::kObjects) + kDataOffset) + ((ctx.r3.u32 << 4) & 0x000FFFF0) + 12);
-    for (uint32_t slot = 0; slot < 6; slot++)
-        for (uint32_t i = 0; i < 12; i += 4)
-            memory.Store32(data + 716 + slot * 12 + i, memory.Load32(ctx.r4.u32 + i));
-    return ctx.r3.u32;
+H3_REPLACE_INT(82329B30, object_history_points_set, {
+    const uint32_t object = ctx.r3.u32, point = ctx.r4.u32;
+    constexpr uint32_t kPlaces = 6;
+    const uint32_t places = Data(ctx, object) + 716;
+    for (uint32_t i = 0; i < kPlaces; i++)
+        Copy(places + i * 12, point, 12);
+    return object;
 })
 
 // Gives how strongly certain places act on a point: 1 when near, fading to 0. Those of several places are added up.
-//   In:  r3 table {+420 places, +2980 how many, +2984 which group counts, +2992 and +2996 where fading begins and
-//        ends}; r4 point; r5 where to put the nearest place; r6 where to put how strong, 0 to 1
+//   In:  r3 table {+416 how many groups, +420 places {position, +12 group}, +2980 how many, +2984 which group counts, +2992 and +2996 where
+//          fading begins and ends}; r4 point; r5 where to put the nearest place; r6 where to put how strong, 0 to 1
 //   Out: r3 = 1 when it is more than 0, else 0
 // (name unconfirmed)
-H3_REPLACE_STORES(8233E310, positions_weight_at_point, {
-    StoreOverlay memory(stores);
-    auto real = [&](uint32_t address) { return double(memory.LoadFloat(address)); };
-    uint32_t table = ctx.r3.u32, point = ctx.r4.u32, out = ctx.r5.u32;
-    // Which group of positions counts now? There may be none
-    int32_t group = int32_t(memory.Load32(table + 2984));
-    if (group < 0 || group >= int32_t(memory.Load32(table + 416)))
+H3_REPLACE_INT(8233E310, positions_weight_at_point, {
+    const uint32_t table = ctx.r3.u32, point = ctx.r4.u32, nearestPlace = ctx.r5.u32, strength = ctx.r6.u32;
+    constexpr uint32_t kPlaceBytes = 20;
+    ppc::FlushModeOff flushModeOff(ctx);
+    // Which group of places counts now? There may be none
+    const uint32_t group = Load32(table + 2984);
+    if (int32_t(group) < 0 || int32_t(group) >= int32_t(Load32(table + 416)))
         return 0;
-    if (ppc::FlushModeOn())
-        return std::nullopt;
-    double zero = real(kRealZero), one = real(kRealOne), nearest = real(kRealThousand), sum = zero;
-    auto clamp = [&](double value) { return value > zero ? (value < one ? value : one) : zero; };
-    // Go over all positions (20 bytes each)
-    for (int32_t i = 0; i < int32_t(memory.Load32(table + 2980)); i++)
+    double nearest = Real(kRealThousand), sum = Real(kZero);
+    for (uint32_t i = 0; int32_t(i) < int32_t(Load32(table + 2980)); i++)
     {
-        uint32_t position = table + 420 + uint32_t(i) * 20;
-        // It belongs to another group
-        if (memory.Load32(position + 12) != memory.Load32(table + 2984))
+        const uint32_t place = table + 420 + i * kPlaceBytes;
+        if (Load32(place + 12) != Load32(table + 2984))
             continue;
         // By Pythagoras
-        double dx = Single(real(point + 0) - real(position + 0));
-        double dz = Single(real(point + 8) - real(position + 8));
-        double dy = Single(real(point + 4) - real(position + 4));
-        double squared = Single(dz * dz);
-        squared = Single(dx * dx + squared);
-        squared = Single(dy * dy + squared);
-        double distance = Single(std::sqrt(squared));
-        if (std::isnan(distance) || std::isnan(real(table + 2992)) || std::isnan(real(table + 2996)))
-            return std::nullopt;
+        const double dx = Single(Real(point) - Real(place)), dy = Single(Real(point + 4) - Real(place + 4)),
+                     dz = Single(Real(point + 8) - Real(place + 8));
+        const double distance = Single(std::sqrt(Sum(dz, dz, dx, dx, dy, dy)));
         // Too far
-        if (!(distance < real(table + 2996)))
+        if (!(distance < Real(table + 2996)))
             continue;
-        // The nearest so far
         if (distance < nearest)
         {
             nearest = distance;
-            for (uint32_t j = 0; j < 12; j += 4)
-                memory.Store32(out + j, memory.Load32(position + j));
+            Copy(nearestPlace, place, 12);
         }
         // 1 up to where fading begins, then less and less
-        double from = real(table + 2992), band = Single(real(table + 2996) - from), weight = one;
-        if (band > zero)
-            weight = clamp(Single(one - Single(Single(distance - from) / band)));
-        sum = Single(weight + sum);
+        const double from = Real(table + 2992), width = Single(Real(table + 2996) - from);
+        const double part = width > Real(kZero) ? ClampToUnit(Single(Real(kOne) - Single(Single(distance - from) / width))) : Real(kOne);
+        sum = Single(part + sum);
     }
-    sum = clamp(sum);
-    memory.Store32(ctx.r6.u32, SingleBits(sum));
-    return sum > zero ? 1 : 0;
+    sum = ClampToUnit(sum);
+    StoreFloat(strength, sum);
+    return sum > Real(kZero);
 })

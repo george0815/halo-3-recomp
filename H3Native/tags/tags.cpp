@@ -17,6 +17,7 @@
 #include "replace.h"
 #include "kernel/vfs.h"
 #include "memory.h"
+#include "types/variables_levels.h"
 
 #include <ppc_recomp_shared.h>
 
@@ -30,14 +31,13 @@
 
 namespace h3::native::tags
 {
+    using namespace h3::native::vars;
     using h3::EnvFlag;
     using h3::EnvString;
     using h3::GuestRef;
 
     namespace
     {
-        constexpr uint32_t kTagIndexHeader = 0x82948F60;  // u32: guest address of the tag index header
-        constexpr uint32_t kTagInstances = 0x827CFF0C;    // u32: guest address of the tag table
         constexpr uint32_t kHeaderGroups = 4;             // in the tag index header
         constexpr uint32_t kHeaderTagCount = 8;
         constexpr uint32_t kHeaderChecksum = 0x20;
@@ -48,7 +48,7 @@ namespace h3::native::tags
     }
 
     // Where the game keeps the address of the tag table
-    uint32_t LoadedIndexHeader() { return GuestRef<uint32_t>(kTagIndexHeader); }
+    uint32_t LoadedIndexHeader() { return GuestRef<uint32_t>(kTagTable); }
 
     // The checksum of the loaded table
     uint32_t LoadedIndexChecksum()
@@ -88,12 +88,12 @@ namespace h3::native::tags
     // does no harm, because the salt never fits
     uint32_t TagGet(uint32_t groupTag, uint32_t datum)
     {
-        uint32_t header = GuestRef<uint32_t>(kTagIndexHeader);
+        uint32_t header = GuestRef<uint32_t>(kTagTable);
         int32_t slot = int16_t(datum & kSlotMask);
         // There is no such place in the table
         if (uint32_t(slot) >= uint32_t(GuestRef<uint32_t>(header + kHeaderTagCount)))
             return 0;
-        uint32_t instance = GuestRef<uint32_t>(kTagInstances) + uint32_t(slot) * kInstanceBytes;
+        uint32_t instance = GuestRef<uint32_t>(kTagAddresses) + uint32_t(slot) * kInstanceBytes;
         // An old handle: another definition has this place now
         if (int16_t(datum >> 16) != int16_t(GuestRef<uint16_t>(instance + 2)))
             return 0;
@@ -109,7 +109,7 @@ namespace h3::native::tags
     // Where the data is, without any checks
     uint32_t TagDataBySlot(uint32_t slot)
     {
-        return GuestRef<uint32_t>(GuestRef<uint32_t>(kTagInstances) + slot * kInstanceBytes + kInstanceAddress);
+        return GuestRef<uint32_t>(GuestRef<uint32_t>(kTagAddresses) + slot * kInstanceBytes + kInstanceAddress);
     }
 
     // H3_CHECK_TAGS: compares the table that the game has loaded with what our own reader finds in the same file,
@@ -121,7 +121,7 @@ namespace h3::native::tags
         static uint32_t checkedHeader = 0, checkedChecksum = 0;
         if (!enabled)
             return;
-        uint32_t header = GuestRef<uint32_t>(kTagIndexHeader);
+        uint32_t header = GuestRef<uint32_t>(kTagTable);
         if (!header)
             return;
         // Each level only once. The checksum tells two levels apart
@@ -141,7 +141,7 @@ namespace h3::native::tags
 
         // Compare the two tables entry by entry: the one in memory, and the one we read from the file ourselves
         const auto& tags = file->Index().tags;
-        uint32_t count = GuestRef<uint32_t>(header + kHeaderTagCount), table = GuestRef<uint32_t>(kTagInstances);
+        uint32_t count = GuestRef<uint32_t>(header + kHeaderTagCount), table = GuestRef<uint32_t>(kTagAddresses);
         uint32_t differences = 0, checked = 0;
         // Not even as many
         if (count != tags.size())
@@ -172,9 +172,12 @@ namespace h3::native::tags
     }
 }
 
-// tag_get (r3 = group tag, r4 = datum index; returns the data address).
 PPC_FUNC_IMPL(__imp__sub_82087AF0);
 static h3::native::Registration h3_registration_82087AF0(0x82087AF0, "tag_get");
+
+// tag_get: gives the data of a tag (a definition from the level's file), if it is there and of the kind that is asked for.
+//   In:  r3 group: the kind, four letters; r4 datum: the tag's handle
+//   Out: r3 = the address of its data, or 0
 PPC_FUNC(sub_82087AF0)
 {
     using namespace h3::native::tags;

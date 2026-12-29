@@ -6,6 +6,7 @@
 
 #include <ppc_recomp_shared.h>
 
+#include "lock_count.h"
 #include "imports.h"
 #include "config/env.h"
 #include "objects.h"
@@ -133,12 +134,14 @@ namespace
         }
 
         uint32_t expected = ByteSwap(uint32_t(-1));
+        h3::kernel::CountLock(+1);
         if (GuestAtomic(cs + kCsLockCount).compare_exchange_strong(expected, 0))
         {
             GuestRef<uint32_t>(cs + kCsOwningThread) = thread;
             GuestRef<int32_t>(cs + kCsRecursionCount) = 1;
             return true;
         }
+        h3::kernel::CountLock(-1);
         return false;
     }
 }
@@ -239,6 +242,7 @@ PPC_FUNC(__imp__RtlLeaveCriticalSection)
 
     GuestRef<uint32_t>(cs + kCsOwningThread) = 0;
     GuestAtomic(cs + kCsLockCount).store(ByteSwap(uint32_t(-1)));
+    h3::kernel::CountLock(-1);
 
     CsWaitBucket& bucket = WaitBucket(cs);
     if (bucket.waiters.load() != 0)
@@ -342,10 +346,16 @@ namespace
         bool wasRaised = t_irql >= kDispatchLevel;
         bool raised = level >= kDispatchLevel;
         if (!wasRaised && raised)
+        {
             g_interruptLock.lock();
+            h3::kernel::CountLock(+1);
+        }
         t_irql = level;
         if (wasRaised && !raised)
+        {
+            h3::kernel::CountLock(-1);
             g_interruptLock.unlock();
+        }
     }
 
     // Raises the IRQL (never lowers it) and returns the old level, as KfRaiseIrql does.
@@ -360,6 +370,7 @@ namespace
     // address) in it.
     void AcquireSpinLock(uint32_t lock)
     {
+        h3::kernel::CountLock(+1);
         auto word = GuestAtomic(lock);
         uint32_t owner = __builtin_bswap32(CurrentThread()->pcr);
         for (;;)
@@ -375,6 +386,7 @@ namespace
     void ReleaseSpinLock(uint32_t lock)
     {
         GuestAtomic(lock).store(0);
+        h3::kernel::CountLock(-1);
     }
 }
 
@@ -384,6 +396,7 @@ namespace
 void h3::kernel::EnterInterrupt()
 {
     g_interruptLock.lock();
+    h3::kernel::CountLock(+1);
     t_irql = kInterruptLevel;
 }
 
@@ -391,6 +404,7 @@ void h3::kernel::EnterInterrupt()
 void h3::kernel::LeaveInterrupt()
 {
     t_irql = 0;
+    h3::kernel::CountLock(-1);
     g_interruptLock.unlock();
 }
 
@@ -420,6 +434,8 @@ PPC_FUNC(__imp__KeTryToAcquireSpinLockAtRaisedIrql)
 {
     uint32_t expected = 0;
     ctx.r3.u64 = GuestAtomic(ctx.r3.u32).compare_exchange_strong(expected, __builtin_bswap32(CurrentThread()->pcr));
+    if (ctx.r3.u64 != 0)
+        h3::kernel::CountLock(+1);
 }
 
 // void KeReleaseSpinLockFromRaisedIrql(PKSPIN_LOCK lock)

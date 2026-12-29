@@ -65,7 +65,7 @@ namespace
 
 // player_effects_update(r3 player index, ...): the scripted shake and rumble
 // for one player's view.
-PPC_FUNC_IMPL(__imp__sub_8212BF98);
+PPC_EXTERN_FUNC(h3_game_sub_8212BF98);  // the native behind this hook
 PPC_FUNC(sub_8212BF98)
 {
     const bool filmDeterminism = h3::hooks::FilmDeterminism();
@@ -113,7 +113,7 @@ PPC_FUNC(sub_8212BF98)
                 before += buffer;
             }
         }
-        __imp__sub_8212BF98(ctx, base);
+        h3_game_sub_8212BF98(ctx, base);
         if (log)
             fprintf(stderr, "[camshake] tick %u player %u seed %08X->%08X%s ->%s\n", tick, player, used, uint32_t(seed), before.c_str(),
                     dump().c_str());
@@ -124,7 +124,7 @@ PPC_FUNC(sub_8212BF98)
     // Not needed at the console's speed
     if (!h3::hooks::ContentFixes() || ctx.r3.u32 == kNone)
     {
-        __imp__sub_8212BF98(ctx, base);
+        h3_game_sub_8212BF98(ctx, base);
         return;
     }
     // Only the main thread runs it (the player's view): no locking needed.
@@ -145,13 +145,13 @@ PPC_FUNC(sub_8212BF98)
     {
         draw.seed = seed;
         draw.drawn = true;
-        __imp__sub_8212BF98(ctx, base);
+        h3_game_sub_8212BF98(ctx, base);
         return;
     }
     // A tick in between: take the same random number again, so the view stays where it was
     uint32_t current = seed;
     seed = draw.seed;
-    __imp__sub_8212BF98(ctx, base);
+    h3_game_sub_8212BF98(ctx, base);
     seed = current;
 }
 
@@ -161,13 +161,13 @@ PPC_FUNC(sub_8212BF98)
 // from the tick, the effect state (r4) and how many impulses started this
 // tick, and the local seed is put back after (covenant: the impulse
 // direction at TLS 204 + 52 + 12 differed between replays at tick 621).
-PPC_FUNC_IMPL(__imp__sub_8223EE80);
+PPC_EXTERN_FUNC(h3_game_sub_8223EE80);  // the native behind this hook
 PPC_FUNC(sub_8223EE80)
 {
     const bool filmDeterminism = h3::hooks::FilmDeterminism();
     if (!filmDeterminism)
     {
-        __imp__sub_8223EE80(ctx, base);
+        h3_game_sub_8223EE80(ctx, base);
         return;
     }
     // In film tests: which tick, and the how-manieth shake in it?
@@ -185,7 +185,7 @@ PPC_FUNC(sub_8223EE80)
     uint32_t mixed = tick * 0x9E3779B9u ^ ctx.r4.u32 * 0x85EBCA6Bu ^ (++startsThisTick) * 0xC2B2AE35u;
     mixed ^= mixed >> 16;
     seed = mixed * 0x7FEB352Du;
-    __imp__sub_8223EE80(ctx, base);
+    h3_game_sub_8223EE80(ctx, base);
     seed = current;
 }
 

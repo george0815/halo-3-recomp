@@ -2,179 +2,55 @@
 // to it, it has to wake up, with all that is on it.
 //
 // Objects can be on each other (a gun in a hand, a driver in a car): +16 is the one it is on, +12 the first one on it, +8
-// the next one beside it. So these functions call themselves for what is on an object. The original does that as well, and
-// each call leaves something on the stack; so do we, in the same places. "visited" counts, in case something isn't right.
+// the next one beside it. So most of these functions call themselves for what is on an object.
 //
-// These versions keep what they want to change in "stores", and it is written at the end.
 // H3Native/README.md explains how to read these functions; names are guesses.
 
-#include "cseries/call_frame.h"
-#include "cseries/store_overlay.h"
+#include "cseries/ppc_float.h"
 #include "game/game_state_layout.h"
-#include "guest_call.h"
-#include "objects/object_reads.h"
+#include "objects/call_helpers.h"
 #include "replace.h"
 
 #include <cstdint>
-#include <optional>
 
-PPC_EXTERN_FUNC(sub_820DC770);  // animation_state_keyframes_enabled
-PPC_EXTERN_FUNC(sub_820EDF58);  // animation_layers_move_on
-PPC_EXTERN_FUNC(sub_82351028);  // unit_seat_entry_match
-PPC_EXTERN_FUNC(sub_8234BB00);  // unit_get_controlling_unit: the unit that holds a weapon
+H3_GAME_FUNCTION(820DC770, animation_state_keyframes_enabled);
+H3_GAME_FUNCTION(820E2C20, object_wake);
+H3_GAME_FUNCTION(820E3070, object_family_wake);
+H3_GAME_FUNCTION(820EDF58, animation_layers_move_on);
+H3_GAME_FUNCTION(8220E208, object_tree_gather);
+H3_GAME_FUNCTION(8231D4E0, object_tree_wake);
+H3_GAME_FUNCTION(8234BB00, unit_get_controlling_unit);
+H3_GAME_FUNCTION(82351028, unit_get_trackable_target);
+H3_GAME_FUNCTION(82358CF8, object_tree_devices_wake);
 
 namespace
 {
-    namespace objects = h3::native::objects;
+    using namespace h3::native;
+    using namespace h3::native::objects::call_helpers;
+    using objects::Load16;
+    using objects::Load32;
+    using objects::Load8;
+    using objects::ShiftBit;
+    using objects::Single;
+    using objects::TlsSlot;
+    namespace ppc = cseries::ppc;
     namespace tls = h3::native::game::tls;
-    using h3::native::Call;
-    using h3::native::GuestFrame;
-    using h3::native::cseries::PushFrame;
-    using h3::native::cseries::Store64;
-    using h3::native::cseries::StoreOverlay;
-
-    constexpr uint32_t kNone = 0xFFFFFFFF;
-    constexpr uint32_t kByteScale = 0x82000A2C;  // 255.0
-    constexpr uint32_t kMaximumDepth = 32;
-    constexpr uint32_t kMaximumObjects = 2048;
-
-    uint32_t Header(const StoreOverlay& memory, const PPCContext& ctx, uint32_t object)
-    {
-        // 16 bytes for each object. Its number is the lower half of the handle
-        return memory.Load32(objects::TlsSlot(ctx, tls::kObjects) + 68) + ((object << 4) & 0x000FFFF0);
-    }
-
-    // Wakes an object, and all that it is on. False: a list that is too long to be right
-    bool Wake(StoreOverlay& memory, const PPCContext& ctx, uint32_t object)
-    {
-        // It is awake already, and so are those it is on
-        if ((memory.Load8(Header(memory, ctx, object) + 2) & 2) != 0)
-            return true;
-        for (uint32_t steps = 0; object != kNone; steps++)
-        {
-            if (steps == kMaximumObjects)
-                return false;
-            // Go up from one to the next
-            uint32_t header = Header(memory, ctx, object);
-            memory.Store8(header + 2, uint8_t(memory.Load8(header + 2) | 2));
-            object = memory.Load32(memory.Load32(header + 12) + 16);
-        }
-        return true;
-    }
-
-    // Wakes everything that is on an object. The original calls a function for this, which leaves some registers on
-    // the stack; so do we
-    bool WakeTree(StoreOverlay& memory, const PPCContext& ctx, uint32_t sp, uint32_t lr, const uint64_t saved[3], uint32_t object,
-        uint32_t depth, uint32_t& visited)
-    {
-        // Can't be right: let the original function handle it
-        if (depth == kMaximumDepth || ++visited > kMaximumObjects)
-            return false;
-        for (uint32_t i = 0; i < 3; i++)
-            // What the original function leaves on the stack
-            Store64(memory, sp - 32 + i * 8, saved[i]);
-        memory.Store32(sp - 8, lr);
-        memory.Store32(sp - 112, sp);
-        // 0x1803 is the bits of bipeds, vehicles, creatures and giants
-        uint32_t header = Header(memory, ctx, object);
-        if ((objects::ShiftBit(memory.Load8(header + 3)) & 0x1803) != 0 && !Wake(memory, ctx, object))
-            return false;
-        // Then all that is on it
-        uint32_t child = memory.Load32(memory.Load32(header + 12) + 12);
-        while (child != kNone)
-        {
-            uint32_t childHeader = Header(memory, ctx, child);
-            const uint64_t inner[3] = { objects::Load32(ctx.r13.u32), 168, childHeader };
-            if (!WakeTree(memory, ctx, sp - 112, 0x8231D544, inner, child, depth + 1, visited))
-                return false;
-            child = memory.Load32(memory.Load32(childHeader + 12) + 8);
-        }
-        return true;
-    }
-
-    // Both: what it is on, and what is on it
-    bool WakeFamily(StoreOverlay& memory, const PPCContext& ctx, uint32_t sp, uint32_t lr, const uint64_t saved[3], uint32_t object)
-    {
-        memory.Store32(sp - 8, lr);
-        memory.Store32(sp - 96, sp);
-        uint32_t header = Header(memory, ctx, object);
-        // It is on something: go up to the outermost one
-        if ((memory.Load8(header + 2) & 0x80) != 0)
-        {
-            uint32_t root = kNone;
-            for (uint32_t at = object, steps = 0; at != kNone; steps++)
-            {
-                if (steps == kMaximumObjects)
-                    return false;
-                root = at;
-                at = memory.Load32(memory.Load32(Header(memory, ctx, at) + 12) + 16);
-            }
-            object = root;
-            header = Header(memory, ctx, object);
-        }
-        // Wake it, and note that it has to be put into the right room again
-        if ((memory.Load8(header + 2) & 1) != 0)
-        {
-            if (!Wake(memory, ctx, object))
-                return false;
-            memory.Store8(header + 2, uint8_t(memory.Load8(header + 2) | 4));
-        }
-        uint32_t visited = 0;
-        return WakeTree(memory, ctx, sp - 96, 0x820E310C, saved, object, 0, visited);
-    }
-
-    // Collects an object and all that is on it. The original calls a function for this, which leaves some
-    // registers on the stack; so do we
-    bool GatherTree(StoreOverlay& memory, const PPCContext& ctx, uint32_t sp, uint32_t lr, const uint64_t saved[8], uint32_t lists,
-        uint32_t object, uint32_t depth, uint32_t& visited)
-    {
-        if (depth == kMaximumDepth)
-            return false;
-        // What the original function leaves on the stack
-        for (uint32_t i = 0; i < 8; i++)
-            Store64(memory, sp - 72 + i * 8, saved[i]);
-        memory.Store32(sp - 8, lr);
-        memory.Store32(sp - 160, sp);
-        while (object != kNone)
-        {
-            if (++visited > kMaximumObjects)
-                return false;
-            uint32_t data = memory.Load32(Header(memory, ctx, object) + 12), index = object & 0xFFFF;
-            // Add it to the list of objects, and its definition to the other list
-            uint32_t count = memory.Load32(lists + 8452);
-            memory.Store32(lists + 8452, count + 1);
-            memory.Store32(lists + 260 + count * 4, object);
-            count = memory.Load32(lists + 16648);
-            memory.Store32(lists + 16648, count + 1);
-            memory.Store32(lists + 8456 + count * 4, memory.Load32(data));
-            // And note that it is in: one bit for each object. ">> 5" picks the word (32 bits in each), & 31 the bit
-            uint32_t word = lists + 4 + (index >> 5) * 4;
-            memory.Store32(word, memory.Load32(word) | (1u << (index & 31)));
-            // Then what is on it, and what is beside it
-            uint32_t child = memory.Load32(data + 8);
-            if (child != kNone)
-            {
-                const uint64_t inner[8] = { lists, 1, objects::Load32(ctx.r13.u32), 168, uint64_t(lists) + 4, uint64_t(lists) + 8456,
-                    uint64_t(lists) + 260, data };
-                if (!GatherTree(memory, ctx, sp - 160, 0x8220E2A4, inner, lists, child, depth + 1, visited))
-                    return false;
-            }
-            object = memory.Load32(data + 12);
-        }
-        return true;
-    }
 }
 
 // Wakes an object and all that is on it, as far as they are characters or vehicles.
 //   In:  r3 object
 //   Out: r3 = NONE
 // (name unconfirmed)
-H3_REPLACE_STORES(8231D4E0, object_tree_wake, {
-    StoreOverlay memory(stores);
-    const uint64_t saved[3] = { ctx.r29.u64, ctx.r30.u64, ctx.r31.u64 };
-    uint32_t visited = 0;
-    if (!WakeTree(memory, ctx, ctx.r1.u32, uint32_t(ctx.lr), saved, ctx.r3.u32, 0, visited))
-        return std::nullopt;
+H3_REPLACE_INT(8231D4E0, object_tree_wake, {
+    const uint32_t object = ctx.r3.u32;
+    constexpr uint32_t kMovingTypes = 0x1803;  // one bit for each type: bipeds, vehicles, creatures and giants
+    GuestFrame frame(ctx, base, 32);
+    const uint32_t entry = ObjectEntry(ctx, object), data = Load32(entry + 12);
+    if ((ShiftBit(Load8(entry + 3)) & kMovingTypes) != 0)
+        Call(ctx, base, object_wake, object);
+    // The same for all that is on it {+8 the next one beside, +12 the first one on it}
+    for (uint32_t child = Load32(data + 12); child != kNone; child = Load32(Data(ctx, child) + 8))
+        Call(ctx, base, object_tree_wake, child);
     return kNone;
 })
 
@@ -182,173 +58,140 @@ H3_REPLACE_STORES(8231D4E0, object_tree_wake, {
 //   In:  r3 object
 //   Out: r3 = NONE
 // (name unconfirmed)
-H3_REPLACE_STORES(820E3070, object_family_wake, {
-    StoreOverlay memory(stores);
-    const uint64_t saved[3] = { ctx.r29.u64, ctx.r30.u64, ctx.r31.u64 };
-    if (!WakeFamily(memory, ctx, ctx.r1.u32, uint32_t(ctx.lr), saved, ctx.r3.u32))
-        return std::nullopt;
-    return kNone;
+H3_REPLACE_INT(820E3070, object_family_wake, {
+    const uint32_t object = ctx.r3.u32;
+    constexpr uint32_t kIsActive = 1, kNeedsRoom = 4, kIsOnSomething = 0x80;
+    GuestFrame frame(ctx, base, 16);
+    uint32_t outermost = object;
+    if ((Load8(ObjectEntry(ctx, object) + 2) & kIsOnSomething) != 0)
+    {
+        // Go up, always to the one that it is on {+16}
+        outermost = kNone;
+        for (uint32_t at = object; at != kNone; at = Load32(Data(ctx, at) + 16))
+            outermost = at;
+    }
+    // Wake it, and note that somebody has to find out again in which room it is
+    const uint32_t entry = ObjectEntry(ctx, outermost);
+    if ((Load8(entry + 2) & kIsActive) != 0)
+    {
+        Call(ctx, base, object_wake, outermost);
+        Store8(entry + 2, Load8(entry + 2) | kNeedsRoom);
+    }
+    return Call(ctx, base, object_tree_wake, outermost);
 })
 
 // Notes that an object has moved just now, and wakes it.
-//   In:  r3 object {+160 physics body, +168 when}
+//   In:  r3 object {+160 physics body, +168 when it moved, +172 flags: 0x200 only an animation moves it, +336 where its animation is}
 //   Out: r3 = 1, or 0 when it doesn't count
 // (name unconfirmed)
-H3_REPLACE_STORES(8233E7B8, object_motion_time_stamp, {
-    StoreOverlay memory(stores);
-    uint32_t frame = PushFrame(memory, ctx, 27, 128), object = ctx.r3.u32;
-    uint32_t data = memory.Load32(Header(memory, ctx, object) + 12);
+H3_REPLACE_INT(8233E7B8, object_motion_time_stamp, {
+    const uint32_t object = ctx.r3.u32;
+    constexpr uint32_t kMovesByAnimation = 0x200;
+    GuestFrame frame(ctx, base, 48);
+    const uint32_t data = Data(ctx, object);
     // Without a physics body it can't be moved
-    if (memory.Load32(data + 160) == kNone)
+    if (Load32(data + 160) == kNone)
         return 0;
-    uint64_t r30 = ctx.r30.u64;  // the animation block once the original has it there
-    // One that only moves by an animation: does it play now?
-    if (((memory.Load32(data + 172) >> 9) & 1) != 0)
+    // One that only an animation moves: does that play now?
+    if ((Load32(data + 172) & kMovesByAnimation) != 0)
     {
-        uint32_t block = data + uint32_t(int32_t(int16_t(memory.Load16(data + 336))));
-        if (block == 0 || (Call(ctx, base, sub_820DC770, block) & 0xFF) == 0 || (memory.Load16(block + 128) & 1) != 0 ||
-            (Call(ctx, base, sub_820EDF58, block) & 0xFF) != 0)
+        const uint32_t animation = data + SignedShort(data + 336);
+        if (animation == 0 || !True(Call(ctx, base, animation_state_keyframes_enabled, animation)) || (Load16(animation + 128) & 1) != 0
+            || True(Call(ctx, base, animation_layers_move_on, animation)))
             return 0;
-        r30 = block;
     }
-    // Now
-    memory.Store32(data + 168, memory.Load32(objects::TlsSlot(ctx, tls::kGameTimeGlobals) + 12));
-    const uint64_t saved[3] = { 1, r30, data };
-    if (!WakeFamily(memory, ctx, frame, 0x8233E878, saved, object))
-        return std::nullopt;
+    Store32(data + 168, Load32(TlsSlot(ctx, tls::kGameTimeGlobals) + 12));
+    Call(ctx, base, object_family_wake, object);
     return 1;
 })
 
-// Collects an object, all that is on it and all beside it in a list.
-//   In:  r3 lists {+4 one bit for each object, +260 objects, +8452 how many, +8456 definitions, +16648 how many};
-//        r4 object
+// Collects an object, all that is on it and all beside it in two lists.
+//   In:  r3 lists {+4 one bit for each object, +260 objects, +8452 how many, +8456 their definitions, +16648 how many}; r4 object
 //   Out: r3 as it came
 // (name unconfirmed)
-H3_REPLACE_STORES(8220E208, object_tree_gather, {
-    StoreOverlay memory(stores);
-    // What the caller has in its registers. The original's function calls itself for each thing on the object, and
-    // each call leaves these on the stack, further and further down
-    const uint64_t saved[8] = { ctx.r24.u64, ctx.r25.u64, ctx.r26.u64, ctx.r27.u64, ctx.r28.u64, ctx.r29.u64, ctx.r30.u64,
-        ctx.r31.u64 };
-    uint32_t visited = 0;
-    if (ctx.r4.u32 == kNone)
-        return std::nullopt;  // the original reads element 0xFFFF
-    // Go through the object and everything that belongs to it. False when that can't be right
-    if (!GatherTree(memory, ctx, ctx.r1.u32, uint32_t(ctx.lr), saved, ctx.r3.u32, ctx.r4.u32, 0, visited))
-        return std::nullopt;
-    return ctx.r3.u32;
-})
-
-namespace
-{
-    // Sets a flag on an object and all that is on it. The original calls a function for this, which leaves some
-    // registers on the stack; so do we
-    std::optional<uint32_t> FlagTree(StoreOverlay& memory, const PPCContext& ctx, uint32_t sp, uint32_t lr, const uint64_t saved[3],
-        uint32_t object, uint32_t depth, uint32_t& visited)
+H3_REPLACE_INT(8220E208, object_tree_gather, {
+    const uint32_t lists = ctx.r3.u32, first = ctx.r4.u32;
+    GuestFrame frame(ctx, base, 80);
+    uint32_t object = first;
+    do
     {
-        // Can't be right: let the original function handle it
-        if (depth == kMaximumDepth || ++visited > kMaximumObjects)
-            return std::nullopt;
-        // What the original function leaves on the stack
-        for (uint32_t i = 0; i < 3; i++)
-            Store64(memory, sp - 32 + i * 8, saved[i]);
-        memory.Store32(sp - 8, lr);
-        memory.Store32(sp - 112, sp);
-        // 0x190 is the bits of types 4, 7 and 8: machines, controls and the like
-        uint32_t header = Header(memory, ctx, object), data = memory.Load32(header + 12), result = object;
-        if ((objects::ShiftBit(uint32_t(int32_t(int8_t(memory.Load8(data + 154))))) & 0x190) != 0)
-        {
-            // Mark it, and wake it
-            memory.Store32(data + 352, memory.Load32(data + 352) | 4);
-            result = (memory.Load8(header + 2) & 2) != 0 ? object : kNone;
-            if (!Wake(memory, ctx, object))
-                return std::nullopt;
-        }
-        // Then all that is on it
-        for (uint32_t child = memory.Load32(data + 12); child != kNone;
-             child = memory.Load32(memory.Load32(Header(memory, ctx, child) + 12) + 8))
-        {
-            const uint64_t inner[3] = { objects::Load32(ctx.r13.u32), 168, child };
-            std::optional<uint32_t> left = FlagTree(memory, ctx, sp - 112, 0x82358D60, inner, child, depth + 1, visited);
-            if (!left)
-                return std::nullopt;
-            result = *left;
-        }
-        return result;
-    }
-}
+        const uint32_t data = Data(ctx, object), index = object & 0xFFFF;
+        // Put the object into one list, and its definition into the other
+        const uint32_t objects = Load32(lists + 8452);
+        Store32(lists + 8452, objects + 1);
+        Store32(lists + 260 + objects * 4, object);
+        const uint32_t definitions = Load32(lists + 16648);
+        Store32(lists + 16648, definitions + 1);
+        Store32(lists + 8456 + definitions * 4, Load32(data));
+        // And note that it is in: one bit for each object, 32 in each word
+        const uint32_t word = lists + 4 + index / 32 * 4;
+        Store32(word, Load32(word) | 1u << index % 32);
+        // Then what is on it (this function calls itself), and what is beside it
+        if (Load32(data + 8) != kNone)
+            Call(ctx, base, object_tree_gather, lists, Load32(data + 8));
+        object = Load32(data + 12);
+    } while (object != kNone);
+    return lists;
+})
 
 // Wakes all machines and controls on an object, and the object itself if it is one.
 //   In:  r3 object
-//   Out: r3 is what the original leaves there
+//   Out: r3 is a leftover
 // (name unconfirmed)
-H3_REPLACE_STORES(82358CF8, object_tree_devices_wake, {
-    StoreOverlay memory(stores);
-    const uint64_t saved[3] = { ctx.r29.u64, ctx.r30.u64, ctx.r31.u64 };
-    uint32_t visited = 0;
-    return FlagTree(memory, ctx, ctx.r1.u32, uint32_t(ctx.lr), saved, ctx.r3.u32, 0, visited);
+H3_REPLACE_INT(82358CF8, object_tree_devices_wake, {
+    const uint32_t object = ctx.r3.u32;
+    constexpr uint32_t kDeviceTypes = 0x190;  // one bit for each type: 4, 7 and 8 are machines, controls and the like
+    GuestFrame frame(ctx, base, 32);
+    const uint32_t data = Data(ctx, object);
+    if ((ShiftBit(Signed8(Load8(data + 154))) & kDeviceTypes) != 0)
+    {
+        // What this flag tells the device isn't known
+        Store32(data + 352, Load32(data + 352) | 4);
+        Call(ctx, base, object_wake, object);
+    }
+    // The same for all that is on it
+    for (uint32_t child = Load32(data + 12); child != kNone; child = Load32(Data(ctx, child) + 8))
+        Call(ctx, base, object_tree_devices_wake, child);
+    return ctx.r3.u32;
 })
 
 // Tells a weapon what its owner wants: pull the trigger, reload, and so on.
-//   In:  r3 weapon {+374 flags, +376 how far, +420 target}; r4 flags: one bit for each; f1 how far the trigger is
-//        pulled,
-//        0 to 1
-//   Out: r3 is what the original leaves there
+//   In:  r3 weapon {+353 somebody holds it, +364 who, +374 what they want, +376 how far the trigger is pulled, +382 which part of the target,
+//          +420 target, +540 its state, +620 when it had the target}; r4 what they want: one bit for each; f1 how far, 0 to 1
+//   Out: r3 is a leftover
 // (name unconfirmed)
-H3_REPLACE_STORES(820D8248, weapon_set_input, {
-    StoreOverlay memory(stores);
-    uint32_t weapon = ctx.r3.u32, flags = ctx.r4.u32, result = weapon, frame = PushFrame(memory, ctx, 25, 160);
-    uint32_t header = Header(memory, ctx, weapon), data = memory.Load32(header + 12);
-    auto dataOf = [&](uint32_t object) { return memory.Load32(Header(memory, ctx, object) + 12); };
-    // An object that sleeps wouldn't fire
-    auto wake = [&] {
-        result = (memory.Load8(header + 2) & 2) != 0 ? weapon : kNone;
-        return Wake(memory, ctx, weapon);
-    };
-    // From "0 to 1" to "0 to 255", to put it in a byte
-    double amount = objects::Single(ctx.f1.f64 * double(memory.LoadFloat(kByteScale)));
-    if (!(amount > -9.0e18 && amount < 9.0e18))
-        return std::nullopt;
-    int64_t whole = int64_t(amount);
-    Store64(memory, frame + 88, uint64_t(whole));
-    uint32_t definition = objects::RawTagAddress(memory.Load32(data));
-    memory.Store16(data + 374, uint16_t(flags));
-    memory.Store8(data + 376, uint8_t(whole));
-    // What does its first trigger do?
-    if (int32_t(memory.Load32(definition + 1104)) > 0)
+H3_REPLACE_INT(820D8248, weapon_set_input, {
+    const uint32_t weapon = ctx.r3.u32, wishes = ctx.r4.u32;
+    constexpr uint32_t kWakes = 0x19F, kLocksOn = 5, kIsCharged = 1, kLockedState = 6;
+    constexpr uint32_t kByteScale = 0x82000A2C;  // 255.0
+    ppc::FlushModeOff flushModeOff(ctx);
+    GuestFrame frame(ctx, base, 80);
+    const uint32_t data = Data(ctx, weapon), definition = TagData(Load32(data)), targetOut = frame.Address(8), partOut = frame.Address(0);
+    // Is it somebody who plays, and not the computer?
+    const auto IsPlayer = [&](uint32_t unit) { return unit != kNone && Load32(Data(ctx, unit) + 380) != kNone; };
+    // From "0 to 1" to "0 to 255", so that it fits into a byte. The original leaves the number on the stack; so do we
+    const int64_t pulled = ppc::Fctidz(Single(ctx.f1.f64 * Real(kByteScale)));
+    Store64(targetOut, uint64_t(pulled));
+    Store16(data + 374, wishes);
+    Store8(data + 376, uint32_t(pulled));
+    // What does its first trigger do? {+6}
+    if (int32_t(Load32(definition + 1104)) > 0)
     {
-        uint32_t trigger = memory.Load32(definition + 1108);
-        // 5: it has to lock on to a target first. Is there one, and is it held by a player?
-        if (memory.Load16(trigger + 6) == 5 && memory.Load8(data + 540) != 6 && memory.Load8(data + 353) != 0)
+        const uint32_t trigger = Load32(definition + 1108), kind = Load16(trigger + 6);
+        // It has to lock on to a target first: is there one? Then note it, and when
+        if (kind == kLocksOn && Load8(data + 540) != kLockedState && Load8(data + 353) != 0 && IsPlayer(Load32(data + 364))
+            && True(Call(ctx, base, unit_get_trackable_target, Load32(data + 364), targetOut, partOut)))
         {
-            uint32_t holder = memory.Load32(data + 364);
-            if (holder != kNone && memory.Load32(dataOf(holder) + 380) != kNone)
-            {
-                GuestFrame buffer(ctx, base, 16);
-                result = Call(ctx, base, sub_82351028, holder, buffer.Address(8), buffer.Address(0));
-                uint32_t target = objects::Load32(buffer.Address(8));
-                uint8_t entry = objects::Load8(buffer.Address(0));
-                memory.Store32(frame + 88, target);
-                memory.Store8(frame + 80, entry);
-                // Note the target, which part of it, and when
-                if ((result & 0xFF) != 0)
-                {
-                    memory.Store32(data + 420, target);
-                    memory.Store8(data + 382, entry);
-                    memory.Store32(data + 620, memory.Load32(objects::TlsSlot(ctx, tls::kGameTimeGlobals) + 12));
-                }
-            }
+            Store32(data + 420, Load32(targetOut));
+            Store8(data + 382, Load8(partOut));
+            Store32(data + 620, Load32(TlsSlot(ctx, tls::kGameTimeGlobals) + 12));
         }
-        // 1: it has to be charged. A player's weapon always stays awake then
-        if (memory.Load16(definition + 1032) == 1 && memory.Load16(trigger + 6) == 1)
-        {
-            result = Call(ctx, base, sub_8234BB00, weapon);
-            if (result != kNone && memory.Load32(dataOf(result) + 380) != kNone && !wake())
-                return std::nullopt;
-        }
+        // It has to be charged: a player's weapon always stays awake then
+        if (Load16(definition + 1032) == 1 && kind == kIsCharged && IsPlayer(Call(ctx, base, unit_get_controlling_unit, weapon)))
+            Call(ctx, base, object_wake, weapon);
     }
-    // Anything that needs the weapon to do something
-    if ((flags & 415) != 0 && !wake())
-        return std::nullopt;
-    return result;
+    // While it sleeps it couldn't do what they want
+    if ((wishes & kWakes) != 0)
+        Call(ctx, base, object_wake, weapon);
+    return ctx.r3.u32;
 })

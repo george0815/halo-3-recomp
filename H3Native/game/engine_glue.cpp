@@ -12,6 +12,11 @@
 #include "guest_call.h"
 #include "objects/object_reads.h"
 #include "replace.h"
+#include "types/variables_levels.h"
+#include "types/variables_menus.h"
+#include "types/variables_network.h"
+#include "types/variables_program.h"
+#include "types/variables_sound.h"
 
 #include <cmath>
 #include <cstdint>
@@ -19,36 +24,37 @@
 #include <cstring>
 #include <optional>
 
-PPC_EXTERN_FUNC(sub_820800C8);  // large_memset
-PPC_EXTERN_FUNC(sub_820846A8);
-PPC_EXTERN_FUNC(sub_82086780);
-PPC_EXTERN_FUNC(sub_82095EA0);  // content_item_matches
-PPC_EXTERN_FUNC(sub_82098870);  // players_count_active
-PPC_EXTERN_FUNC(sub_8209C9F8);  // teams_are_enemies
-PPC_EXTERN_FUNC(sub_8209CA90);  // teams_are_allied
-PPC_EXTERN_FUNC(sub_8209CE30);  // physics_body_part_get_velocity
-PPC_EXTERN_FUNC(sub_820A2DC0);  // bitstream_write_finish
-PPC_EXTERN_FUNC(sub_820B3C10);
-PPC_EXTERN_FUNC(sub_820DCD10);  // record44_reset
-PPC_EXTERN_FUNC(sub_820E4140);
-PPC_EXTERN_FUNC(sub_820E8F68);  // sets the velocity of a part of a physics body
-PPC_EXTERN_FUNC(sub_820EA558);
-PPC_EXTERN_FUNC(sub_820EAA18);  // function_interpolate_linear
-PPC_EXTERN_FUNC(sub_820FA848);  // sound_release_permutation
-PPC_EXTERN_FUNC(sub_820FA928);  // cached_tag_resource_request
-PPC_EXTERN_FUNC(sub_82107D58);  // palette_copy_padded
-PPC_EXTERN_FUNC(sub_82120020);  // prop_reference_release_target
-PPC_EXTERN_FUNC(sub_82147618);  // device_begin_command_part
-PPC_EXTERN_FUNC(sub_8221C490);  // list_pair_first_get
-PPC_EXTERN_FUNC(sub_82221398);  // bitstream_write_bool
-PPC_EXTERN_FUNC(sub_8228E698);  // weapon_animation_start
-PPC_EXTERN_FUNC(sub_823559C8);  // unit_has_active_stimulus
-PPC_EXTERN_FUNC(sub_823EE168);
-PPC_EXTERN_FUNC(sub_824470D0);
+H3_GAME_FUNCTION(820800C8, large_memset);
+H3_GAME_FUNCTION(820846A8, lock_take);
+H3_GAME_FUNCTION(82086780, resource_get_piece);
+H3_GAME_FUNCTION(82095EA0, player_message_matches);
+H3_GAME_FUNCTION(82098870, players_count_active);
+H3_GAME_FUNCTION(8209C9F8, teams_are_enemies);
+H3_GAME_FUNCTION(8209CA90, teams_are_allied);
+H3_GAME_FUNCTION(8209CE30, physics_body_part_get_velocity);
+H3_GAME_FUNCTION(820A2DC0, bitstream_write_finish);
+H3_GAME_FUNCTION(820B3C10, actor_update_prop_importance);
+H3_GAME_FUNCTION(820DCD10, record44_reset);
+H3_GAME_FUNCTION(820E4140, object_get_function_value);
+H3_GAME_FUNCTION(820E8F68, body_part_set_speed);  // sets the velocity of a part of a physics body
+H3_GAME_FUNCTION(820EA558, tag_function_evaluate);
+H3_GAME_FUNCTION(820EAA18, function_interpolate_linear);
+H3_GAME_FUNCTION(820FA848, sound_release_permutation);
+H3_GAME_FUNCTION(820FA928, cached_tag_resource_request);
+H3_GAME_FUNCTION(82107D58, palette_copy_padded);
+H3_GAME_FUNCTION(82120020, prop_reference_release_target);
+H3_GAME_FUNCTION(82147618, device_begin_command_part);
+H3_GAME_FUNCTION(8221C490, list_pair_first_get);
+H3_GAME_FUNCTION(82221398, bitstream_write_bool);
+H3_GAME_FUNCTION(8228E698, weapon_animation_start);
+H3_GAME_FUNCTION(823559C8, unit_has_active_stimulus);
+H3_GAME_FUNCTION(823EE168, network_send_packet);
+H3_GAME_FUNCTION(824470D0, video_mode_get);
 
 // Shorter names for things that are used often in this file
 namespace
 {
+    using namespace h3::native::vars;
     namespace objects = h3::native::objects;
     namespace ppc = h3::native::cseries::ppc;
     namespace tls = h3::native::game::tls;
@@ -95,7 +101,7 @@ namespace
     void Store32(uint32_t address, uint32_t value) { h3::GuestRef<uint32_t>(address) = value; }
     void StoreFloat(uint32_t address, double value) { h3::GuestRef<float>(address) = float(value); }
 
-    constexpr uint32_t kPropRefs = 104, kPropRefSize = 60;
+    constexpr uint32_t kPropRefSize = 60;
 
     bool True(uint32_t result) { return (result & 0xFF) != 0; }
 
@@ -107,22 +113,23 @@ namespace
     }
 
     // A sound channel (192 bytes).
-    uint32_t SoundChannel(uint32_t handle) { return Element(Load32(0x827D1F0C), handle, 192); }
+    uint32_t SoundChannel(uint32_t handle) { return Element(Load32(kPlayedSounds), handle, 192); }
 }
 
-// Tells whether the menu may start its demo video when nobody touches the controller.
+// Is this a test version of the game in which one can't search for a match now? The menus take out the lines for it. The finished game
+// always gives 0.
+//   In:  nothing
 //   Out: r3 = 1 or 0
 // (name unconfirmed)
-H3_REPLACE_INT(820909D8, attract_mode_may_start, {
-    // The first flag has to be set, and one of the other two not
-    return Load8(0x828C48D8) != 0 && (Load32(0x82809CC8) == 0 || Load8(0x8272C4E3) == 0) ? 1u : 0u;
+H3_REPLACE_INT(820909D8, test_version_lacks_matchmaking, {
+    // It is a test version, and the server allows nothing, or the user hasn't agreed to its conditions yet
+    return Load8(kIsTestVersion) != 0 && (Load32(kTestVersionAllows) == 0 || Load8(kTestNoticeWasRead) == 0) ? 1u : 0u;
 })
 
 // Whether there is a network game whose consoles aren't in step yet (or not any more).
 //   Out: r3 = 1 or 0
 // (name unconfirmed)
 H3_REPLACE_INT(82098258, simulation_is_not_in_step, {
-    constexpr uint32_t kSimulation = 0x82808560;  // see types/network_names.h
     // It isn't there, or something went wrong
     if (Load8(kSimulation) == 0 || Load8(kSimulation + 3) != 0)
         return 0;
@@ -137,7 +144,7 @@ H3_REPLACE_INT(82098258, simulation_is_not_in_step, {
 H3_REPLACE_INT(821A8248, display_refresh_rate_get, {
     // Do the maths as the game's normal code does: keep very small numbers instead of making them 0
     ppc::FlushModeOff flushModeOff(ctx);
-    uint32_t mode = Call(ctx, base, sub_824470D0);
+    uint32_t mode = Call(ctx, base, video_mode_get);
     // Adding a half before the part after the point is cut off rounds to the nearest whole number
     int32_t rate = objects::TruncateToInt32(Single(Real(mode + 20) + Real(0x82022DC0)));
     return rate > 0 ? uint32_t(rate) : 60u;
@@ -149,8 +156,8 @@ H3_REPLACE_INT(821A8248, display_refresh_rate_get, {
 // (name unconfirmed)
 H3_REPLACE_INT(82088C60, tag_resource_data_get, {
     // Every thread has its own table, so that threads don't have to wait for each other
-    uint32_t tables = Load32(Load32(0x8274B8A0) + 175360 + 800 + 84);  // leads to what is known about the loaded file
-    uint32_t block = Load32(tables + objects::TlsSlot(ctx, 116) * 4);
+    uint32_t tables = Load32(Load32(kDataLoader) + 175360 + 800 + 84);  // leads to what is known about the loaded file
+    uint32_t block = Load32(tables + objects::TlsSlot(ctx, tls::kThreadIndex) * 4);
     // The lower 16 bits of the handle are the place in it
     return Load32(Load32(block + 12) + (Load32(ctx.r3.u32) & 0xFFFF) * 4);
 })
@@ -172,7 +179,7 @@ H3_REPLACE_FLOAT(820DE710, object_function_value_get, {
     // The function that is called writes the value to the stack
     GuestFrame buffer(ctx, base, 16);
     uint32_t active = buffer.Address(0), value = buffer.Address(4);
-    bool found = True(Call(ctx, base, sub_820E4140, ctx.r3.u32, ctx.r4.u32, ctx.r5.u32, value, active));
+    bool found = True(Call(ctx, base, object_get_function_value, ctx.r3.u32, ctx.r4.u32, ctx.r5.u32, value, active));
     // Not found: read the game's own 0.0
     return objects::LoadFloat(found ? value : kZero);
 })
@@ -188,7 +195,7 @@ H3_REPLACE_INT(821E5040, critical_section_scope_enter, {
     Store8(scope + 4, 0);
     // This waits until no other thread has it
     if (section != kNone)
-        Call(ctx, base, sub_820846A8, section);
+        Call(ctx, base, lock_take, section);
     // Now it is ours
     Store8(scope + 4, 1);
     return scope;
@@ -199,23 +206,23 @@ H3_REPLACE_INT(821E5040, critical_section_scope_enter, {
 // (name unconfirmed)
 H3_REPLACE_INT(82098818, game_has_several_coop_players, {
     // 1 is the campaign
-    if (Load32(objects::TlsSlot(ctx, 128) + 16) != 1)
+    if (Load32(objects::TlsSlot(ctx, tls::kGameGlobals) + 16) != 1)
         return 0;
-    return int32_t(Call(ctx, base, sub_82098870, 1u)) > 1 ? 1u : 0u;
+    return int32_t(Call(ctx, base, players_count_active)) > 1 ? 1u : 0u;
 })
 
-// Tells whether a player at this console is signed in with an account that can go online.
+// Tells whether a player at this console is a guest of somebody with an online account (guests may not store or share files).
 //   In:  r3 {+2 the controller}
 //   Out: r3 = 1 or 0
 // (name unconfirmed)
-H3_REPLACE_INT(8208A698, user_is_online_enabled, {
+H3_REPLACE_INT(8208A698, user_is_online_guest, {
     // There are four controllers
     int32_t controller = Short(ctx.r3.u32 + 2);
     if (controller < 0 || controller >= 4)
         return 0;
     // The first 16 bits of the account's number (XUID) say what kind it is: 9 in the lowest four bits is an online
-    // account
-    uint32_t xuid = Load16(0x82F284C8 + uint32_t(controller) * 392);
+    // account, and the bits 0xC0 are the number of the guest, 0 for the owner of the account
+    uint32_t xuid = Load16(kOwnUserAccounts + uint32_t(controller) * 392);
     return (xuid & 0xF) == 9 && (xuid & 0xC0) != 0 ? 1u : 0u;
 })
 
@@ -242,8 +249,8 @@ H3_REPLACE_FLOAT(820EA4F8, function_evaluate, {
     if (Load32(function + 12) == 0 || int32_t(Load32(function)) <= 0)
         return objects::LoadFloat(kZero);
     // Two steps; both leave their answer in f1, where the next one finds it
-    Call(ctx, base, sub_820EA558, function);
-    Call(ctx, base, sub_820EAA18, function);
+    Call(ctx, base, tag_function_evaluate, function);
+    Call(ctx, base, function_interpolate_linear, function);
     return float(ctx.f1.f64);
 })
 
@@ -258,11 +265,11 @@ H3_REPLACE_INT(820ED738, object_play_animation, {
     // Fill in a request on the stack: start with an empty one, then the animation, the options and the graph
     GuestFrame buffer(ctx, base, 96);
     uint32_t request = buffer.Address(0);
-    Call(ctx, base, sub_820DCD10, request);
+    Call(ctx, base, record44_reset, request);
     Store32(request + 8, animation);
     Store16(request + 12, options);
     Store32(request, Load32(state + 124));
-    return Call(ctx, base, sub_8228E698, state, channel, request);
+    return Call(ctx, base, weapon_animation_start, state, channel, request);
 })
 
 // Sets up a sound channel (one of the places that can each play one sound) for a new sound.
@@ -272,7 +279,7 @@ H3_REPLACE_INT(820ED738, object_play_animation, {
 H3_REPLACE_INT(820FA7E8, sound_channel_start, {
     uint32_t channel = SoundChannel(ctx.r3.u32), kind = ctx.r4.u32, a = ctx.r5.u32, b = ctx.r6.u32, c = ctx.r7.u32;
     // Free what it played before
-    uint32_t result = Call(ctx, base, sub_820FA848, channel);
+    uint32_t result = Call(ctx, base, sound_release_permutation, channel);
     // Then write what the new sound needs
     Store32(channel + 12, kind);
     Store8(channel + 164, a);
@@ -288,7 +295,7 @@ H3_REPLACE_INT(820FA7E8, sound_channel_start, {
 H3_REPLACE_INT(820C1570, actor_unit_is_busy, {
     // An actor without a body isn't busy
     uint32_t unit = Load32(TlsElement(ctx, tls::kActors, ctx.r3.u32, kActorSize) + 20);
-    return unit != kNone && True(Call(ctx, base, sub_823559C8, unit)) ? 1u : 0u;
+    return unit != kNone && True(Call(ctx, base, unit_has_active_stimulus, unit)) ? 1u : 0u;
 })
 
 // Makes a part of a physics body faster or slower: adds to the velocity it has now.
@@ -302,14 +309,14 @@ H3_REPLACE_INT(820EC098, physics_body_part_add_velocity, {
     // Get the present velocity into a place on the stack
     GuestFrame buffer(ctx, base, 32);
     uint32_t velocity = buffer.Address(0);
-    uint32_t body = Call(ctx, base, sub_8209CE30, ctx.r3.u32, ctx.r4.u32, velocity);
+    uint32_t body = Call(ctx, base, physics_body_part_get_velocity, ctx.r3.u32, ctx.r4.u32, velocity);
     // Add to it, for x, y and z
     for (uint32_t i = 0; i < 12; i += 4)
         StoreFloat(velocity + i, Single(Real(offset + i) + Real(velocity + i)));
     // Call the next one by hand: it also uses r4, which still has what the call above left in it
     ctx.r3.u64 = body;
     ctx.r5.u64 = velocity;
-    Call(ctx, base, sub_820E8F68);  // sets the velocity, unless the body is fixed; r4 as sub_8209CE30 leaves it
+    Call(ctx, base, body_part_set_speed);  // sets the velocity, unless the body is fixed; r4 as sub_8209CE30 leaves it
     return ctx.r3.u32;
 })
 
@@ -318,7 +325,7 @@ H3_REPLACE_INT(820EC098, physics_body_part_add_velocity, {
 //   Out: r3 = 1 or 0
 // (name unconfirmed: "audible" is a guess)
 H3_REPLACE_INT(8213ADB8, sound_channel_is_audible, {
-    return True(Call(ctx, base, sub_820FA928, SoundChannel(ctx.r3.u32))) ? 1u : 0u;
+    return True(Call(ctx, base, cached_tag_resource_request, SoundChannel(ctx.r3.u32))) ? 1u : 0u;
 })
 
 // Copies the matrices that bend a model's surface along with its bones to where the graphics code reads them.
@@ -329,10 +336,10 @@ H3_REPLACE_INT(8210ECF8, skinning_matrices_set, {
     constexpr uint32_t kMatrices = 0x82804480;  // room for node matrices
     // Copy the ones we have
     uint32_t count = ctx.r4.u32;
-    Call(ctx, base, sub_82107D58, ctx.r3.u32, count, kMatrices);
+    Call(ctx, base, palette_copy_padded, ctx.r3.u32, count, kMatrices);
     // Make the rest 0, so that nothing of an earlier model is left
     if (count != 255)
-        Call(ctx, base, sub_820800C8, kMatrices + count * 32, 0u, (255 - count) * 32);
+        Call(ctx, base, large_memset, kMatrices + count * 32, 0u, (255 - count) * 32);
     return kMatrices;
 })
 
@@ -347,7 +354,7 @@ H3_REPLACE_INT(82086A60, async_result_get, {
     {
         // The function writes the result to the stack and says where it is
         GuestFrame buffer(ctx, base, 32);
-        uint32_t result = Call(ctx, base, sub_82086780, buffer.Address(0), task);
+        uint32_t result = Call(ctx, base, resource_get_piece, buffer.Address(0), task);
         low = Load32(result);
         high = Load32(result + 4);
     }
@@ -363,7 +370,7 @@ H3_REPLACE_INT(82086A60, async_result_get, {
 H3_REPLACE_INT(8209C990, teams_are_friendly, {
     // (These two are teams, not objects)
     uint32_t object = ctx.r3.u32, other = ctx.r4.u32;
-    return !True(Call(ctx, base, sub_8209C9F8, object, other)) || True(Call(ctx, base, sub_8209CA90, object, other)) ? 1u : 0u;
+    return !True(Call(ctx, base, teams_are_enemies, object, other)) || True(Call(ctx, base, teams_are_allied, object, other)) ? 1u : 0u;
 })
 
 // Gives an actor a new target.
@@ -377,9 +384,9 @@ H3_REPLACE_INT(820B4F08, actor_set_target, {
     Store32(data + 1196, target);
     // Tell sub_820B3C10 about both, if there are any
     if (old != kNone)
-        result = Call(ctx, base, sub_820B3C10, actor, old, kNone);
+        result = Call(ctx, base, actor_update_prop_importance, actor, old);
     if (target != kNone)
-        result = Call(ctx, base, sub_820B3C10, actor, Load32(data + 1196), kNone);
+        result = Call(ctx, base, actor_update_prop_importance, actor, Load32(data + 1196));
     return result;
 })
 
@@ -388,14 +395,14 @@ H3_REPLACE_INT(820B4F08, actor_set_target, {
 //   Out: r3 = sub_820B3C10's answer
 // (name unconfirmed)
 H3_REPLACE_INT(820C7FD0, prop_ref_clear, {
-    uint32_t actor = ctx.r3.u32, handle = ctx.r4.u32, reference = TlsElement(ctx, kPropRefs, handle, kPropRefSize);
+    uint32_t actor = ctx.r3.u32, handle = ctx.r4.u32, reference = TlsElement(ctx, tls::kPropReferences, handle, kPropRefSize);
     // Give back its own memory of the thing (+20)
     if (Load32(reference + 20) != kNone)
-        Call(ctx, base, sub_82120020, Load32(reference + 20));
+        Call(ctx, base, prop_reference_release_target, Load32(reference + 20));
     // Then make it worth nothing: weight 0.0, and not known at all
     Store32(reference + 24, Load32(kZero));
     Store8(reference + 28, 0);
-    return Call(ctx, base, sub_820B3C10, actor, handle, kNone);
+    return Call(ctx, base, actor_update_prop_importance, actor, handle);
 })
 
 // Finishes the network message that was being written, and sends it.
@@ -408,10 +415,10 @@ H3_REPLACE_INT(82126AC8, simulation_view_flush, {
     if (Load8(view + 20) == 0)
         return view;
     // A 0 bit marks the end of the message; then fill up the last byte
-    uint32_t stream = Call(ctx, base, sub_82221398, message, 0u);
-    Call(ctx, base, sub_820A2DC0, stream, 0u);
+    uint32_t stream = Call(ctx, base, bitstream_write_bool, message, 0u);
+    Call(ctx, base, bitstream_write_finish, stream);
     // Send it over the connection at +8
-    uint32_t result = Call(ctx, base, sub_823EE168, Load32(view + 8), message, view + 1560, 0u);
+    uint32_t result = Call(ctx, base, network_send_packet, Load32(view + 8), message, view + 1560);
     Store8(view + 20, 0);
     return result;
 })
@@ -426,7 +433,7 @@ H3_REPLACE_INT(8213D510, sound_is_spatial, {
         return 1;
     // Otherwise the class of the sound (68 bytes each, in the sound classes tag) decides
     int32_t kind = Short(objects::RawTagAddress(ctx.r4.u32) + 12);
-    return (Load32(Load32(Load32(0x827E3640) + 16) + uint32_t(kind * 68)) & 0x10) != 0 ? 0u : 1u;
+    return (Load32(Load32(Load32(kSoundTags) + 16) + uint32_t(kind * 68)) & 0x10) != 0 ? 0u : 1u;
 })
 
 // Tells the GPU, through the list of commands it reads, to change bits 12 and 13 of its register 0x0F01.
@@ -440,7 +447,7 @@ H3_REPLACE_INT(82195710, d3d_set_event_kind, {
     Store32(device + 10916, (Load32(device + 10916) & ~0x3000u) | (ctx.r4.u32 << 12 & 0x3000));
     // No room: send off what is there and go on in new memory
     if (cursor > Load32(device + 56))
-        cursor = Call(ctx, base, sub_82147618, device);
+        cursor = Call(ctx, base, device_begin_command_part, device);
     // Two commands of two words each: which register, and its new value. 1480 is register 0x05C8, 3841 is 0x0F01
     Store32(cursor + 4, 1480);
     Store32(cursor + 8, 0x20000);
@@ -462,7 +469,7 @@ H3_REPLACE_INT(820866C8, cluster_part_is_resident, {
     // Flag 1 says that it has a resource
     if ((Load16(part + 32) & 1) == 0)
         return 0;
-    return Call(ctx, base, sub_8221C490, Load32(query + 24), Short(part + 34)) != kNone ? 1u : 0u;
+    return Call(ctx, base, list_pair_first_get, Load32(query + 24), Short(part + 34)) != kNone ? 1u : 0u;
 })
 
 // Tells whether nothing speaks against pausing: no game is running, or nothing waits to be done.
@@ -470,20 +477,20 @@ H3_REPLACE_INT(820866C8, cluster_part_is_resident, {
 // (name unconfirmed)
 H3_REPLACE_INT(8208CC70, game_may_pause, {
     // No game is running
-    if (!GameIsRunning(objects::TlsSlot(ctx, 128)))
+    if (!GameIsRunning(objects::TlsSlot(ctx, tls::kGameGlobals)))
         return 1;
-    return Load32(Load32(0x83142B28) + 8) == 0 ? 1u : 0u;
+    return Load32(Load32(kMenuMessagesFirst) + 8) == 0 ? 1u : 0u;
 })
 
-// Finds a saved film in a list of 32.
-//   In:  r3 the list (1060 bytes each); r4 to r6 what sub_82095EA0 compares with
+// Finds a message among the 32 that are shown to the players or wait for that ("the host has left", say).
+//   In:  r3 the list (1060 bytes each); r4 the user, or 255 for all; r5 which message; r6 its name, or 0
 //   Out: r3 = the entry's address, or 0
 // (name unconfirmed)
-H3_REPLACE_INT(82095E28, saved_film_find, {
-    uint32_t films = ctx.r3.u32, a = ctx.r4.u32, b = ctx.r5.u32, c = ctx.r6.u32;
+H3_REPLACE_INT(82095E28, player_message_find, {
+    uint32_t messages = ctx.r3.u32, a = ctx.r4.u32, b = ctx.r5.u32, c = ctx.r6.u32;
     // Ask about one after the other, and stop at the first that fits
-    for (uint32_t film = films; film < films + 32 * 1060; film += 1060)
-        if (True(Call(ctx, base, sub_82095EA0, film, a, b, c)))
-            return film;
+    for (uint32_t message = messages; message < messages + 32 * 1060; message += 1060)
+        if (True(Call(ctx, base, player_message_matches, message, a, b, c)))
+            return message;
     return 0;
 })

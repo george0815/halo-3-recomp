@@ -11,50 +11,46 @@
 #include "guest_call.h"
 #include "objects/object_reads.h"
 #include "replace.h"
+#include "types/character_names.h"
+#include "types/variables_ai.h"
 
 #include <cstdint>
-#include <optional>
 
-PPC_EXTERN_FUNC(sub_82528238);  // creature_second_list_iterator_next
-PPC_EXTERN_FUNC(sub_820B16F8);  // actor_is_deaf
-PPC_EXTERN_FUNC(sub_820B17B8);  // actor_can_hear_sound
+H3_GAME_FUNCTION(820B16F8, actor_is_deaf);
+H3_GAME_FUNCTION(820B17B8, actor_can_hear_sound);
+H3_GAME_FUNCTION(82528238, creature_second_list_iterator_next);
 
 namespace
 {
+    using namespace h3::native::vars;
     namespace objects = h3::native::objects;
-    namespace tls = h3::native::game::tls;
-    using h3::native::Call;
-    using objects::kNone;
     using objects::Load16;
     using objects::Load32;
     using objects::Load8;
     using objects::LoadS16;
-    using objects::LoadS8;
     using objects::ObjectData;
+    namespace characters = h3::native::characters;  // the kinds of characters
+    namespace tls = h3::native::game::tls;
+    using objects::LoadS8;
+    using objects::kNone;
+    using h3::native::Call;
 
     constexpr uint32_t kTlsPropStates = 360;  // 256-byte elements
     constexpr uint32_t kTlsSwarmUnits = 292;  // 52-byte elements (name unconfirmed)
     constexpr uint32_t kActorUnit = 20;
     constexpr uint32_t kUnitTypes = 0x1003;  // biped, vehicle, giant
-    constexpr uint32_t kMaxChain = 4096;
 
     uint32_t Actor(const PPCContext& ctx, uint32_t actor) { return objects::DataArrayElement(ctx, tls::kActors, actor, 2700); }
     uint32_t Prop(const PPCContext& ctx, uint32_t prop) { return objects::DataArrayElement(ctx, tls::kProps, prop, 196); }
     uint32_t PropState(const PPCContext& ctx, uint32_t state) { return objects::DataArrayElement(ctx, kTlsPropStates, state, 256); }
 
-    // Whether the outermost object (go up until there is none above) has one of two flags. No value when the way up
-    // doesn't end
-    std::optional<bool> RootIsExcluded(const PPCContext& ctx, uint32_t object)
+    // Whether the outermost object (go up until there is none above) has one of two flags
+    bool RootIsExcluded(const PPCContext& ctx, uint32_t object)
     {
-        uint32_t root = kNone;
         // Go up from parent to parent, to the object that isn't attached to anything
-        for (uint32_t steps = 0; object != kNone; steps++)
-        {
-            if (steps > kMaxChain)
-                return std::nullopt;
+        uint32_t root = kNone;
+        for (; object != kNone; object = Load32(ObjectData(ctx, object) + 16))
             root = object;
-            object = Load32(ObjectData(ctx, object) + 16);
-        }
         return (Load32(ObjectData(ctx, root) + 4) & (1u << 18 | 1u << 7)) != 0;
     }
 
@@ -82,12 +78,7 @@ H3_REPLACE_INT(820ADB80, actor_has_free_unit, {
     uint32_t actor = Actor(ctx, ctx.r3.u32), unit = Load32(actor + kActorUnit), swarm = Load32(actor + 24);
     // One body: look at that
     if (unit != kNone)
-    {
-        std::optional<bool> excluded = RootIsExcluded(ctx, unit);
-        if (!excluded)
-            return std::nullopt;
-        return *excluded ? 0u : 1u;
-    }
+        return RootIsExcluded(ctx, unit) ? 0u : 1u;
     // No body at all
     if (swarm == kNone)
         return 0;
@@ -96,15 +87,9 @@ H3_REPLACE_INT(820ADB80, actor_has_free_unit, {
     uint32_t iterator = frame.Address(0);
     h3::GuestRef<uint32_t>(iterator) = Load32(objects::DataArrayElement(ctx, kTlsSwarmUnits, swarm, 52) + 24);
     h3::GuestRef<uint32_t>(iterator + 4) = kNone;
-    for (uint32_t steps = 0; Call(ctx, base, sub_82528238, iterator) != 0; steps++)
-    {
-        // Is this member one of those that don't count?
-        std::optional<bool> excluded = RootIsExcluded(ctx, Load32(iterator + 4));
-        if (!excluded || steps > kMaxChain)
-            return std::nullopt;
-        if (!*excluded)
+    while (Call(ctx, base, creature_second_list_iterator_next, iterator) != 0)
+        if (!RootIsExcluded(ctx, Load32(iterator + 4)))
             return 1;
-    }
     return 0;
 })
 
@@ -156,10 +141,9 @@ H3_REPLACE_INT(820AE5E0, actor_find_behavior_depth, {
 //   Out: r3 = 1 or 0
 // (name unconfirmed)
 H3_REPLACE_INT(820AF7D0, prop_reference_is_relevant, {
-    constexpr uint32_t kStates = 0x8272D2B8;  // how much each state matters, 16 bytes for each
     uint32_t prop = Prop(ctx, Load32(ctx.r3.u32 + 12));
     // A table (16 bytes for each state) says how much it matters
-    uint32_t state = kStates + uint32_t(int32_t(LoadS8(ctx.r3.u32 + 2))) * 16;
+    uint32_t state = kKnowledgeKinds + uint32_t(int32_t(LoadS8(ctx.r3.u32 + 2))) * 16;
     // Only kind 1 can be left out
     if (Load16(prop + 4) != 1)
         return 1;
@@ -190,7 +174,7 @@ H3_REPLACE_INT(820AFA48, prop_reference_is_visible_target, {
         return 1;
     uint32_t actor = Actor(ctx, handle);
     // Not those of type 15, nor those inside a vehicle, unless they use its gun
-    return Load16(actor + 4) != 15 && (Load8(actor + 900) == 0 || Load8(actor + 901) != 0) ? 1u : 0u;
+    return Load16(actor + 4) != characters::kMountedWeapon && (Load8(actor + 900) == 0 || Load8(actor + 901) != 0) ? 1u : 0u;
 })
 
 // Gives the part of the tracking record about how well somebody can be seen (from +116).
@@ -228,7 +212,7 @@ H3_REPLACE_INT(820B15B0, actor_can_hear_object, {
     if ((objects::ShiftBit(Load8(objects::ObjectHeader(ctx, object) + 3)) & kUnitTypes) == 0)
         object = kNone;
     h3::native::GuestFrame frame(ctx, base, 64);
-    if ((Call(ctx, base, sub_820B16F8, actor) & 0xFF) != 0 || object == kNone)
+    if ((Call(ctx, base, actor_is_deaf, actor) & 0xFF) != 0 || object == kNone)
         return 0;
     uint32_t data = ObjectData(ctx, object), owner = Load32(data + 364), parent = Load32(data + 16);
     // Those of type 15 are never heard
@@ -240,5 +224,5 @@ H3_REPLACE_INT(820B15B0, actor_can_hear_object, {
     // Its definition says how loud it is
     uint32_t volume = Load16(objects::RawTagAddress(objects::ObjectDefinition(ctx, object)) + 254);
     ctx.f1.f64 = 1.0;
-    return Call(ctx, base, sub_820B17B8, actor, listener, position, cluster, volume, 1u, last);
+    return Call(ctx, base, actor_can_hear_sound, actor, listener, position, cluster, volume, 1u, last);
 })

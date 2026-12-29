@@ -6,24 +6,27 @@
 #include "guest_call.h"
 #include "objects/object_reads.h"
 #include "replace.h"
+#include "types/motor_names.h"
+#include "types/variables_matches.h"
 
 #include <cmath>
 #include <cstdint>
-#include <optional>
+#include <initializer_list>
 
-PPC_EXTERN_FUNC(sub_8209B148);  // acos: arc cosine
-PPC_EXTERN_FUNC(sub_820A05D8);  // object_find_active_slot
+H3_GAME_FUNCTION(8209B148, game_acos);  // acos: arc cosine
+H3_GAME_FUNCTION(820A05D8, weapon_any_trigger_is_held);
 
 namespace
 {
+    using namespace h3::native::vars;
     namespace objects = h3::native::objects;
-    namespace ppc = h3::native::cseries::ppc;
-    namespace tls = h3::native::game::tls;
-    using h3::native::Call;
     using objects::Load16;
     using objects::Load32;
     using objects::Load8;
     using objects::Single;
+    namespace ppc = h3::native::cseries::ppc;
+    namespace tls = h3::native::game::tls;
+    using h3::native::Call;
 
     constexpr uint32_t kNone = 0xFFFFFFFF;
 
@@ -38,15 +41,15 @@ namespace
         return Load32(Load32(objects::TlsSlot(ctx, tls::kObjects) + 68) + ((object << 4) & 0x000FFFF0) + 12);
     }
 
-    // Whether one of the object's four animation channels (28 bytes at s16
-    // +354: tag +0, name +4, graph +8, byte +26 active) plays the name.
-    bool ChannelPlays(const PPCContext& ctx, uint32_t object, uint32_t name)
+    // Whether the unit does something with one of the four parts of its body that can act by themselves (28 bytes each, at the 2 bytes
+    // +354 of its data say where they begin: {.., +4 the action, one of h3::native::actions, .., +26 (byte) 1 while it does it}).
+    bool DoesAction(const PPCContext& ctx, uint32_t object, uint32_t action)
     {
-        // A unit has four extra animations beside the main one. A channel plays when it has a graph and an animation
+        // Each part has a channel for an animation of its own, beside the one of the whole body
         uint32_t data = ObjectData(ctx, object), channel = data + uint32_t(Short(data + 354));
         for (uint32_t i = 0; i < 4; i++, channel += 28)
             if (channel != 0 && Load32(channel) != kNone && Load32(channel + 8) != kNone && Load8(channel + 26) != 0
-                && Load32(channel + 4) == name)
+                && Load32(channel + 4) == action)
                 return true;
         return false;
     }
@@ -85,21 +88,25 @@ H3_REPLACE_FLOAT(820A00B0, vector3d_angle_between, {
     // The dot product is the cosine of the angle. Rounding can take it a little past 1, so limit it
     double dot = Single(Real(a) * Real(b) + Single(Real(a + 8) * Real(b + 8) + Single(Real(a + 4) * Real(b + 4))));
     ctx.f1.f64 = !(dot > -1.0) ? -1.0 : dot < 1.0 ? dot : std::isnan(dot) ? dot : 1.0;
-    Call(ctx, base, sub_8209B148, a);
+    Call(ctx, base, game_acos);
     return float(ctx.f1.f64);
 })
 
-// Whether one of an object's four extra animations has a certain name. See ChannelPlays above.
-//   In:  r3 object; r4 the name (a string id)
+// Does a unit do a certain action now, such as reloading or throwing a grenade? See DoesAction above.
+//   In:  r3 the unit; r4 the action, one of h3::native::actions
 //   Out: r3 = 1 or 0
 // (name unconfirmed)
-H3_REPLACE_INT(820A0538, unit_state_animation_is, { return ChannelPlays(ctx, ctx.r3.u32, ctx.r4.u32) ? 1u : 0u; })
+H3_REPLACE_INT(820A0538, unit_does_action, { return DoesAction(ctx, ctx.r3.u32, ctx.r4.u32) ? 1u : 0u; })
 
 // Whether a player can look through the scope (or their binoculars) now. The game asks this before it changes the zoom.
 //   In:  r3 the player's unit
 //   Out: r3 = 1 or 0
 // (name unconfirmed)
 H3_REPLACE_INT(820A0328, unit_can_zoom, {
+    constexpr uint32_t kBusy[] = { h3::native::actions::kMeleeAi, h3::native::actions::kMeleePlayer, h3::native::actions::kGrenade,
+        h3::native::actions::kEquipment, h3::native::actions::kPrimaryWeaponSwitch, h3::native::actions::kSecondaryWeaponSwitch,
+        h3::native::actions::kPrimaryWeaponPrimaryReload, h3::native::actions::kPrimaryWeaponSecondaryReload,
+        h3::native::actions::kSecondaryWeaponPrimaryReload, h3::native::actions::kSecondaryWeaponSecondaryReload };
     uint32_t unit = ctx.r3.u32, data = ObjectData(ctx, unit);
     // No player controls it
     if (Load32(data + 380) == kNone)
@@ -114,16 +121,16 @@ H3_REPLACE_INT(820A0328, unit_can_zoom, {
             return 0;
     }
     else
-        // On foot: not while the whole body does something else: dives aside, is stunned, sniffs, warns others..
-        for (uint32_t name : { 43u, 60u, 56u, 57u, 54u, 55u, 61u, 62u, 63u, 64u })
-            if (ChannelPlays(ctx, unit, name))
+        // On foot: not while they hit somebody, throw a grenade, use equipment, change the weapon or reload
+        for (uint32_t action : kBusy)
+            if (DoesAction(ctx, unit, action))
                 return 0;
     // And not while a weapon in the right or left hand is busy, for example reloading
     for (uint32_t i = 0; i < 2; i++)
     {
         int32_t slot = Byte(data + 602 + i);
         uint32_t weapon = slot == -1 ? kNone : Load32(data + uint32_t(slot + 152) * 4);
-        if (weapon != kNone && (Call(ctx, base, sub_820A05D8, weapon, kNone, 0u) & 0xFF) != 0)
+        if (weapon != kNone && (Call(ctx, base, weapon_any_trigger_is_held, weapon, kNone, 0u) & 0xFF) != 0)
             return 0;
     }
     return 1;
@@ -134,9 +141,8 @@ H3_REPLACE_INT(820A0328, unit_can_zoom, {
 //   Out: r3 = the address of its table of functions, or 0 outside multiplayer
 // (name unconfirmed)
 H3_REPLACE_INT(820A0A10, multiplayer_engine_get, {
-    constexpr uint32_t kNames = 0x827C5F00;  // the kinds of multiplayer games: for each, where its functions are
-    int32_t state = int32_t(Load32(objects::TlsSlot(ctx, 100) + 81228));
-    return state >= 1 && state <= 10 ? Load32(kNames + uint32_t(state) * 4) : 0u;
+    int32_t state = int32_t(Load32(objects::TlsSlot(ctx, tls::kGameEngineGlobals) + 81228));
+    return state >= 1 && state <= 10 ? Load32(kGameEngines + uint32_t(state) * 4) : 0u;
 })
 
 // Whether what the game helps a player to aim at makes sense. See AimAssistIsValid above.
@@ -155,9 +161,7 @@ H3_REPLACE_INT(820A3830, aim_assist_is_valid, { return AimAssistIsValid(ctx.r3.u
 // (name unconfirmed)
 H3_REPLACE_INT(820A33D8, player_action_is_valid, {
     uint32_t action = ctx.r3.u32;
-    // The original would read from address 0 here: let it
-    if (action == 0)
-        return std::nullopt;  // the original reads through null
+
     int32_t kind = int32_t(Load32(action));
     uint32_t player = Load8(action + 4), event = Load16(action + 64);
     // Kind 1 is for one of the 16 players, kind 0 for nobody (255)

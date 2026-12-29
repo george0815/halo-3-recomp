@@ -12,7 +12,7 @@
 #include "replace.h"
 #include "tags/tag_cache.h"
 
-PPC_EXTERN_FUNC(sub_820C0AA8);  // projectile_get_ai_velocity_scale
+H3_GAME_FUNCTION(820C0AA8, projectile_get_ai_velocity_scale);
 
 namespace
 {
@@ -70,7 +70,7 @@ H3_REPLACE_FLOAT(82340AB8, projectile_get_travel_time, {
     if (!tag)
         return std::nullopt;
     float distance = float(ctx.f1.f64);
-    h3::native::Call(ctx, base, sub_820C0AA8, ctx.r3.u32);
+    h3::native::Call(ctx, base, projectile_get_ai_velocity_scale, ctx.r3.u32);
     float speed = float(ctx.f1.f64) * tag->projectile.initial_velocity;
     float zero = objects::LoadFloat(kRealZero);
     // Dividing by 0 isn't possible

@@ -7,39 +7,59 @@
 
 #ifdef H3_HAVE_TAG_LAYOUTS
 
-#include "cseries/store_overlay.h"
+#include "cseries/ppc_float.h"
+#include "cseries/vectors.h"
 #include "game/game_state_layout.h"
-#include "guest_call.h"
-#include "objects/object_reads.h"
+#include "objects/call_helpers.h"
 #include "replace.h"
 #include "types/string_names.h"
+#include "types/variables_levels.h"
+#include "types/variables_objects.h"
 
 #include <cmath>
 #include <cstdint>
 #include <cstring>
-#include <optional>
+#include <initializer_list>
 
 namespace names = h3::native::names;  // the game's own names for parts, animations and values
 
-PPC_EXTERN_FUNC(sub_8210DF38);  // object_group_index_get
-PPC_EXTERN_FUNC(sub_820DA2E8);  // unit_get_boost: object real getter
-PPC_EXTERN_FUNC(sub_8209A080);  // object_get_origin
-PPC_EXTERN_FUNC(sub_820EBA28);  // object_get_timer_fraction_remaining
+H3_GAME_FUNCTION(8209A080, object_get_origin);
+H3_GAME_FUNCTION(8209A2C8, object_find_seat_value);
+H3_GAME_FUNCTION(820ADE58, matrix4x3_transform_point);
+H3_GAME_FUNCTION(820C7F60, object_or_parent_is_hidden);
+H3_GAME_FUNCTION(820DA2E8, unit_get_boost);
+H3_GAME_FUNCTION(820E3938, object_saved_flags_get);
+H3_GAME_FUNCTION(820E8850, animation_table_find);
+H3_GAME_FUNCTION(820EBA28, object_get_timer_fraction_remaining);
+H3_GAME_FUNCTION(820ED230, object_is_in_boarding_mode);
+H3_GAME_FUNCTION(8210AB90, biped_get_collision_pill);
+H3_GAME_FUNCTION(8210DF38, object_group_index_get);
+H3_GAME_FUNCTION(82261D50, object_collect_unit_tree);
+H3_GAME_FUNCTION(82327B38, unit_seat_test_flag);
+H3_GAME_FUNCTION(82367060, vehicle_get_steering_from_body);
+H3_GAME_FUNCTION(8258E5C0, memory_fill);
 
 namespace
 {
-    namespace objects = h3::native::objects;
-    namespace tls = h3::native::game::tls;
-    using h3::native::GuestStores;
-    using h3::native::Run;
+    using namespace h3::native;
+    using namespace h3::native::objects::call_helpers;
+    using objects::Load16;
+    using objects::Load32;
+    using objects::Load8;
+    using objects::LoadS16;
+    using objects::ObjectHeader;
+    using objects::RawTagAddress;
     using objects::Single;
+    using objects::TlsSlot;
+    using objects::LoadS8;
+    using objects::ShiftBit;
+    namespace ppc = cseries::ppc;
+    using namespace h3::native::vars;
+    using namespace cseries::vectors;
+    namespace tls = h3::native::game::tls;
 
     // H3_CHECK_NATIVE watches output bytes only at plausible addresses.
-    constexpr uint32_t kLowestGuestAddress = 0x10000;
 
-    constexpr uint32_t kRealZero = 0x8202251C;  // 0.0
-    constexpr uint32_t kRealOne = 0x820221FC;  // 1.0
-    constexpr uint32_t kRealTenThousandth = 0x8202490C;  // 0.0001
     constexpr uint32_t kRealNineTenths = 0x820265BC;  // 0.9
     constexpr uint32_t kRealThousandth = 0x8203AA78;  // 0.001
     constexpr uint32_t kRealTwentieth = 0x82022838;  // 0.05
@@ -47,69 +67,39 @@ namespace
     constexpr uint32_t kRealFifteenHundredths = 0x8202B10C;  // 0.15
     constexpr uint32_t kRealTwentyThirds = 0x82058718;  // 6.666667
 
-    constexpr uint32_t kGlobalGameGlobals = 0x827CF604;  // the game's globals: values that count for the whole game
-    constexpr uint32_t kGlobalScenario = 0x827CFF08;  // the level's definition (the "scenario")
-
     // Object types 0, 1 and 12 are the units: bipeds, vehicles and probably giants. One bit for each type:
     // 1 + 2 + 4096 = 4099
     constexpr uint32_t kUnitTypeMask = 4099;
 
     uint32_t DefinitionTag(const PPCContext& ctx, uint32_t object)
     {
-        return objects::RawTagAddress(objects::Load32(objects::ObjectData(ctx, object)));
+        return RawTagAddress(Load32(objects::ObjectData(ctx, object)));
     }
-
-    // Reads a float from the game's memory
-    double Real(uint32_t address) { return double(objects::LoadFloat(address)); }
 
     double Double(uint32_t address)
     {
-        uint64_t bits = (uint64_t(objects::Load32(address)) << 32) | objects::Load32(address + 4);
+        uint64_t bits = (uint64_t(Load32(address)) << 32) | Load32(address + 4);
         double value;
         std::memcpy(&value, &bits, sizeof(value));
         return value;
-    }
-
-    void WatchOut(GuestStores& stores, Run run, uint32_t address, uint32_t size)
-    {
-        if (run == Run::Check && address >= kLowestGuestAddress)
-            stores.Watch(address, size);
-    }
-
-    // Whether an object is hidden, or one that it is on. No value for a list that is too long
-    std::optional<bool> HiddenWithParents(const PPCContext& ctx, uint32_t object)
-    {
-        for (int i = 0; i < 65536; i++)
-        {
-            uint32_t header = objects::ObjectHeader(ctx, object);
-            uint32_t data = objects::Load32(header + 12);
-            // This one is hidden
-            if ((objects::Load8(header + 2) & 0x10) || (objects::Load32(data + 4) & 1))
-                return true;
-            // Go on with what it is attached to
-            object = objects::Load32(data + 16);
-            if (object == objects::kNone)
-                return false;
-        }
-        return std::nullopt;
     }
 
     // How an object is to be drawn, a bit for each thing: 1 hidden, 2 to 8 and up: about its shadow, its light
     // and the like. Some only count for some types (32 bipeds, 64 crates, 128 scenery)
     uint32_t RenderFlags(const PPCContext& ctx, uint32_t object)
     {
-        uint32_t header = objects::ObjectHeader(ctx, object);
-        uint32_t data = objects::Load32(header + 12);
-        int32_t type = objects::LoadS8(data + 154);
-        uint32_t word4 = objects::Load32(data + 4), word172 = objects::Load32(data + 172);
+        uint32_t header = ObjectHeader(ctx, object);
+        uint32_t data = Load32(header + 12);
+        int32_t type = LoadS8(data + 154);
+        uint32_t word4 = Load32(data + 4), word172 = Load32(data + 172);
         // 1: it is hidden (>> 20 & 1 asks for bit 20, and so on: each of the object's flags is one bit)
-        uint32_t flags = ((objects::Load8(header + 2) & 0x10) || (word4 & 1)) ? 1 : 0;
+        uint32_t flags = ((Load8(header + 2) & 0x10) || (word4 & 1)) ? 1 : 0;
         // The other bits, one after another. Two of them say "not": the bit is on when the object's flag is off
         if ((word4 >> 20) & 1)
             flags |= 2;
         if (((word4 >> 22) & 1) == 0)
             flags |= 4;
-        if (objects::Load8(data + 187) & 4)
+        if (Load8(data + 187) & 4)
             flags |= 8;
         if ((word172 >> 21) & 1)
             flags |= 256;
@@ -118,13 +108,13 @@ namespace
         if (((word4 >> 31) & 1) == 0)
             flags |= 16;
         // Some only exist for one type: a dead biped...
-        if (type == 0 && ((objects::Load32(data + 276) >> 2) & 1))
+        if (type == 0 && ((Load32(data + 276) >> 2) & 1))
             flags |= 32;
         // ... a machine...
-        else if (type == 10 && ((objects::Load32(data + 352) >> 1) & 1))
+        else if (type == 10 && ((Load32(data + 352) >> 1) & 1))
             flags |= 64;
         // ... scenery
-        else if (type == 6 && (objects::Load32(data + 352) & 8))
+        else if (type == 6 && (Load32(data + 352) & 8))
             flags |= 128;
         // A bit for each type: is it one of those in the list?
         uint32_t shift = uint32_t(type) & 63;  // slw: 32-63 give 0
@@ -135,71 +125,51 @@ namespace
 }
 
 // Gives how a point moves that is on something like a lift or a ship, by how that moves and turns.
-//   In:  r3 object that is on it; r4 point; r5 where to put how it moves; r6 where to put how it turns; r7 1 only for
-//        those with a physics world of their own; r8 1 for now, 0 for the tick before
+//   In:  r3 object that is on it; r4 point; r5 where to put how it moves; r6 where to put how it turns; r7 1 only for those with a physics
+//          world of their own; r8 1 for now, 0 for the tick before
 //   Out: r3 = 1, or 0 when it isn't on anything that moves
 // (name unconfirmed)
-H3_REPLACE_STORES(8209FF18, object_early_mover_transform_point, {
-    constexpr uint32_t kEarlyMoverBytes = 304;
-    constexpr uint32_t kEarlyMoverObjects = 9728;
-    uint32_t object = ctx.r3.u32, point = ctx.r4.u32, outPoint = ctx.r5.u32, outVector = ctx.r6.u32;
-    bool checkDefinition = (ctx.r7.u32 & 0xFF) != 0, firstFrame = (ctx.r8.u32 & 0xFF) != 0;
-    // It isn't on anything like that
-    if (((objects::Load32(objects::ObjectData(ctx, object) + 172) >> 3) & 1) == 0)
-        return 0u;
-    // On which one is it?
-    uint32_t index = h3::native::Call(ctx, base, sub_8210DF38, object);
-    if (index == objects::kNone)
-        return 0u;
-    uint32_t movers = objects::TlsSlot(ctx, 264);
-    // Find its entry
-    uint32_t entry = movers + index * kEarlyMoverBytes;
-    if (checkDefinition)
-    {
-        uint32_t mover = objects::Load32(movers + (index + kEarlyMoverObjects / 4) * 4);
-        if (((objects::Load16(DefinitionTag(ctx, mover) + 2) >> 7) & 1) == 0)
-            return 0u;
-    }
-    if (objects::Load8(entry + 265) == 0)
-        return 0u;
+H3_REPLACE_INT(8209FF18, object_early_mover_transform_point, {
+    ppc::FlushModeOff flushModeOff(ctx);
+    const uint32_t object = ctx.r3.u32, point = ctx.r4.u32, movement = ctx.r5.u32, turning = ctx.r6.u32, onlyOwnWorld = ctx.r7.u32,
+                   isNow = ctx.r8.u32;
+    constexpr uint32_t kMoverBytes = 304, kMoverObjects = 9728;
+    GuestFrame frame(ctx, base, 48);
+    // Is it on anything like that, and on which one?
+    if ((Load32(Data(ctx, object) + 172) >> 3 & 1) == 0)
+        return 0;
+    const uint32_t index = Call(ctx, base, object_group_index_get, object);
+    if (index == kNone)
+        return 0;
+    const uint32_t movers = TlsSlot(ctx, tls::kEarlyMovers), mover = movers + index * kMoverBytes;
+    if (True(onlyOwnWorld) && (Load16(DefinitionTag(ctx, Load32(movers + kMoverObjects + index * 4)) + 2) >> 7 & 1) == 0)
+        return 0;
+    if (Load8(mover + 265) == 0)
+        return 0;
     // What is known about now, or about the tick before: how it turns, how it moves, and its middle
-    uint32_t axis = firstFrame ? entry + 12 : entry + 96;
-    uint32_t origin = firstFrame ? entry : entry + 72;
-    uint32_t reference = firstFrame ? entry + 24 : entry + 48;
-    // From the middle to the point
-    double d0 = Single(Real(point) - Real(reference));
-    double d1 = Single(Real(point + 4) - Real(reference + 4));
-    double d2 = Single(Real(point + 8) - Real(reference + 8));
-    double a0 = Real(axis), a1 = Real(axis + 4), a2 = Real(axis + 8);
-    // The farther from the middle, the faster it goes around: that is the cross product of both
-    double f8 = Single(a1 * d0), f6 = Single(a2 * d1), f7 = Single(a0 * d2);
-    double z = Single(a0 * d1 - f8);
-    double x = Single(a1 * d2 - f6);
-    double y = Single(a2 * d0 - f7);
-    WatchOut(stores, run, outPoint, 12);
-    WatchOut(stores, run, outVector, 12);
-    stores.Store32(outPoint + 8, objects::SingleBits(z));
-    stores.Store32(outPoint, objects::SingleBits(x));
-    stores.Store32(outPoint + 4, objects::SingleBits(y));
+    const bool now = True(isNow);
+    const uint32_t turns = mover + (now ? 12 : 96), moves = mover + (now ? 0 : 72), middle = mover + (now ? 24 : 48);
+    // The farther from the middle, the faster the point goes around: that is the cross product of both
+    const Vector way = {Single(Real(point) - Real(middle)), Single(Real(point + 4) - Real(middle + 4)), Single(Real(point + 8) - Real(middle + 8))};
+    WriteVector(movement, Cross(ReadVector(turns), way));
     // Add how the whole thing moves
-    stores.Store32(outPoint, objects::SingleBits(Single(Real(origin) + x)));
-    stores.Store32(outPoint + 4, objects::SingleBits(Single(Real(origin + 4) + y)));
-    stores.Store32(outPoint + 8, objects::SingleBits(Single(Real(origin + 8) + z)));
     for (uint32_t i = 0; i < 12; i += 4)
-        stores.Store32(outVector + i, objects::Load32(axis + i));
-    return 1u;
+        StoreFloat(movement + i, Single(Real(moves + i) + Real(movement + i)));
+    Copy(turning, turns, 12);
+    return 1;
 })
 
 // Gives a number of a device with a certain name (a door, a lift, a switch).
 //   In:  r3 object; r4 name (a string id); r6 where to put the number (0 to 1); r7 where to put whether it is above 0
 //   Out: r3 = 1, or 0 when it isn't one of these
 // (named after its place in the game's table of what objects consist of; see types/object_parts.md)
-H3_REPLACE_STORES(82117260, device_get_function_value, {
-    uint32_t object = ctx.r3.u32, outValue = ctx.r6.u32, outPositive = ctx.r7.u32;
-    int32_t function = int32_t(ctx.r4.u32);
-    uint32_t data = objects::ObjectData(ctx, object);
-    uint32_t tag = objects::RawTagAddress(objects::Load32(data));
-    const double zero = Real(kRealZero), one = Real(kRealOne);
+H3_REPLACE_INT(82117260, device_get_function_value, {
+    ppc::FlushModeOff flushModeOff(ctx);
+    const uint32_t object = ctx.r3.u32, outValue = ctx.r6.u32, outPositive = ctx.r7.u32;
+    const int32_t function = int32_t(ctx.r4.u32);
+    const uint32_t data = objects::ObjectData(ctx, object);
+    const uint32_t tag = RawTagAddress(Load32(data));
+    const double zero = Real(kZero), one = Real(kOne);
     double value = zero;
     bool none = false;  // 821174D4: the result is 0 without the clamp
     switch (function)
@@ -234,8 +204,8 @@ H3_REPLACE_STORES(82117260, device_get_function_value, {
             break;
         }
         // Flag 8: a speed was set for this object
-        uint32_t flags = objects::Load32(data + 352);
-        double epsilon = Real(kRealTenThousandth);
+        uint32_t flags = Load32(data + 352);
+        const double epsilon = Real(kAlmostNothing);
         // Divide by that; a number near 0 can't be divided by
         if (flags & 8)
         {
@@ -261,18 +231,18 @@ H3_REPLACE_STORES(82117260, device_get_function_value, {
     {
         if (Real(data + 360) == zero)
             value = one;
-        if (objects::Load8(data + 154) != 7)
+        if (Load8(data + 154) != 7)
             break;
         // Machines that belong together share an entry (a "device group")
-        uint32_t index = objects::Load32(data + 368);
+        const uint32_t index = Load32(data + 368);
         // It has none
-        if (index == objects::kNone)
+        if (index == kNone)
             break;
-        uint32_t entry = objects::Load32(objects::TlsSlot(ctx, 296) + 68) + (index & 0xFFFF) * 12;
-        uint32_t flags = objects::Load32(data + 552);
+        const uint32_t entry = TlsElement(ctx, tls::kDeviceGroups, index, 12);
+        uint32_t flags = Load32(data + 552);
         if (flags & (1 | 4 | 8 | 0x80))
             value = one;
-        uint16_t entryFlags = objects::Load16(entry + 2);
+        const uint16_t entryFlags = Load16(entry + 2);
         if ((entryFlags & 1) && (entryFlags & 2))
             value = one;
         // All the way at 1 already, or flag 0x10 is on: there is nothing to tell
@@ -283,14 +253,14 @@ H3_REPLACE_STORES(82117260, device_get_function_value, {
     // How far a pause has gone, before it closes again
     case names::kDelay:
     {
-        double seconds = Real(tag + 376);
+        const double seconds = Real(tag + 376);
         if (!(seconds > zero))
         {
             none = true;
             break;
         }
-        double ticks = Single(double(objects::LoadS16(data + 380)));
-        double secondsPerTick = Real(objects::TlsSlot(ctx, tls::kGameTimeGlobals) + 8);
+        const double ticks = Single(double(LoadS16(data + 380)));
+        const double secondsPerTick = Real(TlsSlot(ctx, tls::kGameTimeGlobals) + 8);
         value = Single(Single(secondsPerTick * ticks) / seconds);
         break;
     }
@@ -309,190 +279,119 @@ H3_REPLACE_STORES(82117260, device_get_function_value, {
     else
         value = zero;
     // Hand out the number, and whether it is more than 0
-    WatchOut(stores, run, outValue, 4);
-    WatchOut(stores, run, outPositive, 1);
-    stores.Store32(outValue, objects::SingleBits(value));
-    stores.Store8(outPositive, value > zero ? 1 : 0);
+    StoreFloat(outValue, value);
+    Store8(outPositive, value > zero ? 1 : 0);
     return 1u;
 })
 
-// Gives the ten numbers that say how much damage an object does when it runs into something (its "collision damage"). A vehicle
-// that boosts can have other ones.
-//   In:  r3 object; r4 where to put them
+// Gives the ten numbers that say how much damage an object does when it runs into something (its "collision damage"). A vehicle that boosts can have
+// other ones.
+//   In:  r3 object {+183 how strong it is, 20 is normal}; r4 where to put them {.., +8 and +12 a range of strengths, +24 and +28 another one,
+//          ..}
 //   Out: r3 = 1, or 0 when there are none
 // (name unconfirmed)
-H3_REPLACE_STORES(82262000, object_get_collision_damage_numbers, {
-    uint32_t object = ctx.r3.u32, out = ctx.r4.u32;
-    uint32_t header = objects::ObjectHeader(ctx, object);
-    uint32_t data = objects::Load32(header + 12);
-    uint32_t tag = objects::RawTagAddress(objects::Load32(data));
-    const double zero = Real(kRealZero);
-    uint32_t datum = objects::Load32(tag + 96);
-    // A unit can have a second set, for while it boosts (+716: "boost collision damage")
-    if (objects::ShiftBit(objects::Load8(header + 3)) & kUnitTypeMask)
+H3_REPLACE_INT(82262000, object_get_collision_damage_numbers, {
+    ppc::FlushModeOff flushModeOff(ctx);
+    const uint32_t object = ctx.r3.u32, out = ctx.r4.u32;
+    GuestFrame frame(ctx, base, 48);
+    const uint32_t entry = ObjectEntry(ctx, object), data = Load32(entry + 12), definition = TagData(Load32(data));
+    const double zero = Real(kZero);
+    uint32_t own = Load32(definition + 96);
+    if ((ShiftBit(Load8(entry + 3)) & kUnitTypeMask) != 0)
     {
-        uint32_t whileBoosting = objects::Load32(tag + 716);
-        if (whileBoosting != objects::kNone)
+        // A unit can have a second set for while it boosts
+        const uint32_t whileBoosting = Load32(definition + 716);
+        if (whileBoosting != kNone)
         {
-            h3::native::Call(ctx, base, sub_820DA2E8, object);
-            if (!(ctx.f1.f64 == zero))
-                datum = whileBoosting;
+            Call(ctx, base, unit_get_boost, object);
+            if (ctx.f1.f64 != zero)
+                own = whileBoosting;
         }
     }
-    // What isn't given is taken from the game's globals
-    uint32_t fallback = objects::Load32(objects::Load32(kGlobalGameGlobals) + 1336);
-    uint32_t words[10];
-    WatchOut(stores, run, out, 40);
-    // It names a definition: take its ten numbers
-    if (datum != objects::kNone)
+    // Without its own numbers it has those of the game's globals
+    const uint32_t usual = Load32(Load32(kGameGlobalsTag) + 1336), source = own != kNone ? own : usual;
+    if (source == kNone)
+        return 0;
+    Copy(out, TagData(source), 40);
+    if (own != kNone && usual != kNone)
     {
-        uint32_t source = objects::RawTagAddress(datum);
-        for (uint32_t i = 0; i < 10; i++)
-        {
-            words[i] = objects::Load32(source + i * 4);
-            stores.Store32(out + i * 4, words[i]);
-        }
-        // Those that are 0 or less count as "not given"
-        if (fallback != objects::kNone)
-        {
-            uint32_t defaults = objects::RawTagAddress(fallback);
-            for (uint32_t i = 0; i < 10; i++)
-            {
-                float value;
-                std::memcpy(&value, &words[i], sizeof(value));
-                if (double(value) > zero)
-                    continue;
-                // Take the usual one instead
-                words[i] = objects::FloatRegisterBits(objects::Load32(defaults + i * 4));
-                stores.Store32(out + i * 4, words[i]);
-            }
-        }
+        // Those that are 0 or less count as "not given": take the usual one instead
+        for (uint32_t i = 0; i < 40; i += 4)
+            if (!(Real(out + i) > zero))
+                StoreFloat(out + i, Real(TagData(usual) + i));
     }
-    else
-    {
-        // It names none: take all ten from the game's globals
-        if (fallback == objects::kNone)
-            return 0u;
-        uint32_t source = objects::RawTagAddress(fallback);
-        // Copy them, and keep them here too for the calculation below
-        for (uint32_t i = 0; i < 10; i++)
-        {
-            words[i] = objects::Load32(source + i * 4);
-            stores.Store32(out + i * 4, words[i]);
-        }
-    }
-    auto real = [&](uint32_t i) {
-        float value;
-        std::memcpy(&value, &words[i], sizeof(value));
-        return double(value);
-    };
     // Two of them are the beginning of a range and have to be less than its end
-    double margin = Real(kRealThousandth);
-    double f10 = real(3), f12 = real(7);
-    double f11 = Single(f10 - margin);
-    // Take the beginning as it is, or a thousandth less than the end if it is too large
-    uint32_t bits2 = objects::SingleBits(f11);
-    if (real(2) < f11)
-        f11 = real(2), bits2 = objects::FloatRegisterBits(words[2]);
-    // The same for the second range
-    double f13 = Single(f12 - margin);
-    uint32_t bits6 = objects::SingleBits(f13);
-    if (real(6) < f13)
-        f13 = real(6), bits6 = objects::FloatRegisterBits(words[6]);
-    stores.Store32(out + 8, bits2);
-    stores.Store32(out + 24, bits6);
-    // A script can change how strong it is: 20 is normal
-    uint8_t scale = objects::Load8(data + 183);
-    if (scale == 0)
-        return 1u;
-    // A twentieth of the number, so that 20 comes out as 1. Then multiply all four strengths by it
-    double factor = Single(Single(double(scale)) * Real(kRealTwentieth));
-    stores.Store32(out + 8, objects::SingleBits(Single(f11 * factor)));
-    stores.Store32(out + 12, objects::SingleBits(Single(f10 * factor)));
-    stores.Store32(out + 24, objects::SingleBits(Single(f13 * factor)));
-    stores.Store32(out + 28, objects::SingleBits(Single(f12 * factor)));
-    return 1u;
+    const auto KeepLess = [&](uint32_t begin, uint32_t end) {
+        const double most = Single(Real(end) - Real(kRealThousandth));
+        StoreFloat(begin, Real(begin) < most ? Real(begin) : most);
+    };
+    KeepLess(out + 8, out + 12);
+    KeepLess(out + 24, out + 28);
+    // A script can change how strong it is. A twentieth of the number, so that 20 comes out as 1; then multiply all four strengths by it
+    const uint32_t strength = Load8(data + 183);
+    if (strength == 0)
+        return 1;
+    Store64(frame.Address(0), strength);
+    const double factor = Single(ToReal(strength) * Real(kRealTwentieth));
+    for (uint32_t at : {8, 12, 24, 28})
+        StoreFloat(out + at, Single(Real(out + at) * factor));
+    return 1;
 })
 
 // Gives a number about how a vehicle drives or flies, with a certain name.
-//   In:  r3 the vehicle's state {+4, +8 speed, +16 speed to the side}; r4 vehicle; r5 name (a string id); r6 where
-//        to put it
+//   In:  r3 the vehicle's state {+4 how strongly it is driven, +8 speed, +16 speed to the side}; r4 vehicle {+120 how it moves}; r5 name; r6
+//          where to put it
 //   Out: r3 = 1, or 0 when it isn't one of these
 // (name unconfirmed)
-H3_REPLACE_STORES(82373B80, object_get_physics_function_value, {
-    uint32_t state = ctx.r3.u32, object = ctx.r4.u32, out = ctx.r6.u32;
-    int32_t function = int32_t(ctx.r5.u32);
-    uint32_t data = objects::ObjectData(ctx, object);
-    uint32_t entry = objects::Load32(objects::RawTagAddress(objects::Load32(data)) + 836);
-    uint32_t bits;
-    // How strongly it pushes
-    if (function == 555)
-        bits = objects::FloatRegisterBits(objects::Load32(state + 4));
-    // How fast, forward or to the side: the larger one counts, each compared with its most
-    else if (function == 558)
+H3_REPLACE_INT(82373B80, object_get_physics_function_value, {
+    ppc::FlushModeOff flushModeOff(ctx);
+    const uint32_t state = ctx.r3.u32, vehicle = ctx.r4.u32, name = ctx.r5.u32, out = ctx.r6.u32;
+    constexpr uint32_t kSpeedOfAll = 559;  // another name whose text isn't known here
+    const uint32_t data = Data(ctx, vehicle), physics = Load32(TagData(Load32(data)) + 836);
+    const double zero = Real(kZero), nearlyNothing = Real(kRealThousandth);
+    double answer = zero;
+    if (name == names::kThrust)
+        answer = Real(state + 4);
+    else if (name == names::kEngineRpm)
     {
-        double zero = Real(kRealZero), epsilon = Real(kRealThousandth);
-        double f11 = zero, f0 = zero;
-        // Forward: how fast, divided by the most it can. If the most is 0, the answer stays 0
-        double divisor = std::fabs(Real(entry + 20));
-        if (std::fabs(divisor) > epsilon)
-            f11 = Single(std::fabs(Real(state + 8)) / divisor);
-        // To the side: the same
-        divisor = std::fabs(Real(entry + 36));
-        if (std::fabs(divisor) > epsilon)
-            f0 = Single(std::fabs(Real(state + 16)) / divisor);
-        // The larger one of the two
-        bits = objects::SingleBits(f11 > f0 ? f11 : f0);
+        // How fast it is, forward or to the side, each compared with its most: the larger one counts. Never divide by 0
+        const double mostForward = std::fabs(Real(physics + 20)), mostToSide = std::fabs(Real(physics + 36));
+        const double forward = mostForward > nearlyNothing ? Single(std::fabs(Real(state + 8)) / mostForward) : zero;
+        const double toSide = mostToSide > nearlyNothing ? Single(std::fabs(Real(state + 16)) / mostToSide) : zero;
+        answer = forward > toSide ? forward : toSide;
     }
-    // How fast it really moves, times how strongly it pushes. By Pythagoras
-    else if (function == 559)
+    else if (name == kSpeedOfAll)
     {
-        double zero = Real(kRealZero), epsilon = Real(kRealThousandth);
-        double divisor = Real(entry + 20);
-        double f13 = zero;
-        // Never divide by 0
-        if (std::fabs(divisor) > epsilon)
-        {
-            // The length of the speed, divided by the greatest speed
-            double y = Real(data + 124);
-            double sum = Single(y * y);
-            double x = Real(data + 120), z = Real(data + 128);
-            sum = Single(x * x + sum);
-            sum = Single(z * z + sum);
-            f13 = Single(Single(std::sqrt(sum)) / divisor);
-        }
-        if (!(std::fabs(Double(kDoubleFifteenHundredths)) > epsilon))
-            bits = objects::SingleBits(zero);
-        else
-        {
-            // Up to 0.15 it counts as 0; from there on to 0.3 it goes up to 1
-            f13 = Single(Real(state + 4) * f13 - Real(kRealFifteenHundredths));
-            bits = objects::SingleBits(Single(f13 * Real(kRealTwentyThirds)));
-        }
+        // How fast it really moves, by Pythagoras, compared with its most
+        const double most = Real(physics + 20), x = Real(data + 120), y = Real(data + 124), z = Real(data + 128);
+        double fast = zero;
+        if (std::fabs(most) > nearlyNothing)
+            fast = Single(Single(std::sqrt(Single(z * z + Single(x * x + Single(y * y))))) / most);
+        // Times how strongly it is driven. Up to 0.15 that counts as 0; from there on to 0.3 it goes up to 1
+        if (std::fabs(Double(kDoubleFifteenHundredths)) > nearlyNothing)
+            answer = Single(Single(Real(state + 4) * fast - Real(kRealFifteenHundredths)) * Real(kRealTwentyThirds));
     }
     else
-        return 0u;
-    WatchOut(stores, run, out, 4);
-    stores.Store32(out, bits);
-    return 1u;
+        return 0;
+    StoreFloat(out, answer);
+    return 1;
 })
 
 // Gives of what a part of an object consists (metal, flesh...).
 //   In:  r3 where to put it; r4 object, or NONE; r5 which of its materials
 //   Out: r3 as it came
 // (name unconfirmed)
-H3_REPLACE_STORES(820C1DC8, object_get_material_type, {
+H3_REPLACE_INT(820C1DC8, object_get_material_type, {
     constexpr uint32_t kDefault = 0x827832DC;  // what is taken when there is none
-    uint32_t out = ctx.r3.u32, object = ctx.r4.u32, index = ctx.r5.u32;
-    WatchOut(stores, run, out, 2);
+    const uint32_t out = ctx.r3.u32, object = ctx.r4.u32, index = ctx.r5.u32;
     // Begin with "nothing special"
-    stores.Store16(out, objects::Load16(kDefault));
-    if (object == objects::kNone)
+    Store16(out, Load16(kDefault));
+    if (object == kNone)
         return out;
-    uint32_t model = objects::Load32(DefinitionTag(ctx, object) + 64);
-    if (model == objects::kNone)
+    const uint32_t model = Load32(DefinitionTag(ctx, object) + 64);
+    if (model == kNone)
         return out;
-    stores.Store16(out, objects::Load16(objects::Load32(objects::RawTagAddress(model) + 128) + index * 20 + 16));
+    Store16(out, Load16(Load32(RawTagAddress(model) + 128) + index * 20 + 16));
     return out;
 })
 
@@ -500,298 +399,180 @@ H3_REPLACE_STORES(820C1DC8, object_get_material_type, {
 //   In:  r3 where to put it; r4 the hit {+24 BSP, +28 which material, +32 model, or NONE}
 //   Out: r3 as it came
 // (name unconfirmed)
-H3_REPLACE_STORES(82106610, hit_get_material_type, {
-    constexpr uint32_t kDefault = 0x82A430D4;  // what is taken when nobody says
-    uint32_t out = ctx.r3.u32, reference = ctx.r4.u32;
-    WatchOut(stores, run, out, 2);
+H3_REPLACE_INT(82106610, hit_get_material_type, {
+    const uint32_t out = ctx.r3.u32, reference = ctx.r4.u32;
     // Begin with "nothing special"
-    stores.Store16(out, objects::Load16(kDefault));
-    uint32_t datum = objects::Load32(reference + 32);
-    int32_t index = objects::LoadS16(reference + 28);
+    Store16(out, Load16(kUsualMaterial));
+    const uint32_t datum = Load32(reference + 32);
+    const int32_t index = LoadS16(reference + 28);
     // On a model
-    if (datum != objects::kNone)
+    if (datum != kNone)
     {
-        uint32_t element = objects::Load32(objects::RawTagAddress(datum) + 128) + uint32_t(index) * 20;
-        stores.Store16(out, objects::Load16(element + 16));
+        const uint32_t element = Load32(RawTagAddress(datum) + 128) + uint32_t(index) * 20;
+        Store16(out, Load16(element + 16));
         return out;
     }
     if (index == -1)
         return out;
     // On the level
-    int32_t bsp = objects::LoadS16(reference + 24);
-    uint32_t structures = objects::Load32(objects::Load32(kGlobalScenario) + 24);
-    uint32_t sbsp = objects::RawTagAddress(objects::Load32(structures + uint32_t(bsp) * 108 + 12));
-    stores.Store16(out, objects::Load16(objects::Load32(sbsp + 40) + uint32_t(index) * 24 + 16));
+    const int32_t bsp = LoadS16(reference + 24);
+    const uint32_t structures = Load32(Load32(kScenario) + 24);
+    const uint32_t sbsp = RawTagAddress(Load32(structures + uint32_t(bsp) * 108 + 12));
+    Store16(out, Load16(Load32(sbsp + 40) + uint32_t(index) * 24 + 16));
     return out;
 })
 
-namespace
-{
-    // sub_82327B38: whether seat (s16) of the unit's definition (+672 count,
-    // +676 seats of 228 bytes) has flag bit.
-    uint32_t UnitSeatHasFlag(const PPCContext& ctx, uint32_t unit, uint32_t seat, uint32_t bit)
-    {
-        int32_t index = int16_t(uint16_t(seat));
-        uint32_t tag = DefinitionTag(ctx, unit);
-        // There is no such seat
-        if (index < 0 || index >= int32_t(objects::Load32(tag + 672)))
-            return 0;
-        uint32_t flags = objects::Load32(objects::Load32(tag + 676) + uint32_t(index) * 228);
-        return (flags & objects::ShiftBit(bit)) != 0 ? 1 : 0;
-    }
-
-    // Adds a unit to a list, and then all units that are on it: riders, for example. Not those who sit in a seat
-    // where one can't be hit alone. The list can hold 512
-    uint32_t CollectUnits(const PPCContext& ctx, uint32_t object, uint32_t list, int32_t& count, GuestStores& stores)
-    {
-        constexpr int32_t kMaximum = 512;
-        constexpr uint32_t kSeatFlag = 11;
-        uint32_t header = objects::ObjectHeader(ctx, object);
-        uint32_t data = objects::Load32(header + 12);
-        uint32_t r3 = objects::Load32(data + 16);  // parent
-        uint32_t child = objects::Load32(data + 12);
-        bool add = true;
-        // It is attached to something: only add it when it sits in a seat, and not if it has only jumped on
-        // (boarding)
-        if (r3 != objects::kNone)
-        {
-            uint16_t seat = objects::Load16(data + 582);
-            if ((objects::ShiftBit(objects::Load8(header + 3)) & kUnitTypeMask) == 0 || seat == 0xFFFF)
-                add = false;
-            else
-            {
-                r3 = UnitSeatHasFlag(ctx, r3, seat, kSeatFlag);
-                add = r3 == 0;
-            }
-        }
-        // The list begins with how many are in it
-        if (add && count != kMaximum)
-        {
-            count++;
-            stores.Store32(list, uint32_t(count));
-            stores.Store32(list + uint32_t(count) * 4, object);
-        }
-        // The same for all units attached to it: the function calls itself
-        while (child != objects::kNone)
-        {
-            uint32_t childHeader = objects::ObjectHeader(ctx, child);
-            uint32_t childData = objects::Load32(childHeader + 12);
-            if (objects::ShiftBit(objects::Load8(childHeader + 3)) & kUnitTypeMask)
-                r3 = CollectUnits(ctx, child, list, count, stores);
-            child = objects::Load32(childData + 8);
-        }
-        return r3;
-    }
-}
-
-// Adds a unit and everybody who sits in it to a list.
-//   In:  r3 unit; r4 list {how many, then the objects}, 512 at most
-//   Out: r3 is what the original leaves there
+// Adds a unit to a list, and then all units that are on it: riders, for example. Not those who sit in a seat where one can't be hit alone.
+//   In:  r3 unit {+8 next on the same parent, +12 the first on it, +16 parent, +582 its seat}; r4 list {how many, then the objects}, 512 at
+//          most
+//   Out: r3 is what the last function left, or the unit's parent
 // (name unconfirmed)
-H3_REPLACE_STORES(82261D50, object_collect_unit_tree, {
-    uint32_t list = ctx.r4.u32;
-    // The list may have some already; new ones come after them
-    int32_t count = int32_t(objects::Load32(list));
-    int32_t start = count;
-    // Add the unit, and go through all that sit in it, and in those
-    uint32_t r3 = CollectUnits(ctx, ctx.r3.u32, list, count, stores);
-    // When we are being checked: compare the whole list, too
-    if (run == Run::Check && list >= kLowestGuestAddress && start >= 0 && count >= start && count <= 512)
-        stores.Watch(list, 4 + uint32_t(count) * 4);
-    return r3;
+H3_REPLACE_INT(82261D50, object_collect_unit_tree, {
+    const uint32_t unit = ctx.r3.u32, list = ctx.r4.u32;
+    constexpr uint32_t kMaximum = 512, kCannotBeHitAlone = 11;
+    GuestFrame frame(ctx, base, 48);
+    const uint32_t entry = ObjectEntry(ctx, unit), data = Load32(entry + 12), parent = Load32(data + 16);
+    uint32_t leftover = parent, child = Load32(data + 12);
+    bool isWanted = true;
+    if (parent != kNone)
+    {
+        // It is attached to something: only add it when it sits in a seat, and not if it has only jumped on (boarding)
+        const uint32_t seat = Load16(data + 582);
+        isWanted = false;
+        if ((ShiftBit(Load8(entry + 3)) & kUnitTypeMask) != 0 && seat != 0xFFFF)
+        {
+            leftover = Call(ctx, base, unit_seat_test_flag, parent, seat, kCannotBeHitAlone);
+            isWanted = !True(leftover);
+        }
+    }
+    // The list begins with how many are in it
+    const uint32_t count = Load32(list);
+    if (isWanted && count != kMaximum)
+    {
+        Store32(list, count + 1);
+        Store32(list + (count + 1) * 4, unit);
+    }
+    // The same for all units attached to it: the function calls itself
+    while (child != kNone)
+    {
+        const uint32_t childEntry = ObjectEntry(ctx, child), childData = Load32(childEntry + 12);
+        if ((ShiftBit(Load8(childEntry + 3)) & kUnitTypeMask) != 0)
+            leftover = Call(ctx, base, object_collect_unit_tree, child, list);
+        child = Load32(childData + 8);
+    }
+    return leftover;
 })
 
-// Gives the pill (a cylinder with round ends) that stands for a biped when it collides: its lower end, how long and
-// how wide.
-//   In:  r3 biped; r4 where to put the lower end; r5 where to put the length; r6 where to put the radius
-//   Out: r3 = r4
+// Gives the pill (a cylinder with round ends) that stands for a biped when it collides: its lower end, how long and how wide.
+//   In:  r3 biped {+372 flags: it crouches}; r4 where to put the lower end; r5 where to put the length; r6 where to put the radius
+//   Out: r3 is a leftover
 // (name unconfirmed)
-H3_REPLACE_STORES(8210AB90, biped_get_collision_pill, {
-    constexpr uint32_t kRealTwo = 0x820242D8;  // 0x82020000 + 17112 (2)
-    uint32_t object = ctx.r3.u32, outPoint = ctx.r4.u32, outReal = ctx.r5.u32, outHeight = ctx.r6.u32;
-    uint32_t data = objects::ObjectData(ctx, object);
-    uint32_t tag = objects::RawTagAddress(objects::Load32(data));
-    uint32_t point[3];
+H3_REPLACE_INT(8210AB90, biped_get_collision_pill, {
+    ppc::FlushModeOff flushModeOff(ctx);
+    const uint32_t biped = ctx.r3.u32, placeAt = ctx.r4.u32, lengthAt = ctx.r5.u32, radiusAt = ctx.r6.u32;
+    constexpr uint32_t kRealTwo = 0x820242D8;  // 2.0
+    constexpr uint32_t kBeginsAtGround = 1, kIsBall = 2, kCrouches = 1 << 22;
+    GuestFrame frame(ctx, base, 32);
+    // The definition {+908 flags, +912 height when standing, +916 when crouching, +920 radius}
+    const uint32_t data = Data(ctx, biped), definition = TagData(Load32(data)), flags = Load32(definition + 908);
+    // Where does it stand? The pill's end is in the middle of its round part: one radius above the ground
+    Call(ctx, base, object_get_origin, biped, placeAt);
+    const double radius = Real(definition + 920), zero = Real(kZero);
+    if ((flags & kBeginsAtGround) == 0)
+        StoreFloat(placeAt + 8, Single(radius + Real(placeAt + 8)));
+    // How high it is now, less a radius at both ends. A ball has no length
+    double length = zero;
+    if ((flags & kIsBall) == 0)
     {
-        // Where does it stand?
-        h3::native::GuestFrame frame(ctx, base, 16);
-        h3::native::Call(ctx, base, sub_8209A080, object, frame.Address(0));
-        for (uint32_t i = 0; i < 3; i++)
-            point[i] = objects::Load32(frame.Address(i * 4));
+        const double crouches = (Load32(data + 372) & kCrouches) != 0 ? Real(kOne) : zero, standing = Real(definition + 912);
+        const double height = Single(Single(Real(definition + 916) - standing) * crouches + standing);
+        length = Single(ppc::Fnmsub(radius, Real(kRealTwo), height));
+        length = length > zero ? length : zero;
     }
-    WatchOut(stores, run, outPoint, 12);
-    WatchOut(stores, run, outReal, 4);
-    WatchOut(stores, run, outHeight, 4);
-    // Give back the place
-    for (uint32_t i = 0; i < 3; i++)
-        stores.Store32(outPoint + i * 4, point[i]);
-    uint32_t flags = objects::Load32(tag + 908);
-    // The pill's end is in the middle of its round part: one radius above the ground
-    if ((flags & 1) == 0)
-    {
-        float z;
-        std::memcpy(&z, &point[2], sizeof(z));
-        stores.Store32(outPoint + 8, objects::SingleBits(Single(Real(tag + 920) + double(z))));
-    }
-    double zero = Real(kRealZero);
-    uint32_t height = objects::FloatRegisterBits(objects::Load32(tag + 920));
-    // This one is a ball: it has no length
-    if (flags & 2)
-    {
-        stores.Store32(outReal, objects::SingleBits(zero));
-        stores.Store32(outHeight, height);
-        return outPoint;
-    }
-    // Crouching, or standing?
-    double blend = ((objects::Load32(data + 372) >> 22) & 1) ? Real(kRealOne) : zero;
-    double low = Real(tag + 912);
-    double range = Single(Real(tag + 916) - low);
-    double value = Single(range * blend + low);
-    // The height, less a radius at both ends
-    value = Single(-(Real(tag + 920) * Real(kRealTwo) - value));
-    stores.Store32(outReal, objects::SingleBits(value));
-    stores.Store32(outReal, objects::SingleBits(value > zero ? value : zero));
-    stores.Store32(outHeight, height);
-    return outPoint;
+    StoreFloat(lengthAt, length);
+    StoreFloat(radiusAt, radius);
+    return ctx.r3.u32;
 })
 
 // Works out for which mode and weapon to look for an animation.
-//   In:  r3 animation state {+124 graph, +132 its present ones}; r4 to r7 mode, class of weapon, weapon, and one
-//        more; 226 for the present one, 1 for "any"; r8 where to put the four
+//   In:  r3 animation state {+124 graph, +132 its present mode, class, weapon and one more}; r4 to r7 mode, class of weapon, weapon, and one
+//          more: names, "current" for the present one, 1 for the usual one; r8 where to put the four
 //   Out: r3 = the graph's entry for the weapon, or 0
 // (name unconfirmed)
-H3_REPLACE_STORES(820E8710, object_animation_modes_resolve, {
-    constexpr int32_t kFromSource = 226;
-    uint32_t source = ctx.r3.u32, out = ctx.r8.u32;
-    if (out + 16 > source + 124 && out < source + 148)
-        return std::nullopt;  // the stores would change what it reads
-    int32_t modes[4] = { int32_t(ctx.r4.u32), int32_t(ctx.r5.u32), int32_t(ctx.r6.u32), int32_t(ctx.r7.u32) };
-    WatchOut(stores, run, out, 16);
-    for (uint32_t i = 0; i < 4; i++)
-        stores.Store32(out + i * 4, uint32_t(modes[i]));
-    int32_t mode = modes[0];
-    bool fromSourceNone = false;
-    // 226: take the present one
-    if (mode == kFromSource)
-    {
-        mode = int32_t(objects::Load32(source + 132));
-        stores.Store32(out, uint32_t(mode));
-        fromSourceNone = mode == -1;
-    }
-    if (fromSourceNone || mode == 1)
-        // 138 is "combat", the usual mode
-        stores.Store32(out, 138u);
-    // 135 is the usual class of weapon
-    int32_t mode1 = modes[1];
-    if (modes[1] == kFromSource)
-    {
-        mode1 = int32_t(objects::Load32(source + 136));
-        stores.Store32(out + 4, uint32_t(mode1));
-    }
-    if (mode1 == 1 || mode1 == -1)
-    {
-        mode1 = 135;
-        stores.Store32(out + 4, 135u);
-    }
-    // 200 is the usual weapon ("unarmed", probably)
-    int32_t mode2 = modes[2];
-    if (modes[2] == kFromSource)
-    {
-        mode2 = int32_t(objects::Load32(source + 140));
-        stores.Store32(out + 8, uint32_t(mode2));
-    }
-    if (mode2 == 1 || mode2 == -1)
-    {
-        mode2 = 200;
-        stores.Store32(out + 8, 200u);
-    }
-    // Find the entry for mode 2. The table is sorted: look in the middle, then go on in the half where it has to be
-    uint32_t block = objects::RawTagAddress(objects::Load32(source + 124)) + 140;
-    uint32_t found = 0;
-    {
-        // The graph can say to which class a weapon belongs. The list is sorted, so search by halves
-        // "low" and "high" are the ends of the part that is still to be searched
-        int32_t low = 0, high = int32_t(objects::Load32(block)) - 1;
-        uint32_t elements = objects::Load32(block + 4);
-        bool last = false;
-        do
-        {
-            if (last || high < low)
-                break;
-            // Look in the middle, and go on in the half where it has to be
-            int32_t middle = (high + low) >> 1;
-            last = high - low == 0;
-            uint32_t element = elements + uint32_t(middle) * 8;
-            // Is it this one? Else leave out the half where it can't be
-            int32_t key = int32_t(objects::Load32(element));
-            if (key == mode2)
-                found = element;
-            else if (key > mode2)
-                high = middle - 1;
-            else
-                low = middle + 1;
-        } while (found == 0);
-    }
+H3_REPLACE_INT(820E8710, object_animation_modes_resolve, {
+    const uint32_t state = ctx.r3.u32, mode = ctx.r4.u32, weaponClass = ctx.r5.u32, weapon = ctx.r6.u32, last = ctx.r7.u32, out = ctx.r8.u32;
+    constexpr uint32_t kUsual = 1, kUsualLast = 12;
+    GuestFrame frame(ctx, base, 48);
+    Store32(out, mode);
+    Store32(out + 4, weaponClass);
+    Store32(out + 8, weapon);
+    Store32(out + 12, last);
+    // Take the present ones where they are wanted, and the usual one for those that aren't given: first the mode ..
+    if (mode == names::kCurrent)
+        Store32(out, Load32(state + 132));
+    if (Load32(out) == kUsual || mode == names::kCurrent && Load32(out) == kNone)
+        Store32(out, names::kCombat);
+    // .. then the class of weapon and the weapon
+    if (weaponClass == names::kCurrent)
+        Store32(out + 4, Load32(state + 136));
+    if (Load32(out + 4) == kUsual || Load32(out + 4) == kNone)
+        Store32(out + 4, names::kUnarmed);
+    if (weapon == names::kCurrent)
+        Store32(out + 8, Load32(state + 140));
+    if (Load32(out + 8) == kUsual || Load32(out + 8) == kNone)
+        Store32(out + 8, names::kAny);
+    // The graph can say to which class a weapon belongs. A weapon in each hand stays that
+    uint32_t classNow = Load32(out + 4);
+    const uint32_t found = Call(ctx, base, animation_table_find, TagData(Load32(state + 124)) + 140, Load32(out + 8), 8);
     if (found != 0)
     {
-        int32_t value = int32_t(objects::Load32(found + 4));
-        // 486 is "a weapon in each hand": that stays
-        if (value != -1 && value != names::kAny && mode1 != names::kDual)
-            mode1 = value;
+        const uint32_t classOfWeapon = Load32(found + 4);
+        if (classOfWeapon != kNone && classOfWeapon != names::kAny && classNow != names::kDual)
+            classNow = classOfWeapon;
     }
-    stores.Store32(out + 4, uint32_t(mode1));
-    // 12 is the usual one
-    int32_t mode3 = modes[3];
-    if (modes[3] == kFromSource)
-    {
-        mode3 = int32_t(objects::Load32(source + 144));
-        stores.Store32(out + 12, uint32_t(mode3));
-        if (mode3 == -1)
-        {
-            mode3 = 12;
-            stores.Store32(out + 12, 12u);
-        }
-    }
-    // 1 is turned into the usual one, too
-    if (mode3 == 1)
-        stores.Store32(out + 12, 12u);
+    Store32(out + 4, classNow);
+    // And the last one
+    if (last == names::kCurrent)
+        Store32(out + 12, Load32(state + 144));
+    if (Load32(out + 12) == kUsual || last == names::kCurrent && Load32(out + 12) == kNone)
+        Store32(out + 12, kUsualLast);
     return found;
 })
 
-PPC_EXTERN_FUNC(sub_8209CB80);  // object_get_velocities (r3 object, r4 out linear, r5 out angular)
+H3_GAME_FUNCTION(8209CB80, object_get_velocities);
 
 // Whether an object moves so fast that it is seen on the radar. Whoever crouches or walks slowly isn't.
 //   In:  r3 object
 //   Out: r3 = 1 or 0
 // (name unconfirmed)
 H3_REPLACE_INT(821342C8, object_is_moving, {
-    constexpr uint32_t kRealHalf = 0x82022DC0;  // 0.5
+    ppc::FlushModeOff flushModeOff(ctx);
     constexpr uint32_t kRealThird = 0x820340AC;  // 0.33
     constexpr uint32_t kRealLimitScale = 0x82000A78;  // 1.05
     constexpr uint32_t kRealSlow = 0x82042914;  // 0.03
-    uint32_t object = ctx.r3.u32;
-    uint32_t data = objects::ObjectData(ctx, object);
-    double speed = Real(kRealZero);
+    const uint32_t object = ctx.r3.u32;
+    const uint32_t data = objects::ObjectData(ctx, object);
+    double speed = Real(kZero);
     // A player's body (4099 is the bits of all unit types)
     auto unitWithRider = [&] {
-        return (objects::ShiftBit(uint32_t(int32_t(objects::LoadS8(data + 154)))) & kUnitTypeMask) != 0 &&
-            objects::Load32(data + 380) != objects::kNone;
+        return (ShiftBit(uint32_t(int32_t(LoadS8(data + 154)))) & kUnitTypeMask) != 0 &&
+            Load32(data + 380) != kNone;
     };
-    if (((objects::Load32(data + 172) >> 9) & 1) == 0)
+    if (((Load32(data + 172) >> 9) & 1) == 0)
     {
         double vx, vy, vz;
         {
-            h3::native::GuestFrame frame(ctx, base, 16);
-            h3::native::Call(ctx, base, sub_8209CB80, object, frame.Address(0), 0u);
+            GuestFrame frame(ctx, base, 16);
+            Call(ctx, base, object_get_velocities, object, frame.Address(0), 0u);
             vx = Real(frame.Address(0)), vy = Real(frame.Address(4)), vz = Real(frame.Address(8));
         }
         // Up and down only counts for a third
-        double f12 = Single(vz * Real(kRealThird));
+        const double f12 = Single(vz * Real(kRealThird));
         double f13 = vx, f0 = vy;
         // Whoever crouches may be twice as fast
-        if (unitWithRider() && ((objects::Load32(data + 372) >> 22) & 1))
+        if (unitWithRider() && ((Load32(data + 372) >> 22) & 1))
         {
-            double half = Real(kRealHalf);
+            const double half = Real(kHalf);
             f13 = Single(vx * half);
             f0 = Single(vy * half);
         }
@@ -804,200 +585,123 @@ H3_REPLACE_INT(821342C8, object_is_moving, {
     if (unitWithRider())
     {
         // A little more than the speed for walking slowly
-        double limit = Real(objects::Load32(objects::Load32(kGlobalGameGlobals) + 348) + 20);
+        const double limit = Real(Load32(Load32(kGameGlobalsTag) + 348) + 20);
         return speed < Single(limit * Real(kRealLimitScale)) ? 0u : 1u;
     }
     return !(speed < Real(kRealSlow)) ? 1u : 0u;
 })
 
-namespace
-{
-    // The weapon in the hands of a unit, or else of one that is on it, for vehicles whose driver shoots with
-    // their own weapon. It calls itself for each of them. No value when that goes too deep
-    std::optional<uint32_t> FindSeatedObjectWord(const PPCContext& ctx, GuestStores& stores, uint32_t object, uint32_t out,
-        int depth)
-    {
-        constexpr int kMaxDepth = 64;
-        if (depth > kMaxDepth)
-            return std::nullopt;
-        uint32_t data = objects::ObjectData(ctx, object);
-        // Which weapon is in the right hand? +608 is where the four weapons are, that is 152 words
-        int32_t slot = objects::LoadS8(data + 602);
-        uint32_t value = objects::kNone;
-        if (slot != -1)
-            value = objects::Load32(data + uint32_t(slot + 152) * 4);
-        if (value != objects::kNone)
-        {
-            if (out != 0)
-                stores.Store32(out, object);
-            return value;
-        }
-        // None: look at the turrets that belong to it. 4099 is the bits of all unit types
-        for (uint32_t child = objects::Load32(data + 12); child != objects::kNone;)
-        {
-            uint32_t childData = objects::ObjectData(ctx, child);
-            uint32_t type = uint32_t(int32_t(objects::LoadS8(childData + 154)));
-            if ((objects::ShiftBit(type) & kUnitTypeMask) != 0 &&
-                ((objects::Load32(objects::RawTagAddress(objects::Load32(childData)) + 248) >> 27) & 1) != 0)
-            {
-                std::optional<uint32_t> found = FindSeatedObjectWord(ctx, stores, child, out, depth + 1);
-                if (!found || *found != objects::kNone)
-                    return found;
-            }
-            // Not in this one: go on with the next object that hangs on the same parent
-            child = objects::Load32(childData + 8);
-        }
-        return objects::kNone;
-    }
-}
-
-// Gives the weapon a unit fires: its own, or that of a turret that belongs to it.
-//   In:  r3 unit; r4 where to put who holds it, or 0
+// Gives the weapon a unit fires: its own, or that of a turret that belongs to it, for vehicles whose driver shoots with the turret's weapon.
+//   In:  r3 unit {+12 the first thing on it, +602 which weapon is in its right hand, +608 its weapons}; r4 where to put who holds it, or 0
 //   Out: r3 = weapon, or NONE
 // (name unconfirmed)
-H3_REPLACE_STORES(8209A2C8, object_find_seat_value, {
-    uint32_t out = ctx.r4.u32;
-    if (out != 0)
-        WatchOut(stores, run, out, 4);
-    return FindSeatedObjectWord(ctx, stores, ctx.r3.u32, out, 0);
+H3_REPLACE_INT(8209A2C8, object_find_seat_value, {
+    const uint32_t unit = ctx.r3.u32, holderAt = ctx.r4.u32;
+    GuestFrame frame(ctx, base, 64);
+    const uint32_t data = Data(ctx, unit), slot = Signed8(Load8(data + 602)), weapon = slot != kNone ? Load32(data + 608 + slot * 4) : kNone;
+    if (weapon != kNone)
+    {
+        if (holderAt != 0)
+            Store32(holderAt, unit);
+        return weapon;
+    }
+    // None: ask the turrets that belong to it. The function calls itself for each of them
+    for (uint32_t child = Load32(data + 12); child != kNone;)
+    {
+        const uint32_t childData = Data(ctx, child);
+        if ((ShiftBit(Signed8(Load8(childData + 154))) & kUnitTypeMask) != 0 && (Load32(TagData(Load32(childData)) + 248) >> 27 & 1) != 0)
+        {
+            const uint32_t found = Call(ctx, base, object_find_seat_value, child, holderAt);
+            if (found != kNone)
+                return found;
+        }
+        // Not this one: go on with the next one on the same parent
+        child = Load32(childData + 8);
+    }
+    return kNone;
 })
 
 // Whether a unit is seen from outside (third person), and why.
-//   In:  r3 unit; r4 where to put why: 0 nothing, 1 it boards a vehicle, 2 it sits in one, 3 it gets in or out, 4 it
-//        holds a torn-off turret
+//   In:  r3 unit; r4 where to put why: 0 nothing, 1 it boards a vehicle, 2 it sits in something, 3 it gets in or out, 4 its weapon wants it
 //   Out: r3 = 1 or 0
 // (name unconfirmed)
-H3_REPLACE_STORES(8209A3C8, unit_is_seen_in_third_person, {
-    constexpr uint32_t kSeatLabels = 0x8273D504;  // names of five ways to hold a weapon
-    uint32_t object = ctx.r3.u32, out = ctx.r4.u32;
-    WatchOut(stores, run, out, 4);
-    stores.Store32(out, 0);
-    uint32_t mode = 0, result = 0;
-    if (object == objects::kNone)
-        return 0u;
-    uint32_t data = objects::ObjectData(ctx, object);
-    uint32_t parent = objects::Load32(data + 16);
-    // It sits in something
-    if (parent != objects::kNone)
+H3_REPLACE_INT(8209A3C8, unit_is_seen_in_third_person, {
+    const uint32_t unit = ctx.r3.u32, why = ctx.r4.u32;
+    constexpr uint32_t kBoards = 1, kSits = 2, kGetsInOrOut = 3, kForWeapon = 4;
+    GuestFrame frame(ctx, base, 48);
+    Store32(why, 0);
+    if (unit == kNone)
+        return 0;
+    const uint32_t data = Data(ctx, unit), parent = Load32(data + 16);
+    bool seatWantsIt = false;
+    if (parent != kNone)
     {
-        uint32_t parentData = objects::ObjectData(ctx, parent);
-        uint32_t entry = data + uint32_t(int32_t(objects::LoadS16(data + 336)));
-        uint32_t label = objects::kNone;
-        if ((objects::Load16(entry + 128) >> 6) & 1)
-            label = objects::Load32(entry + 144);
-        uint32_t seatFlag6 = 0;
-        // What does the seat say?
-        if (objects::ShiftBit(uint32_t(int32_t(objects::LoadS8(parentData + 154)))) & kUnitTypeMask)
+        // It sits in something. Which animation does it play?
+        const uint32_t state = data + SignedShort(data + 336), parentData = Data(ctx, parent);
+        const uint32_t animation = (Load16(state + 128) >> 6 & 1) != 0 ? Load32(state + 144) : kNone;
+        // What does the definition of the vehicle say about the seat (228 bytes each)?
+        bool isForBoarding = false;
+        const uint32_t seat = SignedShort(data + 582);
+        if ((ShiftBit(Signed8(Load8(parentData + 154))) & kUnitTypeMask) != 0 && seat != kNone)
         {
-            int32_t seat = objects::LoadS16(data + 582);
-            // Its place in the vehicle, -1 for none. Each seat has 228 bytes in the vehicle's
-            // definition
-            if (seat != -1)
-            {
-                uint32_t tag = objects::RawTagAddress(objects::Load32(parentData));
-                uint32_t flags = objects::Load32(objects::Load32(tag + 676) + uint32_t(seat) * 228);
-                seatFlag6 = (flags >> 6) & 1;
-                if ((flags >> 4) & 1)
-                    result = 1;
-            }
+            const uint32_t flags = Load32(Load32(TagData(Load32(parentData)) + 676) + seat * 228);
+            isForBoarding = (flags >> 6 & 1) != 0;
+            seatWantsIt = (flags >> 4 & 1) != 0;
         }
-        if (seatFlag6 == 0)
-            mode = 2;
-        else
-        {
-            // sub_820ED230(object)
-            // Is it one of the animations for boarding?
-            uint32_t header = objects::ObjectHeader(ctx, object);
-            uint32_t own = objects::Load32(header + 12);
-            uint32_t ownLabel = objects::Load32(own + uint32_t(int32_t(objects::LoadS16(own + 336))) + 144);
-            bool listed = false;
-            // A biped, vehicle or other unit has a list of five; anything else has only the one
-            if (objects::ShiftBit(objects::Load8(header + 3)) & kUnitTypeMask)
-            {
-                for (uint32_t i = 0; i < 5 && !listed; i++)
-                    listed = objects::Load32(kSeatLabels + i * 4) == ownLabel;
-            }
-            else
-                listed = ownLabel == 84;
-            if (listed)
-                mode = 1;
-            // 85 and 1190 are special cases; everything else is a usual one
-            else
-                mode = (label == 85 || label == 1190) ? 3 : 2;
-        }
-        stores.Store32(out, mode);
+        uint32_t reason = kSits;
+        if (isForBoarding && True(Call(ctx, base, object_is_in_boarding_mode, unit)))
+            reason = kBoards;
+        else if (isForBoarding && (animation == names::kExit || animation == names::kExitAndDetach))
+            reason = kGetsInOrOut;
+        Store32(why, reason);
     }
-    // Which weapon is in the right hand? +608 is where the four weapons are, that is 152 words
-    int32_t slot = objects::LoadS8(data + 602);
-    if (slot != -1)
+    // Does the definition of the weapon in its right hand have the bit for this?
+    const uint32_t slot = Signed8(Load8(data + 602));
+    if (slot != kNone)
     {
-        uint32_t held = objects::Load32(data + uint32_t(slot + 152) * 4);
-        // Does the weapon's definition have the bit for this? Then the answer is 4
-        if (held != objects::kNone && ((objects::Load32(DefinitionTag(ctx, held) + 428) >> 21) & 1))
+        const uint32_t weapon = Load32(data + 608 + slot * 4);
+        if (weapon != kNone && (Load32(DefinitionTag(ctx, weapon) + 428) >> 21 & 1) != 0)
         {
-            stores.Store32(out, 4);
-            return 1u;
+            Store32(why, kForWeapon);
+            return 1;
         }
     }
-    if (mode == 1 || mode == 3 || mode == 4)
-        return 1u;
-    return result;
+    const uint32_t reason = Load32(why);
+    return reason == kBoards || reason == kGetsInOrOut || reason == kForWeapon || seatWantsIt ? 1 : 0;
 })
 
 // Gives the form of a light: a ball, or a cone like a torch's.
-//   In:  r3 light; r4 where to put it (124 bytes: kind, then five numbers)
-//   Out: r3 as r4 came
+//   In:  r3 light {+4 definition, +8 which one of the level's lights, or NONE}; r4 where to put it {+0 kind, +4 to +20 five numbers} (124
+//          bytes)
+//   Out: r3 = r4
 // (name unconfirmed)
-H3_REPLACE_STORES(821105C0, light_get_shape, {
-    uint32_t out = ctx.r4.u32;
-    uint32_t light = objects::DataArrayElement(ctx, tls::kLights, ctx.r3.u32, 228);
-    uint32_t volumeIndex = objects::Load32(light + 8);
-    uint32_t tag = objects::RawTagAddress(objects::Load32(light + 4));
-    uint32_t volume = 0;
+H3_REPLACE_INT(821105C0, light_get_shape, {
+    const uint32_t light = ctx.r3.u32, out = ctx.r4.u32;
+    GuestFrame frame(ctx, base, 32);
+    const uint32_t lightData = TlsElement(ctx, tls::kLights, light, 228), ofLevel = Load32(lightData + 8),
+                   definition = TagData(Load32(lightData + 4));
     // The level can have placed it, and give it another form
-    if (volumeIndex != objects::kNone)
+    const uint32_t volume = ofLevel != kNone ? Load32(Load32(kScenario) + 468) + ofLevel * 140 : 0;
+    const bool isOfLevel = volume != 0 && (Load16(volume + 94) & 1) != 0;
+    const uint32_t kind = SignedShort(isOfLevel ? volume + 92 : definition + 4);
+    // Where the numbers are: width, two proportions, angle, and how far it goes
+    const uint32_t width = isOfLevel ? volume + 120 : definition + 12, angle = isOfLevel ? volume + 132 : definition + 8,
+                   reach = isOfLevel ? volume + 136 : definition + 8;
+    Call(ctx, base, memory_fill, out, 0, 124);
+    Store32(out, kind);
+    if (kind == 0)
     {
-        uint32_t element = objects::Load32(objects::Load32(kGlobalScenario) + 468) + volumeIndex * 140;
-        if (objects::Load16(element + 94) & 1)
-            volume = element;
-    }
-    // The sources of out +4..+20 (the sphere's two radius stores in the original's order: tag +8 to out +8 then +4,
-    // volume +136 to +4 then
-    // +8).
-    uint32_t type = uint32_t(int32_t(objects::LoadS16(volume ? volume + 92 : tag + 4)));
-    uint32_t sources[5];
-    if (volume)
-        sources[0] = volume + 120, sources[1] = volume + 124, sources[2] = volume + 128, sources[3] = volume + 132,
-        sources[4] = volume + 136;
-    else
-        sources[0] = tag + 12, sources[1] = tag + 16, sources[2] = tag + 20, sources[3] = tag + 8, sources[4] = tag + 8;
-    WatchOut(stores, run, out, 124);
-    // memset (sub_8258E5C0): bytes up to a word boundary, then words.
-    // Empty the whole record: single bytes up to the next multiple of 4, then words
-    uint32_t head = (4 - (out & 3)) & 3;
-    for (uint32_t i = 0; i < head; i++)
-        stores.Store8(out + i, 0);
-    for (uint32_t i = head; i + 4 <= 124; i += 4)
-        stores.Store32(out + i, 0);
-    for (uint32_t i = head + ((124 - head) & ~3u); i < 124; i++)
-        stores.Store8(out + i, 0);
-    stores.Store32(out, type);
-    auto bits = [](uint32_t address) { return objects::FloatRegisterBits(objects::Load32(address)); };
-    // A ball: only its radius
-    if (type == 0)
-    {
-        uint32_t radius = bits(sources[4]);
-        stores.Store32(out + (volume ? 4 : 8), radius);
-        stores.Store32(out + (volume ? 8 : 4), radius);
+        // A ball: only its radius
+        StoreFloat(out + 4, Real(reach));
+        StoreFloat(out + 8, Real(reach));
         return out;
     }
-    // A cone: how wide it is at its beginning (not 0), its proportions, its angle, how far it goes
-    uint32_t nearWidth = bits(sources[0]);
-    if (!(Real(sources[0]) > Real(kRealTenThousandth)))
-        nearWidth = bits(kRealTenThousandth);
-    stores.Store32(out + 4, nearWidth);
-    for (uint32_t i = 1; i < 5; i++)
-        stores.Store32(out + 4 + i * 4, bits(sources[i]));
+    // A cone. Its width at the beginning can't be 0
+    StoreFloat(out + 4, Real(width) > Real(kAlmostNothing) ? Real(width) : Real(kAlmostNothing));
+    StoreFloat(out + 8, Real(width + 4));
+    StoreFloat(out + 12, Real(width + 8));
+    StoreFloat(out + 16, Real(angle));
+    StoreFloat(out + 20, Real(reach));
     return out;
 })
 
@@ -1005,33 +709,32 @@ H3_REPLACE_STORES(821105C0, light_get_shape, {
 //   In:  r3 unit; r4 where to put it (12 bytes: +8 one weapon, +9 two, +10 its seat doesn't allow it, or so)
 //   Out: r3 as it came
 // (name unconfirmed)
-H3_REPLACE_STORES(8212F438, object_get_weapon_slot_flags, {
-    uint32_t object = ctx.r3.u32, out = ctx.r4.u32;
-    WatchOut(stores, run, out, 12);
+H3_REPLACE_INT(8212F438, object_get_weapon_slot_flags, {
+    const uint32_t object = ctx.r3.u32, out = ctx.r4.u32;
     // Three single bytes, stored as one word: the check compares stores of the same size
-    stores.Store32(out, 0);
-    stores.Store32(out + 4, 0);
+    Store32(out, 0);
+    Store32(out + 4, 0);
     uint8_t bytes[4] = { 0, 0, 0, 0 };
     auto finish = [&] {
-        stores.Store32(out + 8, (uint32_t(bytes[0]) << 24) | (uint32_t(bytes[1]) << 16) | (uint32_t(bytes[2]) << 8));
+        Store32(out + 8, (uint32_t(bytes[0]) << 24) | (uint32_t(bytes[1]) << 16) | (uint32_t(bytes[2]) << 8));
         return object;
     };
-    uint32_t data = objects::ObjectData(ctx, object);
+    const uint32_t data = objects::ObjectData(ctx, object);
     // Which weapon is in this hand? +608 is where the four weapons are, that is 152 words
     auto slotHolds = [&](uint32_t offset) {
-        int32_t slot = objects::LoadS8(data + offset);
-        return slot != -1 && objects::Load32(data + uint32_t(slot + 152) * 4) != objects::kNone;
+        const int32_t slot = LoadS8(data + offset);
+        return slot != -1 && Load32(data + uint32_t(slot + 152) * 4) != kNone;
     };
     if (slotHolds(602))
         bytes[slotHolds(603) ? 1 : 0] = 1;
     // What does its seat say? 228 bytes for each seat
-    uint32_t parent = objects::Load32(data + 16);
-    if (parent == objects::kNone)
+    const uint32_t parent = Load32(data + 16);
+    if (parent == kNone)
         return finish();
-    int32_t seat = objects::LoadS16(data + 582);
+    const int32_t seat = LoadS16(data + 582);
     if (seat == -1)
         return finish();
-    uint32_t flags = objects::Load32(objects::Load32(DefinitionTag(ctx, parent) + 676) + uint32_t(seat) * 228);
+    const uint32_t flags = Load32(Load32(DefinitionTag(ctx, parent) + 676) + uint32_t(seat) * 228);
     // Bit 5 of the seat says "not", so turn it around
     bytes[2] = uint8_t((~flags >> 5) & 1);
     return finish();
@@ -1043,65 +746,64 @@ H3_REPLACE_STORES(8212F438, object_get_weapon_slot_flags, {
 //        much
 //   Out: r3 = type of object
 // (name unconfirmed)
-H3_REPLACE_STORES(82258740, object_get_damage_reaction, {
+H3_REPLACE_INT(82258740, object_get_damage_reaction, {
+    ppc::FlushModeOff flushModeOff(ctx);
     constexpr uint32_t kScale = 0x82022DB8;  // 0.4
     constexpr uint32_t kMinimum = 0x82022DBC;  // 0.1
     constexpr uint32_t kBipedScale = 0x8203385C;  // 0.2
     constexpr uint32_t kVehicleReal = 0x8203AA48;  // 0.025
-    uint32_t outType = ctx.r4.u32, outReal = ctx.r5.u32;
-    int32_t mode = int32_t(ctx.r6.u32), damage = int32_t(ctx.r7.u32);
-    double scale = ctx.f1.f64;
-    WatchOut(stores, run, outType, 4);
-    WatchOut(stores, run, outReal, 4);
-    uint32_t header = objects::ObjectHeader(ctx, ctx.r3.u32);
-    uint32_t data = objects::Load32(header + 12);
-    uint32_t type = objects::Load8(header + 3);
+    const uint32_t outType = ctx.r4.u32, outReal = ctx.r5.u32;
+    const int32_t mode = int32_t(ctx.r6.u32), damage = int32_t(ctx.r7.u32);
+    const double scale = ctx.f1.f64;
+    const uint32_t header = ObjectHeader(ctx, ctx.r3.u32);
+    const uint32_t data = Load32(header + 12);
+    const uint32_t type = Load8(header + 3);
     // Two sorts always give the same
     if (mode == 7 || mode == 6)
     {
-        stores.Store32(outType, 0);
-        stores.Store32(outReal, objects::SingleBits(Single(scale * Real(kScale))));
+        Store32(outType, 0);
+        StoreFloat(outReal, Single(scale * Real(kScale)));
         return type;
     }
-    stores.Store32(outType, 5);
+    Store32(outType, 5);
     double value = Single(scale * Real(kScale));
-    stores.Store32(outReal, objects::SingleBits(value));
+    StoreFloat(outReal, value);
     // In the campaign at least a little
-    if (objects::Load32(objects::TlsSlot(ctx, 128) + 16) == 1)
+    if (Load32(TlsSlot(ctx, tls::kGameGlobals) + 16) == 1)
     {
-        double minimum = Real(kMinimum);
+        const double minimum = Real(kMinimum);
         if (!(value > minimum))
             value = minimum;
-        stores.Store32(outReal, objects::SingleBits(value));
+        StoreFloat(outReal, value);
     }
-    uint32_t mask = objects::ShiftBit(type);
+    const uint32_t mask = ShiftBit(type);
     // A biped that isn't dead
     if (mask & 1)
     {
-        if ((objects::Load32(data + 276) >> 2) & 1)
+        if ((Load32(data + 276) >> 2) & 1)
             return type;
-        stores.Store32(outType, 7);
-        stores.Store32(outReal, objects::SingleBits(Single(scale * Real(kBipedScale))));
+        Store32(outType, 7);
+        StoreFloat(outReal, Single(scale * Real(kBipedScale)));
         return type;
     }
     // A weapon or equipment
     if (mask & 0xC)
     {
-        stores.Store32(outType, 5);
+        Store32(outType, 5);
         return type;
     }
     // A vehicle; some kinds always give the same
     if (mask & 2)
     {
-        stores.Store32(outType, 5);
-        if (((objects::Load32(objects::RawTagAddress(objects::Load32(data)) + 780) >> 11) & 1) == 0)
+        Store32(outType, 5);
+        if (((Load32(RawTagAddress(Load32(data)) + 780) >> 11) & 1) == 0)
             return type;
-        stores.Store32(outReal, objects::FloatRegisterBits(objects::Load32(kVehicleReal)));
+        StoreFloat(outReal, Real(kVehicleReal));
         return type;
     }
     // These two kinds of damage count as kind 3
     if (damage == 17 || damage == 18)
-        stores.Store32(outType, 3);
+        Store32(outType, 3);
     return type;
 })
 
@@ -1109,16 +811,17 @@ H3_REPLACE_STORES(82258740, object_get_damage_reaction, {
 //   In:  r3 object; r4 name (a string id); r6 where to put the number (0 to 1); r7 where to put whether it is above 0
 //   Out: r3 = 1, or 0 when it isn't one of these
 // (named after its place in the game's table of what objects consist of; see types/object_parts.md)
-H3_REPLACE_STORES(820EC0F8, equipment_get_function_value, {
+H3_REPLACE_INT(820EC0F8, equipment_get_function_value, {
+    ppc::FlushModeOff flushModeOff(ctx);
     constexpr uint32_t kScale = 0x8203385C;  // 0.2
-    uint32_t object = ctx.r3.u32, outValue = ctx.r6.u32, outFlag = ctx.r7.u32;
-    int32_t function = int32_t(ctx.r4.u32);
-    double zero = Real(kRealZero), one = Real(kRealOne);
-    uint32_t data = objects::ObjectData(ctx, object);
-    uint32_t time = objects::TlsSlot(ctx, tls::kGameTimeGlobals);
+    const uint32_t object = ctx.r3.u32, outValue = ctx.r6.u32, outFlag = ctx.r7.u32;
+    const int32_t function = int32_t(ctx.r4.u32);
+    const double zero = Real(kZero), one = Real(kOne);
+    const uint32_t data = objects::ObjectData(ctx, object);
+    const uint32_t time = TlsSlot(ctx, tls::kGameTimeGlobals);
     // Ticks times seconds per tick
     auto seconds = [&](uint32_t since) {
-        int32_t ticks = int32_t(objects::Load32(time + 12) - objects::Load32(data + since));
+        const int32_t ticks = int32_t(Load32(time + 12) - Load32(data + since));
         return Single(double(float(double(int64_t(ticks)))) * Real(time + 8));
     };
     double value;
@@ -1129,11 +832,11 @@ H3_REPLACE_STORES(820EC0F8, equipment_get_function_value, {
     else if (function == names::kDeath)
     {
         // Its definition says how long it takes
-        uint32_t tag = DefinitionTag(ctx, object);
-        if (objects::Load32(tag + 488) == 0)
+        const uint32_t tag = DefinitionTag(ctx, object);
+        if (Load32(tag + 488) == 0)
             return 0u;
         // How much of that time is left, not below 0
-        double left = Single(Real(objects::Load32(tag + 492) + 36) - seconds(376));
+        double left = Single(Real(Load32(tag + 492) + 36) - seconds(376));
         if (!(left > zero))
             left = zero;
         value = Single(-(left * Real(kScale) - one));
@@ -1149,10 +852,8 @@ H3_REPLACE_STORES(820EC0F8, equipment_get_function_value, {
     else
         value = zero;
     // Give the number, and whether it is more than 0
-    WatchOut(stores, run, outValue, 4);
-    WatchOut(stores, run, outFlag, 1);
-    stores.Store32(outValue, objects::SingleBits(value));
-    stores.Store8(outFlag, value > zero ? 1 : 0);
+    StoreFloat(outValue, value);
+    Store8(outFlag, value > zero ? 1 : 0);
     return 1u;
 })
 
@@ -1160,15 +861,16 @@ H3_REPLACE_STORES(820EC0F8, equipment_get_function_value, {
 //   In:  r3 object; r4 name (a string id); r6 where to put the number; r7 where to put whether it is above 0
 //   Out: r3 = 1, or 0 when it is another name
 // (named after its place in the game's table of what objects consist of; see types/object_parts.md)
-H3_REPLACE_STORES(820E4F78, creature_get_function_value, {
-    uint32_t object = ctx.r3.u32, outValue = ctx.r6.u32, outFlag = ctx.r7.u32;
+H3_REPLACE_INT(820E4F78, creature_get_function_value, {
+    ppc::FlushModeOff flushModeOff(ctx);
+    const uint32_t object = ctx.r3.u32, outValue = ctx.r6.u32, outFlag = ctx.r7.u32;
     // Only this one name is known here
     if (int32_t(ctx.r4.u32) != names::kShooting)
         return 0u;
-    double zero = Real(kRealZero), one = Real(kRealOne);
-    uint32_t data = objects::ObjectData(ctx, object);
+    const double zero = Real(kZero), one = Real(kOne);
+    const uint32_t data = objects::ObjectData(ctx, object);
     // A mark of the object says whether it is 1 or 0
-    double value = (objects::Load16(data + 384) & 0x20) != 0 ? one : zero;
+    double value = (Load16(data + 384) & 0x20) != 0 ? one : zero;
     // The original keeps every such number between 0 and 1. This one is that anyway
     if (value > zero)
     {
@@ -1178,10 +880,8 @@ H3_REPLACE_STORES(820E4F78, creature_get_function_value, {
     else
         value = zero;
     // When we are being checked: compare these places, too
-    WatchOut(stores, run, outValue, 4);
-    WatchOut(stores, run, outFlag, 1);
-    stores.Store32(outValue, objects::SingleBits(value));
-    stores.Store8(outFlag, value > zero ? 1 : 0);
+    StoreFloat(outValue, value);
+    Store8(outFlag, value > zero ? 1 : 0);
     return 1u;
 })
 
@@ -1189,34 +889,33 @@ H3_REPLACE_STORES(820E4F78, creature_get_function_value, {
 //   In:  r3 object; r4 where to put forward, or 0; r5 where to put up, or 0
 //   Out: r3 as it came
 // (name unconfirmed)
-H3_REPLACE_STORES(820A1B48, object_get_orientation, {
-    uint32_t object = ctx.r3.u32, outForward = ctx.r4.u32, outUp = ctx.r5.u32;
-    uint32_t data = objects::ObjectData(ctx, object);
-    uint32_t parent = objects::Load32(data + 16);
-    WatchOut(stores, run, outForward, 12);
-    WatchOut(stores, run, outUp, 12);
+H3_REPLACE_INT(820A1B48, object_get_orientation, {
+    ppc::FlushModeOff flushModeOff(ctx);
+    const uint32_t object = ctx.r3.u32, outForward = ctx.r4.u32, outUp = ctx.r5.u32;
+    const uint32_t data = objects::ObjectData(ctx, object);
+    const uint32_t parent = Load32(data + 16);
     // It isn't attached to anything
-    if (parent == objects::kNone)
+    if (parent == kNone)
     {
         for (uint32_t i = 0; i < 12 && outForward != 0; i += 4)
-            stores.Store32(outForward + i, objects::Load32(data + 96 + i));
+            Store32(outForward + i, Load32(data + 96 + i));
         for (uint32_t i = 0; i < 12 && outUp != 0; i += 4)
-            stores.Store32(outUp + i, objects::Load32(data + 108 + i));
+            Store32(outUp + i, Load32(data + 108 + i));
         return ctx.r3.u32;
     }
-    uint32_t parentData = objects::ObjectData(ctx, parent);
+    const uint32_t parentData = objects::ObjectData(ctx, parent);
     // Otherwise turn both with the bone it is attached to
-    uint32_t matrix = parentData + uint32_t(int32_t(objects::LoadS16(parentData + 316)) + int32_t(objects::LoadS8(data + 20)) * 52);
+    const uint32_t matrix = parentData + uint32_t(int32_t(LoadS16(parentData + 316)) + int32_t(LoadS8(data + 20)) * 52);
     auto rotate = [&](uint32_t vector, uint32_t out) {
         // The three directions of the bone, each times one of the numbers. That is how a matrix turns a vector
-        double x = Real(vector), y = Real(vector + 4), z = Real(vector + 8);
+        const double x = Real(vector), y = Real(vector + 4), z = Real(vector + 8);
         for (uint32_t i = 0; i < 12; i += 4)
         {
             // Each part of the result is made of all three parts: y, z and x, in the original's order
             double value = Single(Real(matrix + 16 + i) * y);
             value = Single(Real(matrix + 28 + i) * z + value);
             value = Single(Real(matrix + 4 + i) * x + value);
-            stores.Store32(out + i, objects::SingleBits(value));
+            StoreFloat(out + i, value);
         }
     };
     // The object has two directions, ahead and up; turn those that the caller wants
@@ -1228,48 +927,32 @@ H3_REPLACE_STORES(820A1B48, object_get_orientation, {
 })
 
 // Prepares a record about a biped as an obstacle: where it stands, how high and how wide it is.
-//   In:  r3 biped; r4 passed on; r5 the record {+0 whether it is a ball, +4 where, +24 height, +28 passed on, +32
-//        biped, +36 radius}
-//   Out: r3 = the record's address + 4
+//   In:  r3 biped {+316 where its bones are}; r4 passed on; r5 the record {+0 whether it is a ball, +4 where, +16 how high, +28 passed on, +32
+//          biped, +36 how wide}
+//   Out: r3 is a leftover
 // (name unconfirmed)
-H3_REPLACE_STORES(824F85F0, biped_obstacle_initialize, {
-    uint32_t object = ctx.r3.u32, other = ctx.r4.u32, out = ctx.r5.u32;
-    uint32_t data = objects::ObjectData(ctx, object);
-    // Its first bone says where it is drawn: that counts, except for the height
-    uint32_t matrix = data + uint32_t(int32_t(objects::LoadS16(data + 316)));
-    uint32_t point[3], real, height;
-    {
-        h3::native::GuestFrame frame(ctx, base, 32);
-        // The pill that stands for it
-        h3::native::Call(ctx, base, sub_8210AB90, object, frame.Address(0), frame.Address(12), frame.Address(16));
-        // Copy it from the stack
-        for (uint32_t i = 0; i < 3; i++)
-            point[i] = objects::Load32(frame.Address(i * 4));
-        real = objects::Load32(frame.Address(12));
-        height = objects::Load32(frame.Address(16));
-    }
-    WatchOut(stores, run, out, 40);
-    // Where it is. x and y are then replaced by those of its first bone
-    for (uint32_t i = 0; i < 3; i++)
-        stores.Store32(out + 4 + i * 4, point[i]);
-    stores.Store32(out + 4, objects::Load32(matrix + 40));
-    stores.Store32(out + 8, objects::Load32(matrix + 44));
-    // With a height of 0 it is a ball
-    double zero = Real(kRealZero);
-    float realValue;
-    std::memcpy(&realValue, &real, sizeof(realValue));
-    stores.Store8(out, double(realValue) == zero ? 1 : 0);
-    // It stands upright: only z has a size
-    stores.Store32(out + 16, objects::SingleBits(zero));
-    stores.Store32(out + 20, objects::SingleBits(zero));
-    stores.Store32(out + 24, real);
-    stores.Store32(out + 28, other);
+H3_REPLACE_INT(824F85F0, biped_obstacle_initialize, {
+    ppc::FlushModeOff flushModeOff(ctx);
+    const uint32_t biped = ctx.r3.u32, passedOn = ctx.r4.u32, obstacle = ctx.r5.u32;
+    GuestFrame frame(ctx, base, 48);
+    const uint32_t data = Data(ctx, biped), firstBone = data + SignedShort(data + 316);
+    // The pill that stands for it: where, how high, how wide
+    const uint32_t heightAt = frame.Address(0), radiusAt = frame.Address(4);
+    Call(ctx, base, biped_get_collision_pill, biped, obstacle + 4, heightAt, radiusAt);
+    // Its first bone says where it is drawn: that counts for x and y
+    StoreFloat(obstacle + 4, Real(firstBone + 40));
+    StoreFloat(obstacle + 8, Real(firstBone + 44));
+    // It stands upright, so only z has a height. Without a height it is a ball
+    const double height = Real(heightAt), zero = Real(kZero);
+    Store8(obstacle, height == zero ? 1 : 0);
+    StoreFloat(obstacle + 16, zero);
+    StoreFloat(obstacle + 20, zero);
+    StoreFloat(obstacle + 24, height);
+    Store32(obstacle + 28, passedOn);
     // A little wider, so that nobody touches it
-    float heightValue;
-    std::memcpy(&heightValue, &height, sizeof(heightValue));
-    stores.Store32(out + 36, objects::SingleBits(Single(double(heightValue) + Real(kRealFifteenHundredths))));
-    stores.Store32(out + 32, object);
-    return out + 4;
+    StoreFloat(obstacle + 36, Single(Real(radiusAt) + Real(kRealFifteenHundredths)));
+    Store32(obstacle + 32, biped);
+    return ctx.r3.u32;
 })
 
 // Copies what drawing needs to know about an object's state: how much camouflage, how large its shield is, how it
@@ -1278,26 +961,25 @@ H3_REPLACE_STORES(824F85F0, biped_obstacle_initialize, {
 //   In:  r3 object; r4 {+68 areas that show it, +72 the record}
 //   Out: r3 = 0, or as it came
 // (name unconfirmed)
-H3_REPLACE_STORES(8215A908, object_render_state_quantize, {
+H3_REPLACE_INT(8215A908, object_render_state_quantize, {
+    ppc::FlushModeOff flushModeOff(ctx);
     constexpr uint32_t kQuantizeScale = 0x82000A2C;  // 255.0
     constexpr uint32_t kOffsetScale = 0x8203385C;  // 0.2
-    uint32_t object = ctx.r3.u32, info = ctx.r4.u32;
-    uint32_t record = objects::Load32(info + 72);
+    const uint32_t object = ctx.r3.u32, info = ctx.r4.u32;
+    const uint32_t record = Load32(info + 72);
     if (record == 0)
         return object;
-    uint32_t header = objects::ObjectHeader(ctx, object);
-    uint32_t data = objects::Load32(header + 12);
-    uint32_t definition = objects::RawTagAddress(objects::Load32(data));
+    const uint32_t header = ObjectHeader(ctx, object);
+    const uint32_t data = Load32(header + 12);
+    const uint32_t definition = RawTagAddress(Load32(data));
     // In check mode: remember what is there now, to compare later
-    WatchOut(stores, run, record + 569, 4);
-    WatchOut(stores, run, info + 68, 4);
-    double zero = Real(kRealZero), one = Real(kRealOne);
+    const double zero = Real(kZero), one = Real(kOne);
     // From 0 to 1 to a whole number, 0 to 255
     auto quantize = [&](double value) {
-        double scaled = Single(value * Real(kQuantizeScale));
+        const double scaled = Single(value * Real(kQuantizeScale));
         return uint8_t(int64_t(std::trunc(scaled)) & 0xFF);
     };
-    uint32_t type = objects::Load8(header + 3) & 63u;
+    const uint32_t type = Load8(header + 3) & 63u;
     uint8_t b0 = 0, b1 = 0, b2 = 0;
     if (type < 32 && ((1u << type) & kUnitTypeMask) != 0)
     {
@@ -1305,169 +987,131 @@ H3_REPLACE_STORES(8215A908, object_render_state_quantize, {
         double v = Real(data + 856);
         v = v > zero ? (v >= one ? one : v) : zero;
         b0 = quantize(v);
-        stores.Store8(record + 570, b0);
+        Store8(record + 570, b0);
         // A shield above 100%: an overshield
         auto clampNanToZero = [&](double w) { return w > zero ? (w < one ? w : one) : zero; };
-        double w = Single(Single(Real(data + 252) - one) * Real(kOffsetScale));
+        const double w = Single(Single(Real(data + 252) - one) * Real(kOffsetScale));
         b1 = quantize(clampNanToZero(w));
-        stores.Store8(record + 571, b1);
+        Store8(record + 571, b1);
         b2 = quantize(clampNanToZero(Real(data + 256)));
-        stores.Store8(record + 572, b2);
+        Store8(record + 572, b2);
         // A piece of equipment that protects it (an invincibility, for example) makes it glow at least half
-        uint32_t other = objects::Load32(data + 640);
-        if (other != objects::kNone)
+        const uint32_t other = Load32(data + 640);
+        if (other != kNone)
         {
             double fraction = zero;
-            if (objects::Load32(objects::RawTagAddress(objects::ObjectDefinition(ctx, other)) + 536) != 0)
+            if (Load32(RawTagAddress(objects::ObjectDefinition(ctx, other)) + 536) != 0)
             {
-                h3::native::Call(ctx, base, sub_820EBA28, other);
+                Call(ctx, base, object_get_timer_fraction_remaining, other);
                 fraction = ctx.f1.f64;
             }
-            if (fraction > Real(kRealTenThousandth))  // "Not a number" (NaN) has to go the same way here as on the console
-                stores.Store8(record + 571, b1 > 127 ? b1 : uint8_t(127));
+            if (fraction > Real(kAlmostNothing))  // "Not a number" (NaN) has to go the same way here as on the console
+                Store8(record + 571, b1 > 127 ? b1 : uint8_t(127));
         }
     }
     else
     {
-        stores.Store8(record + 570, 0);
-        stores.Store8(record + 571, 0);
-        stores.Store8(record + 572, 0);
+        Store8(record + 570, 0);
+        Store8(record + 571, 0);
+        Store8(record + 572, 0);
     }
-    stores.Store8(record + 569, 0);
+    Store8(record + 569, 0);
     // The ball around it
-    for (uint32_t i = 0; i < 16; i += 4)
-        stores.Store32(record + 576 + i, objects::Load32(data + 32 + i));
+    Copy(record + 576, data + 32, 16);
     uint32_t mask = 0;
-    stores.Store32(info + 68, mask);
+    Store32(info + 68, mask);
     // Is it part of any of the cutscene's lights, or the like? One bit for each
-    if ((objects::Load32(data + 4) >> 15) & 1)
+    if ((Load32(data + 4) >> 15) & 1)
     {
-        uint32_t table = objects::TlsSlot(ctx, 156);
-        int32_t count = int32_t(objects::Load32(table + 4020));
+        const uint32_t table = TlsSlot(ctx, tls::kCinematicNow);
+        const int32_t count = int32_t(Load32(table + 4020));
         // Go through all of them; each has 132 bytes, with a list of its objects from +36 on
         for (int32_t i = 0; i < count; i++)
         {
-            uint32_t entry = table + 4024 + uint32_t(i) * 132;
-            int32_t listed = int32_t(objects::Load32(entry + 32));
+            const uint32_t entry = table + 4024 + uint32_t(i) * 132;
+            const int32_t listed = int32_t(Load32(entry + 32));
             for (int32_t j = 0; j < listed; j++)
                 // This object is in its list: turn on the bit for it. There are only 32 bits
-                if (objects::Load32(entry + 36 + uint32_t(j) * 4) == object)
+                if (Load32(entry + 36 + uint32_t(j) * 4) == object)
                 {
                     mask |= i < 32 ? 1u << i : 0u;
-                    stores.Store32(info + 68, mask);
+                    Store32(info + 68, mask);
                     break;
                 }
         }
     }
-    uint32_t effect = objects::Load32(definition + 64);
+    const uint32_t effect = Load32(definition + 64);
     // This kind is always drawn like that
-    if (effect != objects::kNone && (objects::Load32(objects::RawTagAddress(effect) + 232) & 1))
-        stores.Store8(record + 570, 255);
+    if (effect != kNone && (Load32(RawTagAddress(effect) + 232) & 1))
+        Store8(record + 570, 255);
     return 0u;
 })
 
 // Gives what drawing has to know about an object: its type, some flags and the ball around it.
-//   In:  r3 object; r4 where to put it (20 bytes)
+//   In:  r3 object {+48 the ball}; r4 where to put it {+0 type, +1 flags: 1 isn't to be drawn, 2 has no shadow, 4 dead, 8 visible, +2 what
+//          object_saved_flags_get says, +4 middle, +16 radius}
 //   Out: r3 = 1 when it is hidden, else 0
 // (name unconfirmed)
-H3_REPLACE_STORES(820E3730, object_get_render_description, {
-    uint32_t object = ctx.r3.u32, out = ctx.r4.u32;
-    uint32_t header = objects::ObjectHeader(ctx, object);
-    uint32_t data = objects::Load32(header + 12);
-    uint32_t renderFlags = ((objects::Load32(data + 4) >> 9) & 1) ? RenderFlags(ctx, object) : 0;
-    uint32_t definition = objects::RawTagAddress(objects::Load32(data));
+H3_REPLACE_INT(820E3730, object_get_render_description, {
+    const uint32_t object = ctx.r3.u32, out = ctx.r4.u32;
+    constexpr uint32_t kDead = 4, kVisible = 8, kMachinePart = 9;
+    GuestFrame frame(ctx, base, 32);
+    const uint32_t data = Data(ctx, object);
+    const uint32_t savedFlags = (Load32(data + 4) >> 9 & 1) != 0 ? Call(ctx, base, object_saved_flags_get, object) : 0;
     // Has it a model that can be drawn?
-    bool tagged = false;
-    uint32_t reference = objects::Load32(definition + 64);
-    if (reference != objects::kNone)
-        tagged = objects::Load32(objects::RawTagAddress(reference) + 12) != objects::kNone;
+    const uint32_t definition = TagData(Load32(data)), model = Load32(definition + 64);
+    const bool canBeDrawn = model != kNone && Load32(TagData(model) + 12) != kNone;
     // Does it cast a shadow? The definition says it, or its type
-    bool qualifies = false;
-    if ((objects::Load16(data + 4) & 1) == 0 && (objects::Load16(definition + 2) & 1) == 0)
+    bool hasShadow = false;
+    if ((Load16(data + 4) & 1) == 0 && (Load16(definition + 2) & 1) == 0)
     {
-        int32_t kind = objects::LoadS16(definition + 24), type = objects::LoadS16(definition);
-        if (kind == 0)
-            qualifies = type == 0 || type == 1 || type == 2;
-        else if (kind != 1)
-            qualifies = !(type == 5 || type == 3 || type == 9);
+        const uint32_t shadow = SignedShort(definition + 24), type = SignedShort(definition);
+        if (shadow == 0)
+            hasShadow = type <= 2;
+        else if (shadow != 1)
+            hasShadow = type != 5 && type != 3 && type != 9;
     }
-    // 2: no shadow; 1: not to be drawn; 4: dead; 8: visible
-    uint32_t flags = qualifies ? 0 : 2;
-    uint8_t objectType = objects::Load8(data + 154);
-    // It or something it is attached to may be hidden
-    if (tagged)
-    {
-        auto hidden = HiddenWithParents(ctx, object);
-        if (!hidden)
-            return std::nullopt;
-        flags = (!*hidden && objectType != 9) ? (flags & 0xFE) : (flags | 1);
-    }
-    else
+    uint32_t flags = hasShadow ? 0 : 2;
+    // It, or something it is attached to, may be hidden
+    if (!canBeDrawn || True(Call(ctx, base, object_or_parent_is_hidden, object)) || Load8(data + 154) == kMachinePart)
         flags |= 1;
-    // A biped with flag 4 is dead
-    if (int8_t(objectType) == 0 && ((objects::Load32(data + 276) >> 2) & 1))
-        flags |= 4;
-    else
-        flags &= 251;
-    // The same question again, for flag 8
-    auto hidden = HiddenWithParents(ctx, object);
-    if (!hidden)
-        return std::nullopt;
-    flags = (!*hidden && int8_t(objectType) != 9) ? (flags | 8) : (flags & 247);
-    // Now give all of it: definition, type, flags, and the ball around it
-    WatchOut(stores, run, out, 20);
-    stores.Store32(out + 16, objects::Load32(data + 60));
-    stores.Store8(out, objectType);
-    stores.Store16(out + 2, uint16_t(renderFlags));
-    stores.Store8(out + 1, uint8_t(flags));
-    for (uint32_t i = 0; i < 12; i += 4)
-        stores.Store32(out + 4 + i, objects::Load32(data + 48 + i));
-    return *hidden ? 1u : 0u;
+    // Only a biped can be dead
+    const uint32_t type = Load8(data + 154);
+    if (type == 0 && (Load32(data + 276) >> 2 & 1) != 0)
+        flags |= kDead;
+    const uint32_t isHidden = Call(ctx, base, object_or_parent_is_hidden, object);
+    if (!True(isHidden) && type != kMachinePart)
+        flags |= kVisible;
+    StoreFloat(out + 16, Real(data + 60));
+    Store8(out, type);
+    Store16(out + 2, savedFlags);
+    Store8(out + 1, flags);
+    Copy(out + 4, data + 48, 12);
+    return isHidden;
 })
 
 // Gives where an object is in the world.
-//   In:  r3 object; r4 where to put it
+//   In:  r3 object {+16 what it is attached to, +20 to which bone, +84 position}; r4 where to put it
 //   Out: r3 = r4
 // (name unconfirmed)
-H3_REPLACE_STORES(8209A080, object_get_origin, {
-    uint32_t object = ctx.r3.u32, out = ctx.r4.u32;
-    uint32_t data = objects::ObjectData(ctx, object);
-    uint32_t parent = objects::Load32(data + 16);
-    WatchOut(stores, run, out, 12);
-    h3::native::cseries::StoreOverlay memory(stores);
-    uint32_t point = data + 84;
-    // It isn't attached to anything: its position is that in the world
-    if (parent == objects::kNone)
+H3_REPLACE_INT(8209A080, object_get_origin, {
+    const uint32_t object = ctx.r3.u32, out = ctx.r4.u32;
+    GuestFrame frame(ctx, base, 16);
+    const uint32_t data = Data(ctx, object), parent = Load32(data + 16), position = data + 84;
+    if (parent == kNone)
     {
-        for (uint32_t i = 0; i < 12; i += 4)
-            memory.Store32(out + i, memory.Load32(point + i));
+        // It isn't attached to anything: its position is that in the world
+        Copy(out, position, 12);
         return out;
     }
-    uint32_t parentData = objects::ObjectData(ctx, parent);
     // Otherwise it is as seen from a bone of what it is attached to
-    uint32_t m = parentData + uint32_t(int32_t(objects::LoadS16(parentData + 316)) + int32_t(objects::LoadS8(data + 20)) * 52);
-    auto real = [&](uint32_t address) { return double(memory.LoadFloat(address)); };
-    double y = real(point + 4), z = real(point + 8), x = real(point + 0);
-    // Size, then turn, then move
-    double scale = real(m + 0);
-    y = Single(y * scale);
-    z = Single(z * scale);
-    x = Single(x * scale);
-    for (uint32_t o = 0; o < 12; o += 4)
-    {
-        // Turn it: each part of the result is made of all three parts
-        double v = Single(real(m + 16 + o) * y);
-        v = Single(real(m + 28 + o) * z + v);
-        v = Single(real(m + 4 + o) * x + v);
-        // And move it
-        v = Single(v + real(m + 40 + o));
-        memory.Store32(out + o, objects::SingleBits(v));
-    }
+    const uint32_t parentData = Data(ctx, parent), bone = parentData + SignedShort(parentData + 316) + Signed8(Load8(data + 20)) * 52;
+    Call(ctx, base, matrix4x3_transform_point, bone, position, out);
     return out;
 })
 
-PPC_EXTERN_FUNC(sub_820A1CB8);  // vehicle_passenger_iterator_new
-PPC_EXTERN_FUNC(sub_820A1D78);  // object_passenger_iterator_next
+H3_GAME_FUNCTION(820A1CB8, vehicle_passenger_iterator_new);
+H3_GAME_FUNCTION(820A1D78, object_passenger_iterator_next);
 
 namespace
 {
@@ -1476,20 +1120,17 @@ namespace
     {
         // By Pythagoras
         double length = Single(std::sqrt(Single(y * y + Single(x * x))));
-        if (std::fabs(length) < Real(kRealTenThousandth))
+        if (std::fabs(length) < Real(kAlmostNothing))
             return;
         // Dividing once and multiplying twice is faster than dividing twice
-        double inverse = Single(Real(kRealOne) / length);
+        double inverse = Single(Real(kOne) / length);
         x = Single(inverse * x);
         y = Single(y * inverse);
     }
-}
 
-namespace
-{
     // Turns the way the driver steers (+496, as seen from where the driver looks) into how that is seen from the vehicle. Two
     // functions below do this
-    uint32_t SteeringFromBody(const PPCContext& ctx, GuestStores& stores, Run run, uint32_t object, uint32_t out)
+    uint32_t SteeringFromBody(const PPCContext& ctx, uint32_t object, uint32_t out)
     {
         uint32_t data = objects::ObjectData(ctx, object);
         // Two flat directions, both one long: where the driver looks, and where the vehicle points
@@ -1504,10 +1145,9 @@ namespace
         double s = Single(ay * fx - fyAx);
         // Turn the way of the stick by that angle
         double p0 = Real(data + 496), p1 = Real(data + 500);
-        WatchOut(stores, run, out, 12);
-        stores.Store32(out + 8, objects::FloatRegisterBits(objects::Load32(data + 504)));
-        stores.Store32(out + 4, objects::SingleBits(p0 * s + Single(p1 * c)));
-        stores.Store32(out + 0, objects::SingleBits(p0 * c - Single(p1 * s)));
+        StoreFloat(out + 8, Real(data + 504));
+        StoreFloat(out + 4, p0 * s + Single(p1 * c));
+        StoreFloat(out + 0, p0 * c - Single(p1 * s));
         return object;
     }
 }
@@ -1518,125 +1158,90 @@ namespace
 //        numbers)
 //   Out: r3 as it came
 // (name after what it does; the steps of alien scouts and guardians ask it)
-H3_REPLACE_STORES(82367060, vehicle_get_steering_from_body, {
-    return SteeringFromBody(ctx, stores, run, ctx.r3.u32, ctx.r4.u32);
+H3_REPLACE_INT(82367060, vehicle_get_steering_from_body, {
+    ppc::FlushModeOff flushModeOff(ctx);
+    return SteeringFromBody(ctx, ctx.r3.u32, ctx.r4.u32);
 })
 
 // Gives how the driver of an alien scout (such as a Ghost) steers. One kind of them can only go forward and back.
-//   In:  r3 vehicle {+496 how the driver steers: forward, to the side, up}; r4 where to put it (three numbers)
+//   In:  r3 vehicle {+496 how the driver pushes the stick}; r4 where to put it
 //   Out: r3 as it came
-// (name after what it does; the kind of vehicle is known from vehicle_step, 0x820F1B88, and from its tag)
-H3_REPLACE_STORES(82372970, scout_get_steering, {
-    uint32_t object = ctx.r3.u32, out = ctx.r4.u32;
-    uint32_t data = objects::ObjectData(ctx, object);
-    uint32_t definition = objects::RawTagAddress(objects::Load32(data + 0));
-    // Its tag says which kind of scout it is (4 is the last one). All others can go to the side
-    if (objects::Load8(objects::Load32(definition + 824) + 40) != 4)
-        return SteeringFromBody(ctx, stores, run, object, out);
-    WatchOut(stores, run, out, 12);
-    h3::native::cseries::StoreOverlay memory(stores);
-    uint32_t zero = objects::FloatRegisterBits(objects::Load32(kRealZero));
-    memory.Store32(out + 0, memory.Load32(data + 496));
-    memory.Store32(out + 4, memory.Load32(data + 500));
-    uint32_t z = memory.Load32(data + 504);
-    // This kind can't go to the side
-    memory.Store32(out + 4, zero);
-    memory.Store32(out + 8, z);
-    return object;
+// (name unconfirmed)
+H3_REPLACE_INT(82372970, scout_get_steering, {
+    const uint32_t vehicle = ctx.r3.u32, out = ctx.r4.u32;
+    constexpr uint32_t kOnlyForward = 4;
+    const uint32_t data = Data(ctx, vehicle);
+    // The definition says which kind of scout it is
+    if (Load8(Load32(TagData(Load32(data)) + 824) + 40) != kOnlyForward)
+        return Call(ctx, base, vehicle_get_steering_from_body, vehicle, out);
+    Copy(out, data + 496, 12);
+    StoreFloat(out + 4, Real(kZero));
+    return vehicle;
 })
 
 // Notes for the AI where an object is.
-//   In:  r3 object; r4 record {+0 flags: 1 it is attached to something, +20 where, +32 on what}
-//   Out: r3 = the record's address + 20
+//   In:  r3 object {+16 on what it is}; r4 record {+0 flags: 1 it is attached to something, +20 where, +32 part of the level}
+//   Out: r3 is a leftover
 // (name unconfirmed)
-H3_REPLACE_STORES(82526B00, ai_object_record_from_object, {
-    uint32_t object = ctx.r3.u32, record = ctx.r4.u32;
-    uint32_t data = objects::ObjectData(ctx, object);
-    uint32_t point[3];
-    {
-        h3::native::GuestFrame frame(ctx, base, 16);
-        // Where is it in the world?
-        h3::native::Call(ctx, base, sub_8209A080, object, frame.Address(0));
-        for (uint32_t i = 0; i < 3; i++)
-            point[i] = objects::Load32(frame.Address(i * 4));
-    }
-    WatchOut(stores, run, record, 36);
-    // Write the place down; it isn't in a known part of the level yet
-    for (uint32_t i = 0; i < 3; i++)
-        stores.Store32(record + 20 + i * 4, point[i]);
-    stores.Store32(record + 32, objects::kNone);
-    // The lowest bit says whether it hangs on another object
-    uint16_t flags = objects::Load16(record);
-    stores.Store16(record, objects::Load32(data + 16) != objects::kNone ? uint16_t(flags | 1) : uint16_t(flags & 0xFFFE));
-    return record + 20;
+H3_REPLACE_INT(82526B00, ai_object_record_from_object, {
+    const uint32_t object = ctx.r3.u32, record = ctx.r4.u32;
+    constexpr uint32_t kIsAttached = 1;
+    GuestFrame frame(ctx, base, 16);
+    const uint32_t data = Data(ctx, object);
+    Call(ctx, base, object_get_origin, object, record + 20);
+    // It isn't in a known part of the level yet
+    Store32(record + 32, kNone);
+    Store16(record, Load32(data + 16) != kNone ? Load16(record) | kIsAttached : Load16(record) & ~kIsAttached);
+    return ctx.r3.u32;
 })
 
 // Works out to which team a unit belongs: that of its player or actor; a vehicle has the team of who sits in it.
 //   In:  r3 unit {+364 actor, +376 the team, +380 player}
 //   Out: r3 is what the last function left, or as it came
 // (name unconfirmed)
-H3_REPLACE_STORES(82323D58, unit_update_team, {
-    constexpr uint32_t kTlsPlayers = 96, kPlayerBytes = 880;
-    constexpr uint32_t kTlsActors = 92, kActorBytes = 2700;
-    uint32_t object = ctx.r3.u32;
-    uint32_t data = objects::ObjectData(ctx, object);
+H3_REPLACE_INT(82323D58, unit_update_team, {
+    const uint32_t unit = ctx.r3.u32;
+    constexpr uint32_t kVehicle = 1;
+    GuestFrame frame(ctx, base, 80);
+    const uint32_t data = Data(ctx, unit), teamAt = data + 376;
     // Dead: it keeps its team
-    if ((objects::Load32(data + 276) >> 2) & 1)
-        return object;
-    // Does a player steer it? Then their team
-    uint32_t player = objects::Load32(data + 380);
-    if (player != objects::kNone)
+    if ((Load32(data + 276) >> 2 & 1) != 0)
+        return ctx.r3.u32;
+    // Does a player or an actor steer it? Then their team
+    const uint32_t player = Load32(data + 380), actor = Load32(data + 364);
+    if (player != kNone)
     {
-        stores.Store32(data + 376, objects::Load32(objects::DataArrayElement(ctx, kTlsPlayers, player, kPlayerBytes) + 312));
-        return object;
+        Store32(teamAt, Load32(TlsElement(ctx, tls::kPlayers, player, 880) + 312));
+        return ctx.r3.u32;
     }
-    // Or an actor? Then the actor's team
-    uint32_t actor = objects::Load32(data + 364);
-    if (actor != objects::kNone)
+    if (actor != kNone)
     {
-        uint32_t element = objects::DataArrayElement(ctx, kTlsActors, actor, kActorBytes);
-        stores.Store32(data + 376, uint32_t(int32_t(objects::LoadS16(element + 32))));
-        return object;
+        Store32(teamAt, SignedShort(Actor(ctx, actor) + 32));
+        return ctx.r3.u32;
     }
     // Nobody. Only for a vehicle is there more to look at: who sits in it?
-    if (objects::Load8(data + 154) != 1)
-        return object;
+    if (Load8(data + 154) != kVehicle)
+        return ctx.r3.u32;
     // Somebody who has only jumped on (boarding) counts apart
-    uint32_t unflagged = objects::kNone, flagged = objects::kNone;
-    uint32_t r3;
+    uint32_t team = kNone, teamOfBoarding = kNone;
+    const uint32_t search = frame.Address(0);
+    Call(ctx, base, vehicle_passenger_iterator_new, search, unit);
+    while (True(Call(ctx, base, object_passenger_iterator_next, search)))
     {
-        h3::native::GuestFrame frame(ctx, base, 24);
-        uint32_t iterator = frame.Address(0);
-        // Set up a cursor over everybody in it
-        h3::native::Call(ctx, base, sub_820A1CB8, iterator, object);
-        r3 = h3::native::Call(ctx, base, sub_820A1D78, iterator);
-        while ((r3 & 0xFF) != 0)
+        // Both have been found: that is enough
+        if (team != kNone && teamOfBoarding != kNone)
+            break;
+        // What does the definition say about this seat (228 bytes each)?
+        const uint32_t passenger = Data(ctx, Load32(search + 16)), seat = SignedShort(search + 20), seatOwner = Load32(search + 12);
+        if (seat != kNone && seatOwner != kNone)
         {
-            // Both have been found: that is enough
-            if (unflagged != objects::kNone && flagged != objects::kNone)
-                break;
-            uint32_t unitData = objects::ObjectData(ctx, objects::Load32(iterator + 16));
-            int32_t seat = objects::LoadS16(iterator + 20);
-            uint32_t parent = objects::Load32(iterator + 12);
-            if (seat != -1 && parent != objects::kNone)
-            {
-                // What does the definition say about this seat (228 bytes each)?
-                uint32_t seats = objects::Load32(DefinitionTag(ctx, parent) + 676);
-                if ((objects::Load32(seats + uint32_t(seat * 228)) >> 11) & 1)
-                    flagged = objects::Load32(unitData + 376);
-                else
-                    unflagged = objects::Load32(unitData + 376);
-            }
-            // On to the next one
-            r3 = h3::native::Call(ctx, base, sub_820A1D78, iterator);
+            const uint32_t flags = Load32(Load32(DefinitionTag(ctx, seatOwner) + 676) + seat * 228);
+            ((flags >> 11 & 1) != 0 ? teamOfBoarding : team) = Load32(passenger + 376);
         }
     }
-    uint32_t value = unflagged;
     // Empty, or both teams are on it: none
-    if (unflagged == objects::kNone || (unflagged != flagged && flagged != objects::kNone))
-        value = objects::kNone;
-    stores.Store32(data + 376, value);
-    return r3;
+    Store32(teamAt, team == teamOfBoarding || teamOfBoarding == kNone ? team : kNone);
+    return ctx.r3.u32;
 })
 
 #endif

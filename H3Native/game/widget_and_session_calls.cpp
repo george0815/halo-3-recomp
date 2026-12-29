@@ -10,6 +10,9 @@
 #include "guest_call.h"
 #include "objects/object_reads.h"
 #include "replace.h"
+#include "types/variables_matches.h"
+#include "types/variables_menus.h"
+#include "types/variables_network.h"
 
 #include <cmath>
 #include <cstdint>
@@ -17,48 +20,49 @@
 #include <cstring>
 #include <optional>
 
-PPC_EXTERN_FUNC(sub_82080608);  // system_milliseconds
-PPC_EXTERN_FUNC(sub_820846A8);
-PPC_EXTERN_FUNC(sub_820847D0);
+H3_GAME_FUNCTION(82080608, system_milliseconds);
+PPC_EXTERN_FUNC(sub_820846A8);  // lock_take
+PPC_EXTERN_FUNC(sub_820847D0);  // lock_release
 PPC_EXTERN_FUNC(sub_8208A3C0);  // ustrncpy
-PPC_EXTERN_FUNC(sub_8208B7E8);
-PPC_EXTERN_FUNC(sub_8208DC48);  // network_session_get_mode
-PPC_EXTERN_FUNC(sub_8209D1A0);
+H3_GAME_FUNCTION(8208B7E8, current_session_get_membership);
+H3_GAME_FUNCTION(8208DC48, network_session_get_mode);
+H3_GAME_FUNCTION(8209D1A0, matrix4x3_multiply);
 PPC_EXTERN_FUNC(sub_820AB8A0);  // hs_thread_return
-PPC_EXTERN_FUNC(sub_820B7B98);  // actor_command_script_is_busy
-PPC_EXTERN_FUNC(sub_820DB468);  // animation_state_record_initialize
-PPC_EXTERN_FUNC(sub_820DBAD8);  // animation_state_record_clear_stopped
-PPC_EXTERN_FUNC(sub_820DCD10);  // record44_reset
-PPC_EXTERN_FUNC(sub_820F07D0);  // matrix4x3_from_forward_and_up
-PPC_EXTERN_FUNC(sub_82102318);
-PPC_EXTERN_FUNC(sub_82103258);
-PPC_EXTERN_FUNC(sub_82120B80);
-PPC_EXTERN_FUNC(sub_82122200);  // animation_manager_start_named
-PPC_EXTERN_FUNC(sub_82187780);
-PPC_EXTERN_FUNC(sub_821F5CA8);
-PPC_EXTERN_FUNC(sub_8222D878);  // cluster_part_iterator_next
-PPC_EXTERN_FUNC(sub_8224DAC0);
-PPC_EXTERN_FUNC(sub_8225C1D8);
-PPC_EXTERN_FUNC(sub_82290EE0);  // matrix_apply_scenario_camera_point
-PPC_EXTERN_FUNC(sub_82291A38);
-PPC_EXTERN_FUNC(sub_822B1EF8);  // cylinder_test_point
-PPC_EXTERN_FUNC(sub_82361D58);  // unit_get_animation_end
-PPC_EXTERN_FUNC(sub_823B08F8);  // life_cycle_is_matchmaking
-PPC_EXTERN_FUNC(sub_823B0980);  // network_squad_get_start_error
-PPC_EXTERN_FUNC(sub_823B0B28);  // session_get_player_limit
-PPC_EXTERN_FUNC(sub_823B5178);  // network_session_get_film
-PPC_EXTERN_FUNC(sub_823B5238);  // network_session_get_map_variant
-PPC_EXTERN_FUNC(sub_82405210);  // session_list_find
-PPC_EXTERN_FUNC(sub_8244D4B0);  // texture_camera_set_view
-PPC_EXTERN_FUNC(sub_82482A48);  // triple_value_get
-PPC_EXTERN_FUNC(sub_82484760);
-PPC_EXTERN_FUNC(sub_82489840);  // widget_set_enabled
-PPC_EXTERN_FUNC(sub_82489A40);  // widget_get_controller
-PPC_EXTERN_FUNC(sub_8248B298);  // widget_is_loaded
-PPC_EXTERN_FUNC(sub_8248C258);  // widget_set_shown
+H3_GAME_FUNCTION(820B7B98, actor_command_script_is_busy);
+H3_GAME_FUNCTION(820DB468, animation_state_record_initialize);
+H3_GAME_FUNCTION(820DBAD8, animation_state_record_clear_stopped);
+H3_GAME_FUNCTION(820DCD10, record44_reset);
+H3_GAME_FUNCTION(820F07D0, matrix4x3_from_forward_and_up);
+H3_GAME_FUNCTION(82102318, animation_choose_for_action);
+H3_GAME_FUNCTION(82103258, placed_thing_get_transform);
+H3_GAME_FUNCTION(82120B80, animation_state_apply_request);
+H3_GAME_FUNCTION(82122200, animation_manager_start_named);
+PPC_EXTERN_FUNC(sub_82187780);  // crt_wide_print
+H3_GAME_FUNCTION(821F5CA8, map_name_make_path);
+H3_GAME_FUNCTION(8222D878, cluster_part_iterator_next);
+PPC_EXTERN_FUNC(sub_8224DAC0);  // script_arguments_evaluate
+H3_GAME_FUNCTION(8225C1D8, shape_measure);
+H3_GAME_FUNCTION(82290EE0, matrix_apply_scenario_camera_point);
+H3_GAME_FUNCTION(82291A38, field_of_view_from_lens);
+H3_GAME_FUNCTION(822B1EF8, cylinder_test_point);
+H3_GAME_FUNCTION(82361D58, unit_get_animation_end);
+H3_GAME_FUNCTION(823B08F8, life_cycle_is_matchmaking);
+H3_GAME_FUNCTION(823B0980, network_squad_get_start_error);
+H3_GAME_FUNCTION(823B0B28, session_get_player_limit);
+H3_GAME_FUNCTION(823B5178, active_session_get_rules);
+PPC_EXTERN_FUNC(sub_823B5238);  // active_session_get_film
+PPC_EXTERN_FUNC(sub_82405210);  // web_cache_find_file
+H3_GAME_FUNCTION(8244D4B0, texture_camera_set_view);
+H3_GAME_FUNCTION(82482A48, triple_value_get);
+PPC_EXTERN_FUNC(sub_82484760);  // time_print
+H3_GAME_FUNCTION(82489840, widget_set_visible);
+H3_GAME_FUNCTION(82489A40, widget_get_controller);
+H3_GAME_FUNCTION(8248B298, widget_is_loaded);
+H3_GAME_FUNCTION(8248C258, widget_set_alternative_look);
 
 namespace
 {
+    using namespace h3::native::vars;
     namespace objects = h3::native::objects;
     namespace ppc = h3::native::cseries::ppc;
     namespace tls = h3::native::game::tls;
@@ -97,20 +101,17 @@ namespace
         }
         return Load32(widget + 8) == type ? widget : 0;
     }
-
-    // The network games: whether there are any, and where the first one is
-    constexpr uint32_t kSessions = 0x82F11308;  // the network games: whether there are any, +88 the first
 }
 
-// Gives the lowest flag of the session's saved film.
+// Whether players can change their teams in the lobby now: the game has teams (the lowest bit at +260 of its rules), and none runs.
 //   In:  nothing
 //   Out: r3 = 1 or 0
-// (name unconfirmed: what the flag means isn't known)
-H3_REPLACE_INT(82479EE0, session_flag_get, {
+// (name unconfirmed)
+H3_REPLACE_INT(82479EE0, session_teams_can_be_changed, {
     // Not in these states or in mode 4
-    if (True(Call(ctx, base, sub_823B08F8)) || Call(ctx, base, sub_8208DC48) == 4)
+    if (True(Call(ctx, base, life_cycle_is_matchmaking)) || Call(ctx, base, network_session_get_mode) == 4)
         return 0;
-    uint32_t session = Call(ctx, base, sub_823B5178);
+    uint32_t session = Call(ctx, base, active_session_get_rules);
     return session != 0 ? Load8(session + 260) & 1 : 0u;
 })
 
@@ -121,17 +122,17 @@ H3_REPLACE_INT(82479EE0, session_flag_get, {
 H3_REPLACE_INT(82489AF0, widget_takes_controller, {
     uint32_t widget = ctx.r3.u32, controller = ctx.r4.u32;
     // One of the two is "any"
-    if (controller == 255 || Call(ctx, base, sub_82489A40, widget, controller) == 255)
+    if (controller == 255 || Call(ctx, base, widget_get_controller, widget) == 255)
         return 1;
-    return Call(ctx, base, sub_82489A40, widget) == controller ? 1u : 0u;
+    return Call(ctx, base, widget_get_controller, widget) == controller ? 1u : 0u;
 })
 
-// Finds the screen that a widget is on. See FindParent above.
-//   In:  r3 widget
-//   Out: r3 = the screen (type 7), or 0
+// Finds the list that a widget (such as a line) belongs to. A list is a widget of kind 7. See FindParent above.
+//   In:  r3 the widget
+//   Out: r3 = the list, or 0
 // (name unconfirmed)
-H3_REPLACE_INT(8248B738, widget_find_screen, {
-    return FindParent(ctx, base, sub_82482A48, ctx.r3.u32, 7);
+H3_REPLACE_INT(8248B738, widget_find_own_list, {
+    return FindParent(ctx, base, triple_value_get, ctx.r3.u32, 7);
 })
 
 // Finds the list that a widget is in. See FindParent above.
@@ -139,19 +140,20 @@ H3_REPLACE_INT(8248B738, widget_find_screen, {
 //   Out: r3 = the list (type 5), or 0
 // (name unconfirmed)
 H3_REPLACE_INT(8248B7A0, widget_find_list, {
-    return FindParent(ctx, base, sub_82482A48, ctx.r3.u32, 5);
+    return FindParent(ctx, base, triple_value_get, ctx.r3.u32, 5);
 })
 
-// Shows or hides a widget with everything below it.
-//   In:  r3 widget; r4 1 to show it, 0 to hide it
+// Gives a widget, with everything below it, its other look (the official names of these animations are "Ambient-Focused-Alt" and
+// "Ambient-Unfocused-Alt"), or the usual one again. Most menus use it for lines that can be seen but don't do anything just now.
+//   In:  r3 widget; r4 1 for the other look, 0 for the usual one
 //   Out: r3 = 0
 // (name unconfirmed)
-H3_REPLACE_INT(8248C258, widget_set_shown, {
-    uint32_t widget = ctx.r3.u32, shown = ctx.r4.u32;
-    Store8(widget + 15, shown);
+H3_REPLACE_INT(8248C258, widget_set_alternative_look, {
+    uint32_t widget = ctx.r3.u32, isOther = ctx.r4.u32;
+    Store8(widget + 15, isOther);
     // The function calls itself for each one below
-    for (uint32_t child = Call(ctx, base, sub_82482A48, widget + 28); child != 0; child = Call(ctx, base, sub_82482A48, child + 40))
-        Call(ctx, base, sub_8248C258, child, shown);
+    for (uint32_t child = Call(ctx, base, triple_value_get, widget + 28); child != 0; child = Call(ctx, base, triple_value_get, child + 40))
+        Call(ctx, base, widget_set_alternative_look, child, isOther);
     return 0;
 })
 
@@ -178,7 +180,8 @@ H3_REPLACE_INT(8248BE98, widget_is_below, {
     if (widget == other)
         return 1;
     // Go up until we meet it, or are at the top
-    for (uint32_t parent = Call(ctx, base, sub_82482A48, widget + 16); parent != 0; parent = Call(ctx, base, sub_82482A48, parent + 16))
+    for (uint32_t parent = Call(ctx, base, triple_value_get, widget + 16); parent != 0; parent = Call(ctx, base, triple_value_get,
+        parent + 16))
     {
         if (parent == other)
             return 1;
@@ -192,9 +195,9 @@ H3_REPLACE_INT(8248BE98, widget_is_below, {
 // (name unconfirmed)
 H3_REPLACE_INT(823A2748, network_session_is_host, {
     // The network code isn't up
-    if (Load8(kSessions) == 0)
+    if (Load8(kLifeCycle) == 0)
         return 0;
-    uint32_t session = Load32(kSessions + 88);
+    uint32_t session = Load32(kLifeCycle + 88);
     // There is no session, or our own place in it isn't known
     if (Load32(session + 0x679F8) == 0 || Load32(session + 40) == kNone)
         return 0;
@@ -217,18 +220,18 @@ H3_REPLACE_INT(823D5A30, session_player_matches, {
     return Load32(known) == Load32(id) && Load32(known + 4) == Load32(id + 4) && Load8(known + 8) == 0 ? 1u : 0u;
 })
 
-// Lets a widget, with everything below it, react to buttons or not. Texts (type 8) are left out.
-//   In:  r3 widget; r4 1 or 0
+// Shows or hides a widget with everything below it. Parts of the kind 8, a screen in the screen, are left out.
+//   In:  r3 widget; r4 1 to show it, 0 to hide it
 //   Out: r3 = 0
 // (name unconfirmed)
-H3_REPLACE_INT(82489840, widget_set_enabled, {
-    uint32_t widget = ctx.r3.u32, enabled = ctx.r4.u32;
-    Store8(widget + 12, enabled);
+H3_REPLACE_INT(82489840, widget_set_visible, {
+    uint32_t widget = ctx.r3.u32, isVisible = ctx.r4.u32;
+    Store8(widget + 12, isVisible);
     // The function calls itself for each one below
-    for (uint32_t child = Call(ctx, base, sub_82482A48, widget + 28); child != 0; child = Call(ctx, base, sub_82482A48, child + 40))
+    for (uint32_t child = Call(ctx, base, triple_value_get, widget + 28); child != 0; child = Call(ctx, base, triple_value_get, child + 40))
     {
         if (Load32(child + 8) != 8)
-            Call(ctx, base, sub_82489840, child, enabled);
+            Call(ctx, base, widget_set_visible, child, isVisible);
     }
     return 0;
 })
@@ -241,9 +244,9 @@ H3_REPLACE_INT(8248B298, widget_is_loaded, {
     uint32_t widget = ctx.r3.u32, loaded = Load8(widget + 14);
     if (loaded == 0)
         return 0;
-    for (uint32_t child = Call(ctx, base, sub_82482A48, widget + 28); child != 0; child = Call(ctx, base, sub_82482A48, child + 40))
+    for (uint32_t child = Call(ctx, base, triple_value_get, widget + 28); child != 0; child = Call(ctx, base, triple_value_get, child + 40))
         // `&=` keeps the 1 only as long as every answer is 1
-        loaded &= Call(ctx, base, sub_8248B298, child) & 0xFF;
+        loaded &= Call(ctx, base, widget_is_loaded, child) & 0xFF;
     return loaded;
 })
 
@@ -253,7 +256,7 @@ H3_REPLACE_INT(8248B298, widget_is_loaded, {
 // (name unconfirmed)
 H3_REPLACE_INT(82450BC0, loading_is_recent, {
     ppc::FlushModeOff flushModeOff(ctx);
-    uint32_t now = Call(ctx, base, sub_82080608), since = Load32(0x82833FE4);
+    uint32_t now = Call(ctx, base, system_milliseconds), since = Load32(0x82833FE4);
     // It has never happened
     if (since == kNone)
         return 0;
@@ -268,11 +271,11 @@ H3_REPLACE_INT(82450BC0, loading_is_recent, {
 // (name unconfirmed)
 H3_REPLACE_INT(8248B310, widget_children_are_loaded, {
     uint32_t widget = ctx.r3.u32, loaded = 1;
-    for (uint32_t child = Call(ctx, base, sub_82482A48, widget + 28); child != 0; child = Call(ctx, base, sub_82482A48, child + 40))
+    for (uint32_t child = Call(ctx, base, triple_value_get, widget + 28); child != 0; child = Call(ctx, base, triple_value_get, child + 40))
     {
         if (Load32(child + 8) != 8)
             // `&=` keeps the 1 only as long as every answer is 1
-            loaded &= Call(ctx, base, sub_8248B298, child) & 0xFF;
+            loaded &= Call(ctx, base, widget_is_loaded, child) & 0xFF;
     }
     return loaded;
 })
@@ -283,18 +286,18 @@ H3_REPLACE_INT(8248B310, widget_children_are_loaded, {
 // (name unconfirmed)
 H3_REPLACE_INT(8246B330, squad_start_error_get, {
     // All other reasons
-    uint32_t error = Call(ctx, base, sub_823B0980);
+    uint32_t error = Call(ctx, base, network_squad_get_start_error);
     if (error != 0)
         return error;
     GuestFrame frame(ctx, base, 48);
     uint32_t count = frame.Address(16);
     Store32(count, 0);
     // How many players may there be?
-    uint32_t limit = Call(ctx, base, sub_823B0B28);
+    uint32_t limit = Call(ctx, base, session_get_player_limit);
     // The function has more arguments than registers; the rest go over the stack
     Store32(frame.Address(12), 0);  // stack arguments
     Store32(frame.Address(4), 0);
-    Call(ctx, base, sub_8208B7E8, 0u, 0u, 0u, 0u, 0u, 0u, 0u, count);
+    Call(ctx, base, current_session_get_membership, 0u, 0u, 0u, 0u, 0u, 0u, 0u, count);
     return Load32(count) == limit ? 7u : 0u;
 })
 
@@ -314,10 +317,10 @@ H3_REPLACE_INT(8228E7A8, animation_find, {
     GuestFrame frame(ctx, base, 80);
     // The search is done with a record on the stack: set it up, search, and clean it up again
     uint32_t found = frame.Address(0);
-    Call(ctx, base, sub_820DB468, found, name);
-    if (True(Call(ctx, base, sub_82122200, state, found, mode, weapon, name, 0u)))
+    Call(ctx, base, animation_state_record_initialize, found);
+    if (True(Call(ctx, base, animation_manager_start_named, state, found, mode, weapon, name, 0u)))
         Store32(out, Load32(found + 8));
-    Call(ctx, base, sub_820DBAD8, found);
+    Call(ctx, base, animation_state_record_clear_stopped, found);
     return out;
 })
 
@@ -327,12 +330,12 @@ H3_REPLACE_INT(8228E7A8, animation_find, {
 // (name unconfirmed)
 H3_REPLACE_INT(82478FD0, saving_indicator_is_shown, {
     // Something keeps it on
-    if (Load8(0x83142B34) != 0)  // whether the copy can be used
+    if (Load8(kGuideIsOpen) != 0)  // whether the copy can be used
         return 1;
     // Or the last save is less than half a second ago
     uint32_t since = Load32(0x828975C4);
     // The time can be stopped; then the clock's own copy counts
-    uint32_t now = Load8(0x828C447C) != 0 ? Load32(0x828C4480) : Call(ctx, base, sub_82080608);
+    uint32_t now = Load8(kClockIsHeld) != 0 ? Load32(kHeldTime) : Call(ctx, base, system_milliseconds);
     return int32_t(now - since) < 500 ? 1u : 0u;
 })
 
@@ -347,8 +350,8 @@ H3_REPLACE_INT(821F46E8, map_copy_failure_find, {
     // Get the name out of the path, on the stack
     uint32_t name = frame.Address(0);
     Store8(name, 0);
-    Call(ctx, base, sub_821F5CA8, path, name);
-    for (uint32_t entry = 0x829DB9C0; entry != 0x829DB9C0 + 8 * 264; entry += 264)
+    Call(ctx, base, map_name_make_path, path, name);
+    for (uint32_t entry = kLevelsNotCopied; entry != kLevelsNotCopied + 8 * 264; entry += 264)
     {
         uint32_t i = 0;
         // Compare letter by letter, up to the first difference or the end (0)
@@ -368,7 +371,7 @@ H3_REPLACE_INT(8222D6C8, structure_iterator_next_near, {
     ppc::FlushModeOff flushModeOff(ctx);
     uint32_t iterator = ctx.r3.u32;
     double scale = Real(0x820242D8);  // 2.0
-    uint32_t result = Call(ctx, base, sub_8222D878, iterator);
+    uint32_t result = Call(ctx, base, cluster_part_iterator_next, iterator);
     // Skip all that are too far away
     while (True(result))
     {
@@ -377,10 +380,10 @@ H3_REPLACE_INT(8222D6C8, structure_iterator_next_near, {
         // The view is a cylinder; make it larger by how large the thing is
         ctx.f2.f64 = Single(radius * scale + Real(item + 56));
         ctx.f1.f64 = Single(Real(item + 52) + radius);
-        result = Call(ctx, base, sub_822B1EF8, view + 64, item, 0u, 0u, 0u);
+        result = Call(ctx, base, cylinder_test_point, view + 64, item, 0u, 0u, 0u);
         if (True(result))
             break;
-        result = Call(ctx, base, sub_8222D878, iterator);
+        result = Call(ctx, base, cluster_part_iterator_next, iterator);
     }
     return result;
 })
@@ -394,12 +397,12 @@ H3_REPLACE_INT(8228FF10, animation_start_by_name, {
     GuestFrame frame(ctx, base, 128);
     // A request on the stack with room for two animations (44 bytes each), so that one can be blended into the other
     uint32_t request = frame.Address(0);
-    Call(ctx, base, sub_820DCD10, request + 16);
-    Call(ctx, base, sub_820DCD10, request + 60);
+    Call(ctx, base, record44_reset, request + 16);
+    Call(ctx, base, record44_reset, request + 60);
     Store16(request + 104, 0);
-    if (!True(Call(ctx, base, sub_82102318, a[0], a[1], a[2], a[3], a[4], a[5], a[6], request)))
+    if (!True(Call(ctx, base, animation_choose_for_action, a[0], a[1], a[2], a[3], a[4], a[5], a[6], request)))
         return 0;
-    return Call(ctx, base, sub_82120B80, a[0], request);
+    return Call(ctx, base, animation_state_apply_request, a[0], request);
 })
 
 // Points the texture camera from a place, with the player's camera shake.
@@ -412,17 +415,17 @@ H3_REPLACE_INT(82291AB0, texture_camera_set_from_scripted_view, {
     GuestFrame frame(ctx, base, 64);
     // Make a matrix out of the place...
     uint32_t matrix = frame.Address(0);
-    Call(ctx, base, sub_820F07D0, matrix, place + 12, place + 24);
+    Call(ctx, base, matrix4x3_from_forward_and_up, matrix, place + 12, place + 24);
     for (uint32_t i = 0; i < 12; i += 4)
         Store32(matrix + 40 + i, Load32(place + i));
     // ... shake it...
-    Call(ctx, base, sub_82290EE0, matrix, Load32(objects::TlsSlot(ctx, 140) + 80));
+    Call(ctx, base, matrix_apply_scenario_camera_point, matrix, Load32(objects::TlsSlot(ctx, tls::kScriptedCamera) + 80));
     // ... turn the field of view into the camera's units...
     ctx.f1.f64 = Real(place + 44);
-    Call(ctx, base, sub_82291A38);
+    Call(ctx, base, field_of_view_from_lens);
     ctx.f1.f64 = Single(ctx.f1.f64 * Real(0x8202867C));  // 57.29578
     // ... and take the matrix apart again: position, forward and up
-    return Call(ctx, base, sub_8244D4B0, 1u, matrix + 40, matrix + 4, matrix + 28);
+    return Call(ctx, base, texture_camera_set_view, 1u, matrix + 40, matrix + 4, matrix + 28);
 })
 
 // Gives where a unit's body ends up after an animation that starts at a certain place.
@@ -434,14 +437,14 @@ H3_REPLACE_INT(8252A068, surface_matrix_get, {
     GuestFrame frame(ctx, base, 160);
     uint32_t matrix = frame.Address(0), found = frame.Address(64);
     // How far does the animation move the body?
-    if (!True(Call(ctx, base, sub_82361D58, a, b, c, 0u, 3u, found)))
+    if (!True(Call(ctx, base, unit_get_animation_end, a, b, c, 0u, 3u, found)))
         return 0;
     // A matrix for where it starts, with "up" from the game's data
-    Call(ctx, base, sub_820F07D0, matrix, forward, 0x8203AAE4u);  // (0, 0, 1): up
+    Call(ctx, base, matrix4x3_from_forward_and_up, matrix, forward, 0x8203AAE4u);  // (0, 0, 1): up
     for (uint32_t i = 0; i < 12; i += 4)
         Store32(matrix + 40 + i, Load32(position + i));
     // The two multiplied are where it ends
-    Call(ctx, base, sub_8209D1A0, matrix, found, out);
+    Call(ctx, base, matrix4x3_multiply, matrix, found, out);
     return 1;
 })
 
@@ -451,32 +454,33 @@ H3_REPLACE_INT(8252A068, surface_matrix_get, {
 // (name unconfirmed)
 H3_REPLACE_INT(825484D8, actor_command_script_is_done, {
     uint32_t actor = ctx.r3.u32;
-    uint32_t prop = Load32(Element(objects::TlsSlot(ctx, 92), actor, 2700) + 2692);
+    uint32_t prop = Load32(Element(objects::TlsSlot(ctx, tls::kActors), actor, 2700) + 2692);
     // It has none, or the script is in another state than 0
-    if (prop == kNone || Load16(Element(objects::TlsSlot(ctx, 148), prop, 392) + 2) != 0)
+    if (prop == kNone || Load16(Element(objects::TlsSlot(ctx, tls::kCommandScripts), prop, 392) + 2) != 0)
         return 1;
-    return True(Call(ctx, base, sub_820B7B98, actor, prop, 3u)) ? 0u : 1u;
+    return True(Call(ctx, base, actor_command_script_is_busy, actor, prop, 3u)) ? 0u : 1u;
 })
 
 // Measures how deep something is inside something else.
 //   In:  r3 query; r4 and r5 where to put the nearest and the farthest distance; r6 where to put what was hit first;
-//        r7 the position, and afterwards what was hit second
+//        r7 others: the position, and afterwards what was hit second
 //   Out: f1 = the depth, or 0 when they don't touch
 // (name unconfirmed)
 H3_REPLACE_FLOAT(8225C140, collision_depth_get, {
-    uint32_t query = ctx.r3.u32, nearest = ctx.r4.u32, farthest = ctx.r5.u32, first = ctx.r6.u32, second = ctx.r7.u32;
+    uint32_t query = ctx.r3.u32, nearest = ctx.r4.u32, farthest = ctx.r5.u32, first = ctx.r6.u32, others = ctx.r7.u32;
     GuestFrame frame(ctx, base, 80);
     // A matrix for the position
     uint32_t matrix = frame.Address(0);
-    Call(ctx, base, sub_82103258, matrix, 0x8203AAC8u, second);  // a matrix that changes nothing: size 1, not turned, not moved
+    // a matrix that changes nothing: size 1, not turned, not moved
+    Call(ctx, base, placed_thing_get_transform, matrix, 0x8203AAC8u);
     // Start with the largest and the smallest number, so that the first distance found replaces both
     StoreFloat(nearest, Real(0x82021694));
     StoreFloat(farthest, Real(0x82022024));
     Store32(first, 0);
-    Store32(second, 0);
+    Store32(others, 0);
     double none = Real(0x8202251C);  // 0.0
     ctx.f1.f64 = none;
-    Call(ctx, base, sub_8225C1D8, query, 0u, matrix, nearest, farthest, first, second);
+    Call(ctx, base, shape_measure, query, 0u, matrix, nearest, farthest, first, others);
     // They don't touch
     if (ctx.f1.f64 == none)
     {

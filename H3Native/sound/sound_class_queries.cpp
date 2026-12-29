@@ -7,13 +7,18 @@
 
 #ifdef H3_HAVE_TAG_LAYOUTS
 
+#include "game_function.h"
 #include "guest_call.h"
 #include "memory.h"
 #include "replace.h"
 #include "tags/tag_cache.h"
+#include "types/variables_sound.h"
+
+H3_GAME_FUNCTION(820FA480, sound_get_nondeterministic_value);
 
 namespace
 {
+    using namespace h3::native::vars;
     namespace host = h3::native::tags::host;
     constexpr uint16_t kDeterministic = 1u << 5;  // sound class flags (Assembly's sncl plugin)
     constexpr uint32_t kSoundClassIndex = 2;      // sound definition: s8 class
@@ -48,16 +53,15 @@ H3_REPLACE_INT(820FA480, sound_get_nondeterministic_value, {
 //   Out: r3 = the byte, or -1
 // (name unconfirmed)
 H3_REPLACE_INT(821F96C8, sound_permutation_get_nondeterministic_value, {
-    constexpr uint32_t kSoundCache = 0x827E3640;  // the file with what is known about all sounds; +4 which way its numbers are stored
     uint32_t sound = ctx.r3.u32;
     uint32_t flags = h3::GuestRef<uint32_t>(ctx.r4.u32);
     // The caller doesn't want any
     if (flags & 0x30)
         return 0xFFFFFFFFu;
     // 12 bytes for each pitch range; the sound says where its first one is
-    uint32_t entries = h3::GuestRef<uint32_t>(uint32_t(h3::GuestRef<uint32_t>(kSoundCache)) + 64);
+    uint32_t entries = h3::GuestRef<uint32_t>(uint32_t(h3::GuestRef<uint32_t>(kSoundTags)) + 64);
     uint32_t index = uint32_t(int32_t(int16_t(uint16_t(h3::GuestRef<uint16_t>(sound + 6))))) + ctx.r5.u32;
-    uint32_t value = h3::native::Call(ctx, base, sub_820FA480, entries + index * 12, sound);
+    uint32_t value = h3::native::Call(ctx, base, sound_get_nondeterministic_value, entries + index * 12, sound);
     return uint32_t(int32_t(int16_t(uint16_t(value))));
 })
 

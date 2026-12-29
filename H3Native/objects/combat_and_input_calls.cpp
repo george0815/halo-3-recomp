@@ -4,10 +4,14 @@
 // They call other functions of the game or change its memory, in the same order as the original.
 // H3Native/README.md explains how to read these functions; names are guesses.
 
+#include "ai/actor_wishes.h"
+#include "game/game_state_layout.h"
 #include "hooks/random_seed.h"
 #include "objects/call_helpers.h"
 #include "replace.h"
 #include "types/motor_names.h"
+#include "types/variables_program.h"
+#include "types/variables_sound.h"
 
 #include <bit>
 #include <cmath>
@@ -16,35 +20,40 @@
 
 namespace motor_states = h3::native::motor_states;
 
-PPC_EXTERN_FUNC(sub_82084740);  // data_iterator_next
-PPC_EXTERN_FUNC(sub_8209A080);  // object_get_origin
-PPC_EXTERN_FUNC(sub_8209B308);  // vector3d_normalize
-PPC_EXTERN_FUNC(sub_8209C9F8);  // teams_are_enemies
-PPC_EXTERN_FUNC(sub_820A0538);  // unit_state_animation_is
-PPC_EXTERN_FUNC(sub_820AAE70);  // datum_new
-PPC_EXTERN_FUNC(sub_820AE510);  // actor_get_current_weapon
-PPC_EXTERN_FUNC(sub_820B4560);  // actor_weapon_lacks_flag_24
-PPC_EXTERN_FUNC(sub_820B4838);  // record_object_is_creature
-PPC_EXTERN_FUNC(sub_820C0430);  // character_get_weapon_properties
-PPC_EXTERN_FUNC(sub_820C3870);  // actor_get_cover_properties
-PPC_EXTERN_FUNC(sub_820C3C40);  // prop_has_vehicle
-PPC_EXTERN_FUNC(sub_820F0868);  // animation_fixed_to_real
-PPC_EXTERN_FUNC(sub_820F8500);  // sound_class_get
-PPC_EXTERN_FUNC(sub_820F8E38);
-PPC_EXTERN_FUNC(sub_820F9390);  // sound_get_gain
-PPC_EXTERN_FUNC(sub_820FA068);
-PPC_EXTERN_FUNC(sub_820FA280);  // sound_choose_permutation
-PPC_EXTERN_FUNC(sub_820FA7E8);  // sound_channel_start
-PPC_EXTERN_FUNC(sub_820FA928);  // cached_tag_resource_request
-PPC_EXTERN_FUNC(sub_821F7A30);  // counted_sound_use_add
-PPC_EXTERN_FUNC(sub_82518400);  // actor_path_get_length
-PPC_EXTERN_FUNC(sub_82528238);  // creature_second_list_iterator_next
-PPC_EXTERN_FUNC(sub_8258E090);
+H3_GAME_FUNCTION(82084740, data_iterator_next);
+H3_GAME_FUNCTION(8209A080, object_get_origin);
+H3_GAME_FUNCTION(8209B308, vector3d_normalize);
+H3_GAME_FUNCTION(8209C9F8, teams_are_enemies);
+H3_GAME_FUNCTION(820A0538, unit_does_action);
+H3_GAME_FUNCTION(820AAE70, datum_new);
+H3_GAME_FUNCTION(820AE510, actor_get_current_weapon);
+H3_GAME_FUNCTION(820B4560, actor_has_weapon_that_shoots);
+H3_GAME_FUNCTION(820B4838, record_object_is_creature);
+H3_GAME_FUNCTION(820C0430, character_get_weapon_properties);
+H3_GAME_FUNCTION(820C3870, actor_get_cover_properties);
+H3_GAME_FUNCTION(820C3C40, prop_has_vehicle);
+H3_GAME_FUNCTION(820F0868, animation_fixed_to_real);
+H3_GAME_FUNCTION(820F8500, sound_class_get);
+H3_GAME_FUNCTION(820F8E38, sound_get_distance);
+H3_GAME_FUNCTION(820F9390, sound_get_gain);
+H3_GAME_FUNCTION(820FA068, sound_choose_pitch_range);
+H3_GAME_FUNCTION(820FA280, sound_choose_permutation);
+H3_GAME_FUNCTION(820FA7E8, sound_channel_start);
+H3_GAME_FUNCTION(820FA928, cached_tag_resource_request);
+H3_GAME_FUNCTION(821F7A30, counted_sound_use_add);
+H3_GAME_FUNCTION(82518400, actor_path_get_length);
+H3_GAME_FUNCTION(82528238, creature_second_list_iterator_next);
+H3_GAME_FUNCTION(8258E090, memory_copy);
 
 namespace
 {
     using namespace h3::native::objects::call_helpers;
+    using h3::native::ai::wishes::LookAt;
+    using h3::native::ai::wishes::LookAtVector;
+    namespace wishes = h3::native::ai::wishes;
+    using namespace h3::native::vars;
     namespace objects = h3::native::objects;
+    namespace tls = h3::native::game::tls;  // the list of each thread: where the parts of the game's state are
     namespace ppc = h3::native::cseries::ppc;
     using h3::native::Call;
     using h3::native::GuestFrame;
@@ -56,10 +65,7 @@ namespace
     using objects::TlsSlot;
     using objects::TruncateToInt32;
 
-    constexpr uint32_t kPlayedSounds = 0x827D1F0C;  // the address of the table of all sounds that are played (192 bytes each)
-    constexpr uint32_t kSoundState = 0x827D1F10;    // the address of the sound system's state
-    constexpr uint32_t kSoundCache = 0x827E3640;    // the address of what the game knows about all sounds
-    constexpr uint32_t kSeenSeconds = 0x82024264;  // for how many seconds a player still counts as seen; and more reach for a weapon
+    constexpr uint32_t kSeenSeconds = 0x82024264;  // 5.0: for how many seconds a player still counts as seen; and more reach for a weapon
 
     // Keeps a number between two others; one that isn't a number (NaN) becomes the smaller one
     double Clamp(double value, double least, double most)
@@ -160,8 +166,8 @@ H3_REPLACE_INT(82155718, polygon_clip_to_plane, {
     return uint32_t(written);
 })
 
-// Moves the face of a character on by one tick: it blinks now and then, and its nine expressions (for the sounds of speech) each go to the strength
-// that is wanted, then fade.
+// Moves the face of a character on by one tick: it blinks now and then, and its nine expressions (for the sounds of speech) each go to the
+// strength that is wanted, then fade.
 //   In:  r3 the face's state: +28 nine expressions {time left, strength now, strength after it}, +76 and +80 two more strengths, +84
 //        time until the next blink, +88 how far the eyes are closed, +91 bits
 //   Out: r3 = 0
@@ -173,14 +179,13 @@ H3_REPLACE_INT(820E5028, face_animation_update, {
     // Times are kept as whole numbers of 16 bits, 256 for each second
     auto cutOff = [](double value) { return uint32_t(TruncateToInt32(value)) & 0xFFFF; };
     // A number that the original works out only once
-    constexpr uint32_t kOnce = 0x827C888C, kOnceValue = 0x827C8890;
-    if ((Load32(kOnce) & 1) == 0)
+    if ((Load32(kTimeScaleGuard) & 1) == 0)
     {
-        StoreFloat(kOnceValue, perSecond);
-        Store32(kOnce, Load32(kOnce) | 1);
+        StoreFloat(kTimeScale, perSecond);
+        Store32(kTimeScaleGuard, Load32(kTimeScaleGuard) | 1);
     }
     // The time until the next blink runs down
-    Store16(wait, Load16(wait) - cutOff(Single(Real(kOnceValue) * Real(clock + 8))));
+    Store16(wait, Load16(wait) - cutOff(Single(Real(kTimeScale) * Real(clock + 8))));
 
     constexpr uint32_t kUsualWait = 0x8279D7E4;
     const int32_t left = Short(wait), usual = Short(kUsualWait);
@@ -195,9 +200,9 @@ H3_REPLACE_INT(820E5028, face_animation_update, {
     else if (left < usual)
     {
         // The last part: the eyes close and open. How far they are closed is read from a list of ten steps
-        Call(ctx, base, sub_820F0868, wait);
+        Call(ctx, base, animation_fixed_to_real, wait);
         const double seconds = ctx.f1.f64;
-        Call(ctx, base, sub_820F0868, kUsualWait);
+        Call(ctx, base, animation_fixed_to_real, kUsualWait);
         const int32_t step = TruncateToInt32(Single(Single(seconds / ctx.f1.f64) * Real(0x82022850)));
         const uint32_t entry = step <= 0 ? 0 : step >= 9 ? 9 : uint32_t(step);
         Store16(state + 88, cutOff(Single(Real(0x8273E648 + entry * 4) * perSecond)));
@@ -298,7 +303,7 @@ H3_REPLACE_INT(824FA568, players_find_in_combat, {
     const uint32_t members = frame.Address(8), position = frame.Address(24), search = frame.Address(52);
     // Go through everything that any AI character knows about
     BeginTableSearch(search, TlsSlot(ctx, kProps));
-    while (const uint32_t known = Call(ctx, base, sub_82084740, search))
+    while (const uint32_t known = Call(ctx, base, data_iterator_next, search))
     {
         // Something that a character knows: +8 the character, +12 the target, +16 the object, +20 since when, +28 how well it is
         // seen, +52 how far away. Is it a player?
@@ -319,9 +324,9 @@ H3_REPLACE_INT(824FA568, players_find_in_combat, {
         {
             // A swarm: when all of them are small
             Store32(members + 4, kNone);
-            Store32(members, Load32(TlsElement(ctx, 292, Load32(actor + 24), 52) + 24));
+            Store32(members, Load32(TlsElement(ctx, tls::kSwarms, Load32(actor + 24), 52) + 24));
             leaveOut = true;
-            while (const uint32_t member = Call(ctx, base, sub_82528238, members))
+            while (const uint32_t member = Call(ctx, base, creature_second_list_iterator_next, members))
                 if (!isSmall(member))
                 {
                     leaveOut = false;
@@ -335,7 +340,7 @@ H3_REPLACE_INT(824FA568, players_find_in_combat, {
         if (leaveOut)
             continue;
         // How far away is it really? Very close is always a fight
-        Call(ctx, base, sub_8209A080, Load32(known + 16), position);
+        Call(ctx, base, object_get_origin, Load32(known + 16), position);
         const double x = Single(Real(position) - Real(actor + 856)), y = Single(Real(position + 4) - Real(actor + 860));
         const double z = Single(Real(position + 8) - Real(actor + 864));
         const double distance = Single(std::sqrt(Single(x * x + Single(z * z + Single(y * y)))));
@@ -352,14 +357,14 @@ H3_REPLACE_INT(824FA568, players_find_in_combat, {
             if (aimsAt == kNone || !aims)
                 continue;
             // As far as its weapon reaches
-            const uint32_t weapon = Call(ctx, base, sub_820AE510, character);
-            double reach = True(Call(ctx, base, sub_820B4838, actor)) ? Real(0x82035AD0) : usual;
+            const uint32_t weapon = Call(ctx, base, actor_get_current_weapon, character);
+            double reach = True(Call(ctx, base, record_object_is_creature, actor)) ? Real(0x82035AD0) : usual;
             // A weapon can have a reach of its own, which only ever makes it less
             if (weapon != kNone)
             {
-                const uint32_t use = Call(ctx, base, sub_820C0430, Load32(actor + 92), Load32(Data(ctx, weapon)));
+                const uint32_t use = Call(ctx, base, character_get_weapon_properties, Load32(actor + 92), Load32(Data(ctx, weapon)));
                 if (use != 0 &&
-                    ((Load32(use) & 4) != 0 || True(Call(ctx, base, sub_820B4838, actor)) || Load8(actor + 901) != 0))
+                    ((Load32(use) & 4) != 0 || True(Call(ctx, base, record_object_is_creature, actor)) || Load8(actor + 901) != 0))
                 {
                     const double its = Single(Real(use + 20) + Real(kSeenSeconds));
                     if (!(reach > its))
@@ -376,7 +381,7 @@ H3_REPLACE_INT(824FA568, players_find_in_combat, {
                 const uint32_t tracking = TlsElement(ctx, kTrackings, Load32(known + 20), 256);
                 if (tracking == 0)
                     continue;
-                const double near = Real(True(Call(ctx, base, sub_820B4838, actor)) ? 0x82033B90 : 0x8202B100);
+                const double near = Real(True(Call(ctx, base, record_object_is_creature, actor)) ? 0x82033B90 : 0x8202B100);
                 if (!(distance < near))
                     continue;
                 const double ticks = Single(double(Short(clock + 4)));
@@ -403,7 +408,7 @@ H3_REPLACE_INT(824FA568, players_find_in_combat, {
 H3_REPLACE_INT(825310C8, behavior_cover_act, {
     const uint32_t handle = ctx.r3.u32, state = ctx.r4.u32, actor = Actor(ctx, handle), bits = state + 36, action = state + 44;
     ppc::FlushModeOff flushModeOff(ctx);
-    const uint32_t settings = Call(ctx, base, sub_820C3870, handle);
+    const uint32_t settings = Call(ctx, base, actor_get_cover_properties, handle);
     uint32_t result = settings;
     if (Load16(actor + 1828) == 2)
         Store8(actor + 1628, 1);
@@ -423,7 +428,7 @@ H3_REPLACE_INT(825310C8, behavior_cover_act, {
             if (!recently)
             {
                 const double seconds =
-                    Single(Single(double(int32_t(Load32(clock + 12) - Load32(tracking + 132)))) * Real(clock + 8));
+                    Single(ToReal(Load32(clock + 12) - Load32(tracking + 132)) * Real(clock + 8));
                 recently = seconds < Real(kOne);
             }
             if (recently)
@@ -452,14 +457,14 @@ H3_REPLACE_INT(825310C8, behavior_cover_act, {
             Store16(action, 2);
         else if (Load8(actor + 1836) != 0 && mode == 1)
         {
-            result = Call(ctx, base, sub_820B4560, handle);
+            result = Call(ctx, base, actor_has_weapon_that_shoots, handle);
             if (!True(result))
                 Store16(action, 1);
             else
             {
                 const int32_t longest = TruncateToInt32(Single(ticks * Real(0x820242D8) + half));
                 bool choose = false;
-                result = Call(ctx, base, sub_8209C9F8, uint32_t(Short(actor + 32)), 1u);
+                result = Call(ctx, base, teams_are_enemies, uint32_t(Short(actor + 32)), 1u);
                 if (True(result))
                 {
                     // An enemy of the players: go on when the target was away for long
@@ -472,7 +477,7 @@ H3_REPLACE_INT(825310C8, behavior_cover_act, {
                     choose = Load16(action) == 0 && Short(state + 42) > longest;
                 if (choose)
                 {
-                    result = Call(ctx, base, sub_82518400, handle, kNone);
+                    result = Call(ctx, base, actor_path_get_length, handle, kNone);
                     Store16(action, ctx.f1.f64 < Real(0x82022518) ? 2 : 1);
                 }
             }
@@ -482,8 +487,7 @@ H3_REPLACE_INT(825310C8, behavior_cover_act, {
         // Wait where it is, and count for how long
         case 0:
             Store16(state + 42, Load16(state + 42) + 1);
-            Store16(actor + 1512, 4);
-            Store32(actor + 1516, 2);
+            LookAt(actor, wishes::kAimsAndTurns, wishes::kEnemy);
             break;
         // Stay in its place
         case 1:
@@ -495,9 +499,7 @@ H3_REPLACE_INT(825310C8, behavior_cover_act, {
             if ((Load16(bits) & 0x10) != 0)
             {
                 // Bit 4: it knows a direction to go to
-                Store16(actor + 1512, 4);
-                Store32(actor + 1516, 5);
-                Copy(actor + 1520, state + 48, 12);
+                LookAtVector(actor, wishes::kAimsAndTurns, wishes::kDirection, state + 48);
                 const uint32_t data = Data(ctx, Load32(actor + 20));
                 if (Load32(data + uint32_t(Short(data + 358))) == motor_states::kGround)
                 {
@@ -509,10 +511,10 @@ H3_REPLACE_INT(825310C8, behavior_cover_act, {
                     StoreFloat(there + 8, zero);
                     Copy(looks, data + 424, 8);
                     StoreFloat(looks + 8, zero);
-                    result = Call(ctx, base, sub_8209B308, looks);
+                    result = Call(ctx, base, vector3d_normalize, looks);
                     if (ctx.f1.f64 > zero)
                     {
-                        result = Call(ctx, base, sub_8209B308, there);
+                        result = Call(ctx, base, vector3d_normalize, there);
                         if (ctx.f1.f64 > zero)
                         {
                             double same = Single(Real(looks + 4) * Real(there + 4));
@@ -538,7 +540,7 @@ H3_REPLACE_INT(825310C8, behavior_cover_act, {
     // A pause that runs down, but not while a certain extra animation plays
     if (const int32_t left = Short(state + 40); left > 0)
     {
-        result = Call(ctx, base, sub_820A0538, Load32(actor + 20), 24u);
+        result = Call(ctx, base, unit_does_action, Load32(actor + 20), 24u);
         if (!True(result))
             Store16(state + 40, uint32_t(left - 1));
     }
@@ -553,7 +555,7 @@ H3_REPLACE_INT(825310C8, behavior_cover_act, {
                 Store16(state + 38, Load16(state + 38) - 1);
             if (Load8(state + 12) == 4 && Load8(state + 13) == 8 && Load16(state + 16) == 77)
             {
-                result = Call(ctx, base, sub_820C3C40, Load32(actor + 1196));
+                result = Call(ctx, base, prop_has_vehicle, Load32(actor + 1196));
                 over = !True(result);
             }
             else
@@ -575,30 +577,31 @@ H3_REPLACE_INT(821A2FE0, sound_play_for_listener, {
     const uint32_t asked = Load32(request), source = request + 12, seed = h3::hooks::LocalRandomSeedAddress();
     ppc::FlushModeOff flushModeOff(ctx);
     constexpr uint32_t kSilence = 0x8203AA58;
-    const uint32_t cache = Load32(kSoundCache), kind = Load32(cache + 16) + uint32_t(Short(sound + 12)) * 68;
+    const uint32_t cache = Load32(kSoundTags), kind = Load32(cache + 16) + uint32_t(Short(sound + 12)) * 68;
     // How loud, in decibels? A little by chance, and what was asked for (bit 7)
     const double loudest = Real(kind + 32), least = Real(kind + 28), more = Real((asked & 0x80) != 0 ? request + 156 : kSilence - 4);
     const double chance = NextRandomUnit(seed);
     const double loudness = Single(more + Single(Single(chance * loudest + 0.0) + least));
     ctx.f1.f64 = Real(request + 16);
-    const double own = double(std::bit_cast<float>(Call(ctx, base, sub_820F9390, sound, Load32(request + 20))));
+    const double own = double(std::bit_cast<float>(Call(ctx, base, sound_get_gain, sound, Load32(request + 20))));
     // Below -64 decibels nobody would hear it
     if (!(Single(own + loudness) > Real(kSilence)))
         return kNone;
     // Take a free entry of the table of all sounds that play
-    const uint32_t slot = Call(ctx, base, sub_820AAE70, Load32(kPlayedSounds));
+    const uint32_t slot = Call(ctx, base, datum_new, Load32(kPlayedSounds));
     if (slot == kNone)
         return kNone;
     const uint32_t played = Element(Load32(kPlayedSounds), slot, 192), its = played + 24;
-    // Far away, it is heard later, since sound needs time: about 9 thousandths of a second for each world unit (340 m/s). Bit 11 switches that off, and bit 9 of the tag too
+    // Far away, it is heard later, since sound needs time: about 9 thousandths of a second for each world unit (340 m/s). Bit 11 switches
+    // that off, and bit 9 of the tag too
     int32_t delay = 0;
-    if ((asked & 0x800) == 0 && Load8(Load32(kSoundState) + listener * 80 + 182) != 0)
+    if ((asked & 0x800) == 0 && Load8(Load32(kSoundSystem) + listener * 80 + 182) != 0)
     {
         if ((Load16(sound) >> 9 & 1) != 0)
             delay = TruncateToInt32(Real(kZero));
         else
         {
-            Call(ctx, base, sub_820F8E38, listener, source);
+            Call(ctx, base, sound_get_distance, listener, source);
             delay = TruncateToInt32(Single(Single(std::sqrt(ctx.f1.f64)) * Real(0x8274B830)));
         }
     }
@@ -616,11 +619,11 @@ H3_REPLACE_INT(821A2FE0, sound_play_for_listener, {
     Store16(played + 4, (asked & 2) != 0 ? Load32(request + 8) : 0);
     Store32(played + 16, (asked & 8) != 0 ? Load32(request + 88) : kNone);
     // Where it comes from
-    Call(ctx, base, sub_8258E090, its, source, 76u);
+    Call(ctx, base, memory_copy, its, source, 76u);
     // What the tag says about it, and its class
     if ((Load16(sound) & 4) != 0)
         Store16(its, Load16(its) | 1);
-    if ((Load16(Call(ctx, base, sub_820F8500, uint32_t(Byte(sound + 2))) + 10) >> 2 & 1) != 0)
+    if ((Load16(Call(ctx, base, sound_class_get, uint32_t(Byte(sound + 2))) + 10) >> 2 & 1) != 0)
         Store16(its, Load16(its) | 0x80);
     Store8(played + 170, (asked & 0x40) != 0 ? Load16(request + 150) : 0xFF);
     Store8(played + 171, (asked & 0x200) != 0 ? Load8(request + 152) : 0xFF);
@@ -628,10 +631,10 @@ H3_REPLACE_INT(821A2FE0, sound_play_for_listener, {
     if ((asked & 0x10) != 0)
     {
         // It belongs to a group of sounds that count as one: count one more. The lowest two bits are something else
-        const uint32_t group = Call(ctx, base, sub_821F7A30, Load32(request + 92));
+        const uint32_t group = Call(ctx, base, counted_sound_use_add, Load32(request + 92));
         Store32(played + 172, group);
         if (group != kNone)
-            if (const uint32_t entry = Element(Load32(0x827E364C), group, 28); Load32(entry + 4) != kNone)
+            if (const uint32_t entry = Element(Load32(kSoundImpulses), group, 28); Load32(entry + 4) != kNone)
                 Store8(entry + 3, Load8(entry + 3) + 4);
     }
     else
@@ -642,7 +645,7 @@ H3_REPLACE_INT(821A2FE0, sound_play_for_listener, {
         // Who asked for it: up to 48 bytes
         const uint32_t size = Load16(request + 148);
         Store32(played + 20, Load32(request + 96));
-        Call(ctx, base, sub_8258E090, played + 100, request + 100, size > 48 ? 48u : size);
+        Call(ctx, base, memory_copy, played + 100, request + 100, size > 48 ? 48u : size);
     }
     else
         Store32(played + 20, 0);
@@ -671,17 +674,17 @@ H3_REPLACE_INT(821A2FE0, sound_play_for_listener, {
             const double at = Single(Single(to - from) * Real(request + 16) + from);
             ctx.f1.f64 = Single(at + Real(played + 152));
             ctx.r5.u64 = kNone;  // the 3rd place: the number before takes the 2nd
-            variant = Call(ctx, base, sub_820FA068, sound);
+            variant = Call(ctx, base, sound_choose_pitch_range, sound);
         }
-        recording = Call(ctx, base, sub_820FA280, sound, variant);
+        recording = Call(ctx, base, sound_choose_permutation, sound, variant);
     }
     // Get the channel ready
-    Call(ctx, base, sub_820FA7E8, slot, tag, variant, recording, 0u);
+    Call(ctx, base, sound_channel_start, slot, tag, variant, recording, 0u);
     Store8(played + 168, line);
     Store32(played + 188, 0);
     Store32(played + 184, 0);
     // When does it begin? Bits 8 and 11: always at once
-    const uint32_t now = Load32(Load32(kSoundState) + 168), itsBits = Load16(its);
+    const uint32_t now = Load32(Load32(kSoundSystem) + 168), itsBits = Load16(its);
     if (delay > 100 && (itsBits >> 8 & 1) == 0 && (itsBits >> 11 & 1) == 0)
     {
         Store32(played + 148, now + uint32_t(delay));
@@ -690,7 +693,7 @@ H3_REPLACE_INT(821A2FE0, sound_play_for_listener, {
     else
         Store32(played + 148, now);
     // Have its data loaded now, so that it is there in time
-    Call(ctx, base, sub_820FA928, played, 0u);
+    Call(ctx, base, cached_tag_resource_request, played, 0u);
     return slot;
 })
 
@@ -827,7 +830,7 @@ H3_REPLACE_INT(82176760, shader_patch_vertex_reads, {
         const uint32_t to = code + (entry(i) & 0xFFF) * 12;
         leftover = to;
         if (to != made + i * 12)
-            leftover = Call(ctx, base, sub_8258E090, to, made + i * 12, 12u);
+            leftover = Call(ctx, base, memory_copy, to, made + i * 12, 12u);
     }
     return leftover;
 })
@@ -841,7 +844,7 @@ H3_REPLACE_INT(82176760, shader_patch_vertex_reads, {
 H3_REPLACE_INT(82216068, player_input_note_for_scripts, {
     const uint32_t buttons = ctx.r3.u32, wants = ctx.r4.u32, moreBits = wants + 28, lastBits = wants + 32;
     // +0 what was done, +4 what was used up, +8 what is switched off
-    const uint32_t script = TlsSlot(ctx, 120), used = script + 4, off = script + 8;
+    const uint32_t script = TlsSlot(ctx, tls::kPlayerControlGlobals), used = script + 4, off = script + 8;
     ppc::FlushModeOff flushModeOff(ctx);
     auto note = [&](bool done, uint32_t bit) {
         if (done)

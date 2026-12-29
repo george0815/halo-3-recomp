@@ -17,7 +17,7 @@ namespace
     namespace objects = h3::native::objects;
     namespace game = h3::native::game;
     constexpr uint32_t kWeaponGroup = 0x77656170;  // 'weap'
-    constexpr uint32_t kRealZero = 0x8202251C;     // read-only reals the originals load
+    constexpr uint32_t kRealZero = 0x8202251C;  // 0.0: read-only reals the originals load
     constexpr uint32_t kRealOne = 0x820221FC;  // 1.0
     constexpr int16_t kBehaviorLatchAutofire = 2;
     constexpr int16_t kSecondaryActionCharge = 1;

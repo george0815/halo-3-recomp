@@ -5,34 +5,40 @@
 // Natives: each H3_REPLACE_* below replaces the recompiled function at its address, checked against it by replaying
 // recorded calls (H3Native/README.md explains how to read them). Names are ours, not the original symbols ("name
 // unconfirmed"). Each stores in the original's order (missed_stores.h).
+#include "game/console_sessions.h"
 #include "cseries/ppc_float.h"
+#include "game/game_state_layout.h"
 #include "guest_call.h"
 #include "native_helpers.h"
 #include "objects/object_reads.h"
 #include "replace.h"
+#include "types/variables_levels.h"
+#include "types/variables_network.h"
 
 #include <climits>
 #include <cmath>
 #include <cstdint>
 
-PPC_EXTERN_FUNC(sub_820807A0);  // game_is_playback
-PPC_EXTERN_FUNC(sub_82084740);  // data_iterator_next
-PPC_EXTERN_FUNC(sub_8209C9F8);  // teams_are_enemies
-PPC_EXTERN_FUNC(sub_820AC7C0);  // datum_try_and_get
-PPC_EXTERN_FUNC(sub_820D5BC8);  // user_first_controller_get
-PPC_EXTERN_FUNC(sub_820F5268);  // game_engine_is_running
-PPC_EXTERN_FUNC(sub_8212F520);
-PPC_EXTERN_FUNC(sub_821F7410);  // user_next_active_get
-PPC_EXTERN_FUNC(sub_822072B0);
-PPC_EXTERN_FUNC(sub_8259E4F0);
-PPC_EXTERN_FUNC(sub_8259E4F8);
-PPC_EXTERN_FUNC(sub_8259E500);
-PPC_EXTERN_FUNC(sub_8259EB68);
+H3_GAME_FUNCTION(820807A0, game_is_playback);
+H3_GAME_FUNCTION(82084740, data_iterator_next);
+H3_GAME_FUNCTION(8209C9F8, teams_are_enemies);
+H3_GAME_FUNCTION(820AC7C0, datum_try_and_get);
+H3_GAME_FUNCTION(820D5BC8, user_first_controller_get);
+H3_GAME_FUNCTION(820F5268, game_engine_is_running);
+H3_GAME_FUNCTION(8212F520, chud_part_is_shown);
+H3_GAME_FUNCTION(821F7410, user_next_active_get);
+H3_GAME_FUNCTION(822072B0, player_is_in_round);
+H3_GAME_FUNCTION(8259E4F0, XeCryptShaInit);
+H3_GAME_FUNCTION(8259E4F8, XeCryptShaUpdate);
+H3_GAME_FUNCTION(8259E500, XeCryptShaFinal);
+H3_GAME_FUNCTION(8259EB68, CompareFileTime);
 
 namespace
 {
     using namespace h3::native::helpers;
+    using namespace h3::native::vars;
     namespace objects = h3::native::objects;
+    namespace tls = h3::native::game::tls;  // the list of each thread: where the parts of the game's state are
     namespace ppc = h3::native::cseries::ppc;
     using h3::native::Call;
     using h3::native::GuestFrame;
@@ -45,7 +51,6 @@ namespace
 //   Out: a bit in *r4 for each file that doesn't fit; r3 = 1 when all fit
 // (name unconfirmed)
 H3_REPLACE_INT(821F55F0, map_shared_files_match, {
-    constexpr uint32_t kFiles = 0x829AE8C0;  // the open map files, 12304 bytes each {.., +36 its path, .., +372 its dates}
     uint32_t map = ctx.r3.u32, out = ctx.r4.u32, same = 1;
     GuestFrame frame(ctx, base, 64);
     // Start with no differences
@@ -59,8 +64,8 @@ H3_REPLACE_INT(821F55F0, map_shared_files_match, {
         uint32_t slot = (i < 1 ? 0u : i == 1 ? 1u : 2u) * 12304;
         bool matches = false;
         // Is it there, and does it have the same date? (0 means equal)
-        if (Load8(kFiles + 36 + slot) != 0)
-            matches = Call(ctx, base, sub_8259EB68, slot + kFiles + 372, i * 8 + map + 372) == 0;
+        if (Load8(kLevelCopies + 36 + slot) != 0)
+            matches = Call(ctx, base, CompareFileTime, slot + kLevelCopies + 372, i * 8 + map + 372) == 0;
         // Turn on its bit
         if (!matches)
         {
@@ -83,10 +88,10 @@ H3_REPLACE_INT(822074A8, players_count_teams, {
     uint32_t current = frame.Address(0), iterator = frame.Address(4);
     // Two sets of teams with one bit each, and how many are in them
     uint32_t teams = 0, others = 0, seen = 0, counted = 0;
-    Store32(iterator, objects::TlsSlot(ctx, 96));
+    Store32(iterator, objects::TlsSlot(ctx, tls::kPlayers));
     Store32(iterator + 8, kNone);
     Store32(iterator + 4, kNone);
-    uint32_t player = Call(ctx, base, sub_82084740, iterator);
+    uint32_t player = Call(ctx, base, data_iterator_next, iterator);
     Store32(current, player);
     // Go through all players
     while (player != 0)
@@ -104,7 +109,7 @@ H3_REPLACE_INT(822074A8, players_count_teams, {
             }
             uint32_t handle = Load32(iterator + 4);
             // Is this one still in play?
-            if (True(Call(ctx, base, sub_822072B0, handle)) || (flags & 1) == 0)
+            if (True(Call(ctx, base, player_is_in_round, handle)) || (flags & 1) == 0)
             {
                 Store32(out, handle);
                 if ((bit & others) == 0)
@@ -114,7 +119,7 @@ H3_REPLACE_INT(822074A8, players_count_teams, {
                 }
             }
         }
-        player = Call(ctx, base, sub_82084740, iterator);
+        player = Call(ctx, base, data_iterator_next, iterator);
         Store32(current, player);
     }
     // Give the counts to the caller, if they are wanted
@@ -136,7 +141,7 @@ H3_REPLACE_INT(82216740, player_control_set_pitch, {
     double degrees = ctx.f1.f64;
     GuestFrame frame(ctx, base, 32);
     // Find the first player at this console
-    uint32_t slots = objects::TlsSlot(ctx, 216);
+    uint32_t slots = objects::TlsSlot(ctx, tls::kPlayerMappingGlobals);
     int32_t player = -1;
     for (int32_t i = 0; i < 4; ++i)
         if (Load32(slots + 4 + uint32_t(i) * 4) != kNone)
@@ -149,7 +154,7 @@ H3_REPLACE_INT(82216740, player_control_set_pitch, {
     {
         if (count == wanted)
         {
-            uint32_t entry = objects::TlsSlot(ctx, 120) + uint32_t(player) * 236;
+            uint32_t entry = objects::TlsSlot(ctx, tls::kPlayerControlGlobals) + uint32_t(player) * 236;
             ppc::FlushModeOff flushModeOff(ctx);
             // From degrees to radians, and no further than 85.5 degrees up or down
             double angle = Single(degrees * Real(0x82024FD4)), least = Real(0x820018E4);  // pi / 180: from degrees to radians; -1.492257
@@ -169,7 +174,7 @@ H3_REPLACE_INT(82216740, player_control_set_pitch, {
             StoreFloat(entry + 224, Single(angle / Single(double(steps))));
             return 1;
         }
-        player = int32_t(Call(ctx, base, sub_821F7410, uint32_t(player)));
+        player = int32_t(Call(ctx, base, user_next_active_get, uint32_t(player)));
     }
     return 0;
 })
@@ -181,7 +186,7 @@ H3_REPLACE_INT(82216740, player_control_set_pitch, {
 //   Out: r3 = 1 with the target in *r4, else 0
 // (name unconfirmed)
 H3_REPLACE_INT(82209018, player_get_follow_target, {
-    uint32_t handle = ctx.r3.u32, out = ctx.r4.u32, players = objects::TlsSlot(ctx, 96);
+    uint32_t handle = ctx.r3.u32, out = ctx.r4.u32, players = objects::TlsSlot(ctx, tls::kPlayers);
     GuestFrame frame(ctx, base, 32);
     // A player with a body doesn't follow anybody
     uint32_t player = Load32(players + 68) + (handle & 0xFFFF) * 880;
@@ -193,25 +198,25 @@ H3_REPLACE_INT(82209018, player_get_follow_target, {
         return 0;
     // The function may look at r4, so it has what the original has there
     ctx.r4.u64 = target;
-    if (True(Call(ctx, base, sub_820807A0, handle)))
+    if (True(Call(ctx, base, game_is_playback)))
         return 0;
     // During a session (states 4 to 9) nobody is followed, unless +24 of it is set
-    uint32_t game = Load32(0x82F11308 + 88);  // the network games: whether there are any, +88 the first
+    uint32_t game = Load32(kLifeCycle + 88);  // the network games: whether there are any, +88 the first
     uint32_t state = Load32(game + 424440);
     if (state >= 4 && state < 10 && Load32(game + 24) == 0)
         return 0;
     // The other one has to exist and be playing
-    uint32_t other = Call(ctx, base, sub_820AC7C0, players, target);
+    uint32_t other = Call(ctx, base, datum_try_and_get, players, target);
     if (other == 0 || Load8(other + 162) == 0)
         return 0;
     // ... not be controlled at this console
-    if (Load32(objects::TlsSlot(ctx, 216) + ((target & 0xFFFF) + 29) * 4) != kNone)
+    if (Load32(objects::TlsSlot(ctx, tls::kPlayerMappingGlobals) + ((target & 0xFFFF) + 29) * 4) != kNone)
         return 0;
     // ... not have left
     if ((Load32(other + 4) & 2) != 0)
         return 0;
     // ... and not be an enemy
-    if (True(Call(ctx, base, sub_8209C9F8, Load32(player + 312), Load32(other + 312))))
+    if (True(Call(ctx, base, teams_are_enemies, Load32(player + 312), Load32(other + 312))))
         return 0;
     Store32(out, Load32(player + 712));
     return 1;
@@ -226,7 +231,7 @@ H3_REPLACE_INT64(82132060, player_profile_hash, {
     uint32_t player = ctx.r3.u32;
     GuestFrame frame(ctx, base, 192);
     // Is a game running? Then +24 of the game globals is its id
-    uint32_t network = objects::TlsSlot(ctx, 128);
+    uint32_t network = objects::TlsSlot(ctx, tls::kGameGlobals);
     bool online = network != 0 && (Load8(network) != 0 || Load8(network + 1) != 0);
     uint64_t session = online && network + 16 != 0 ? Load64(network + 24) : 0;
     // Room on the stack for the two ids, the two results (20 bytes each) and what SHA-1 works with
@@ -239,16 +244,16 @@ H3_REPLACE_INT64(82132060, player_profile_hash, {
     // The player's own id: from the table of the four controllers
     int32_t index = int16_t(Load16(player + 2));
     Store64(player + 2488, session);
-    uint64_t value = index >= 0 && index < 4 ? Load64(0x82F283C8 + 256 + uint32_t(index) * 392) : 0;
+    uint64_t value = index >= 0 && index < 4 ? Load64(kOwnReports + 256 + uint32_t(index) * 392) : 0;
     Store64(controller, value);
     // SHA-1 in three steps: start, add the 8 bytes, finish. First for the player
-    Call(ctx, base, sub_8259E4F0, sha);
-    Call(ctx, base, sub_8259E4F8, sha, controller, 8u);
-    Call(ctx, base, sub_8259E500, sha, first);
+    Call(ctx, base, XeCryptShaInit, sha);
+    Call(ctx, base, XeCryptShaUpdate, sha, controller, 8u);
+    Call(ctx, base, XeCryptShaFinal, sha, first);
     // Then for the game
-    Call(ctx, base, sub_8259E4F0, sha);
-    Call(ctx, base, sub_8259E4F8, sha, id, 8u);
-    Call(ctx, base, sub_8259E500, sha, second);
+    Call(ctx, base, XeCryptShaInit, sha);
+    Call(ctx, base, XeCryptShaUpdate, sha, id, 8u);
+    Call(ctx, base, XeCryptShaFinal, sha, second);
     // Take 14 bits of the game's and 16 bits of the player's result. Nobody can work out the id from that
     uint64_t hash = uint64_t(ppc::Rotl32(Load32(second), 16) & 0x3FFF0000u) | (Load32(first) & 0xFFFFu);
     Store64(player + 2480, hash);
@@ -265,7 +270,7 @@ H3_REPLACE_INT(82225F78, player_training_note_damage, {
     uint32_t handle = ctx.r3.u32, kind = ctx.r5.u32;
     GuestFrame frame(ctx, base, 32);
     // Which player at this console is it? NONE for one on another console
-    uint32_t player = Load32(objects::TlsSlot(ctx, 216) + ((handle & 0xFFFF) + 29) * 4);
+    uint32_t player = Load32(objects::TlsSlot(ctx, tls::kPlayerMappingGlobals) + ((handle & 0xFFFF) + 29) * 4);
     uint32_t object = ObjectOf(ctx, ctx.r4.u32);
     if (player == kNone)
         return handle;
@@ -274,12 +279,12 @@ H3_REPLACE_INT(82225F78, player_training_note_damage, {
     if (type >= 32 || ((1u << type) & 4099) == 0)
         return handle;
     // On another team?
-    uint32_t team = Load32(Load32(objects::TlsSlot(ctx, 96) + 68) + (handle & 0xFFFF) * 880 + 312);
-    uint32_t enemy = Call(ctx, base, sub_8209C9F8, team, Load32(object + 376));
+    uint32_t team = Load32(Load32(objects::TlsSlot(ctx, tls::kPlayers) + 68) + (handle & 0xFFFF) * 880 + 312);
+    uint32_t enemy = Call(ctx, base, teams_are_enemies, team, Load32(object + 376));
     if (!True(enemy))
         return enemy;
     // The kind of damage is in the upper six bits. A table tells which class it is
-    uint32_t entry = objects::TlsSlot(ctx, 212) + player * 532;
+    uint32_t entry = objects::TlsSlot(ctx, tls::kPlayerTraining) + player * 532;
     uint32_t group = (kind & 0xFF) >> 2, low = kind & 3, kindClass = 0;
     if (group <= 60)
         kindClass = Load32(0x82033FB0 + group * 4);  // 0.0
@@ -296,7 +301,7 @@ H3_REPLACE_INT(82225F78, player_training_note_damage, {
     else
         return enemy;
     // The ticks of one second
-    Store8(entry + offset, Load16(objects::TlsSlot(ctx, 188) + 4));
+    Store8(entry + offset, Load16(objects::TlsSlot(ctx, tls::kGameTimeGlobals) + 4));
     return enemy;
 })
 
@@ -311,28 +316,29 @@ H3_REPLACE_INT(8220C1A8, player_update_target_lock, {
     GuestFrame frame(ctx, base, 32);
     // Two places on the stack for how fast the count changes, as the original has them
     uint32_t gain = frame.Address(0), drop = frame.Address(8);
-    uint32_t players = objects::TlsSlot(ctx, 96);
+    uint32_t players = objects::TlsSlot(ctx, tls::kPlayers);
     uint32_t player = Load32(players + 68) + (handle & 0xFFFF) * 880;
     {
         ppc::FlushModeOff flushModeOff(ctx);
         // How much to add or take off each tick, to get from 0 to 256 in a quarter of a second, or in a whole one
-        double count = Single(double(int16_t(Load16(objects::TlsSlot(ctx, 188) + 4))));
+        double count = Single(double(int16_t(Load16(objects::TlsSlot(ctx, tls::kGameTimeGlobals) + 4))));
         double quarter = Single(count * Real(0x82033BC0)), most = Real(0x820332B0);  // 0.25; 256.0
         double a = Single(most / count), b = Single(most / quarter), half = Real(kHalf);
         Store32(gain, uint32_t(ppc::Fctiwz(Single(b + half))));
         Store32(drop, uint32_t(ppc::Fctiwz(Single(a + half))));
     }
     // Which controller is the player's? From that we get whom the player is looking at
-    uint32_t r3 = Call(ctx, base, sub_820D5BC8, handle, drop, kNone);
+    const uint32_t controller = Call(ctx, base, user_first_controller_get, handle);
+    uint32_t leftover = controller;
     uint32_t target = kNone;
-    if (r3 != kNone)
+    if (controller != kNone)
     {
-        uint32_t other = Load32(objects::TlsSlot(ctx, 120) + r3 * 108 + 1016);
+        uint32_t other = Load32(objects::TlsSlot(ctx, tls::kPlayerControlGlobals) + controller * 108 + 1016);
         if (other != kNone)
         {
             // That one has to exist and have a body
-            r3 = Call(ctx, base, sub_820AC7C0, players, other);
-            if (r3 != 0 && Load32(r3 + 40) != kNone)
+            leftover = Call(ctx, base, datum_try_and_get, players, other);
+            if (leftover != 0 && Load32(leftover + 40) != kNone)
                 target = other;
         }
     }
@@ -343,7 +349,7 @@ H3_REPLACE_INT(8220C1A8, player_update_target_lock, {
         // Count up, to 256 at most
         int32_t value = lock + int32_t(Load32(gain));
         Store16(player + 708, uint32_t(value > 256 ? 256 : value));
-        return r3;
+        return leftover;
     }
     // Another one, or nobody: count down first, not below 0
     if (lock > 0)
@@ -354,56 +360,47 @@ H3_REPLACE_INT(8220C1A8, player_update_target_lock, {
     // At 0 the new one takes over
     if (Load16(player + 708) == 0)
         Store32(player + 696, target);
-    return r3;
+    return leftover;
 })
 
-// Collects a profile's option bits into the 16 flags the game uses.
-//   In:  r3 out flags (u16); r4 which profile (1592 bytes each at 0x827ADCD0)
-//   Out: *r3; r3 unchanged
-// Bit 4 of the word sets the flags to 2 instead of adding to them, but nothing is set before it.
+// Tells in one set of bits how one of the console's sessions is: what is there at the online service, and what still has to be done.
+//   In:  r3 out: the bits go here, 2 bytes, see console_sessions::told
+//        r4 which: which of the eight
+//   Out: r3 as it came
 // (name unconfirmed)
-H3_REPLACE_INT(823FE040, player_profile_get_flags, {
-    uint32_t out = ctx.r3.u32, profile = 0x827ADCD0 + ctx.r4.u32 * 1592;
-    // Begin with no flag at all, and read the word that holds most of the profile's bits
+H3_REPLACE_INT(823FE040, system_session_get_flags, {
+    namespace sessions = h3::native::game::console_sessions;
+    namespace told = sessions::told;
+    const uint32_t out = ctx.r3.u32, session = sessions::Session(ctx.r4.u32);
     Store16(out, 0);
-    uint32_t word = Load32(profile + 8);
-    // Turn on one flag
-    auto Or = [&](uint32_t bit) { Store16(out, Load16(out) | bit); };
-    // A bit that counts when either of two halves has it
-    auto Either = [&](int shift) {
-        return ((Load16(profile + 12) >> shift) & 1) != 0 || ((Load16(profile + 14) >> shift) & 1) != 0;
+    const uint32_t flags = Load32(session + sessions::kFlags);
+    // Notes a fact if a flag of the session is set, or if some work is under way or still to do
+    const auto IfFlag = [&](uint32_t flag, uint32_t fact) {
+        if ((flags & flag) != 0)
+            Store16(out, Load16(out) | fact);
     };
-    // Now bit after bit: which one in the profile turns on which flag of the game. The order is the original's
-    if ((word >> 4) & 1)
-        Store16(out, 2);
-    if ((word >> 5) & 1)
-        Or(4);
-    if (Either(2))
-        Or(1);
-    if ((word >> 6) & 1)
-        Or(8);
-    if ((word >> 7) & 1)
-        Or(16);
-    if (Either(4))
-        Or(8);
-    if ((word >> 11) & 1)
-        Or(64);
-    if ((word >> 12) & 1)
-        Or(128);
-    if ((word >> 10) & 1)
-        Or(32);
-    if (Either(10))
-        Or(256);
-    if ((word >> 13) & 1)
-        Or(512);
-    if ((word >> 14) & 1)
-        Or(1024);
-    if (Either(9))
-        Or(2048);
-    if ((word >> 15) & 1)
-        Or(4096);
-    if ((word >> 16) & 1)
-        Or(8192);
+    const auto IfWork = [&](uint32_t work, uint32_t fact) {
+        if ((Load16(session + sessions::kUnderWay) & work) != 0 || (Load16(session + sessions::kToDo) & work) != 0)
+            Store16(out, Load16(out) | fact);
+    };
+    // The order is the original's
+    IfFlag(sessions::kExists, told::kExists);
+    // Is it there, being made, or was it refused? And which console is its host?
+    IfFlag(sessions::kIsRefused, told::kIsRefused);
+    IfWork(sessions::kMake, told::kIsBeingMade);
+    IfFlag(sessions::kHostChanges, told::kHostChanges);
+    IfFlag(sessions::kHostHasChanged, told::kHostHasChanged);
+    IfWork(sessions::kChangeHost, told::kHostChanges);
+    // Then its players, and how far its match is
+    IfFlag(sessions::kPlayersAreIn, told::kPlayersAreIn);
+    IfFlag(sessions::kPlayersAreRefused, told::kPlayersAreRefused);
+    IfFlag(sessions::kPlayersCome, told::kPlayersCome);
+    IfWork(sessions::kBeginMatch, told::kMatchBegins);
+    IfFlag(sessions::kMatchHasBegun, told::kMatchHasBegun);
+    IfFlag(sessions::kBeginHasFailed, told::kBeginHasFailed);
+    IfWork(sessions::kEndMatch, told::kMatchEnds);
+    IfFlag(sessions::kMatchIsOver, told::kMatchIsOver);
+    IfFlag(sessions::kEndHasFailed, told::kEndHasFailed);
     return out;
 })
 
@@ -415,7 +412,7 @@ H3_REPLACE_INT(82472720, player_input_history_reset, {
     // There are four players at one console
     if (player > 3)
         return player;
-    uint32_t history = objects::TlsSlot(ctx, 220) + player * 10368 + 580;
+    uint32_t history = objects::TlsSlot(ctx, tls::kChudUserData) + player * 10368 + 580;
     // 20 entries of 12 bytes: "none"
     for (uint32_t i = 0; i < 20; ++i)
         Store32(history + i * 12, kNone);
@@ -426,41 +423,40 @@ H3_REPLACE_INT(82472720, player_input_history_reset, {
     return player;
 })
 
-// Tells whether a player at this console can use its equipment button now.
+// Tells whether a player at this console sees a motion sensor now.
 //   In:  r3 which player (0 to 3)
-//   Out: r3 = 1 when it is playing, has a unit, isn't watching a scripted camera, and the control allows it
+//   Out: r3 = 1 if they play and have a body, and if neither the scripts, the rules of the match nor the skulls of the mission forbid it
 // (name unconfirmed)
-H3_REPLACE_INT(82472B88, player_can_use_equipment, {
+H3_REPLACE_INT(82472B88, player_has_motion_sensor, {
     uint32_t player = ctx.r3.u32, result = 0;
     GuestFrame frame(ctx, base, 16);
     if (player <= 3 && player != kNone)
     {
         // Which player uses this controller?
-        uint32_t handle = Load32(objects::TlsSlot(ctx, 216) + (player + 46) * 4);
+        uint32_t handle = Load32(objects::TlsSlot(ctx, tls::kPlayerMappingGlobals) + (player + 46) * 4);
         if (handle != kNone)
         {
-            // Does the control allow it? One of two things is needed, and a question to the HUD's data (what the 6
-            // is isn't known)
-            bool asks = Load16(objects::TlsSlot(ctx, 120) + player * 108 + 1002) == 65535 ||
-                        Load32(objects::TlsSlot(ctx, 268) + player * 12 + 1412) != 0;
-            if (asks && True(Call(ctx, base, sub_8212F520, objects::TlsSlot(ctx, 348) + 324, 6u)))
+            // (One of two things is needed; what they mean isn't known.) And the scripts can switch this part of the display off
+            bool asks = Load16(objects::TlsSlot(ctx, tls::kPlayerControlGlobals) + player * 108 + 1002) == 65535 ||
+                        Load32(objects::TlsSlot(ctx, tls::kDirectors) + player * 12 + 1412) != 0;
+            if (asks && True(Call(ctx, base, chud_part_is_shown, objects::TlsSlot(ctx, tls::kChudGlobalData) + 324, 6u)))  // 6 = the motion sensor
                 result = 1;
             // r7 is set by the original here, and the next function may see it
-            uint32_t units = Load32(objects::TlsSlot(ctx, 96) + 68), unit = units + (handle & 0xFFFF) * 880;
+            uint32_t units = Load32(objects::TlsSlot(ctx, tls::kPlayers) + 68), unit = units + (handle & 0xFFFF) * 880;
             ctx.r7.u64 = 1;
             bool allowed = true;
             // A multiplayer rule can switch it off
-            if (True(Call(ctx, base, sub_820F5268)) && Load16(unit + 744) == 1)
+            if (True(Call(ctx, base, game_engine_is_running)) && Load16(unit + 744) == 1)
                 allowed = false;
             if (!allowed)
                 result = 0;
             // Without a body there is nothing to use it with
-            if (Load32(Load32(objects::TlsSlot(ctx, 96) + 68) + (handle & 0xFFFF) * 880 + 40) == kNone)
+            if (Load32(Load32(objects::TlsSlot(ctx, tls::kPlayers) + 68) + (handle & 0xFFFF) * 880 + 40) == kNone)
                 result = 0;
         }
     }
     // In the campaign (1) flag 16 of the game's flags switches it off as well
-    uint32_t game = objects::TlsSlot(ctx, 128);
+    uint32_t game = objects::TlsSlot(ctx, tls::kGameGlobals);
     uint32_t flags = Load32(game + 16) == 1 ? Load32(game + 340) : 0;
     if ((flags >> 4) & 1)
         return 0;

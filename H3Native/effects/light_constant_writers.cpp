@@ -1,198 +1,167 @@
 // Numbers for a light that comes from all around, and the settings of a sound layer.
 //
-// These versions keep what they want to change in "stores", and it is written at the end.
 // H3Native/README.md explains how to read these functions; names are guesses.
 
-#include "cseries/call_frame.h"
-#include "cseries/data_array.h"
 #include "cseries/ppc_float.h"
-#include "cseries/store_overlay.h"
 #include "game/game_state_layout.h"
-#include "guest_call.h"
-#include "objects/object_reads.h"
+#include "objects/call_helpers.h"
 #include "replace.h"
+#include "types/variables_sound.h"
 
 #include <cmath>
 #include <cstdint>
-#include <cstring>
-#include <optional>
+#include <initializer_list>
 
-PPC_EXTERN_FUNC(sub_820B5108);  // exp
-PPC_EXTERN_FUNC(sub_820F9528);  // gain_to_decibels: a gain in decibels
-PPC_EXTERN_FUNC(sub_820F9610);  // log: logarithm
-PPC_EXTERN_FUNC(sub_82205B58);  // real_inverse_interpolate_scaled: a fade between two distances
+H3_GAME_FUNCTION(820B5108, game_exp);  // exp
+H3_GAME_FUNCTION(820F9528, gain_to_decibels);
+H3_GAME_FUNCTION(820F9610, game_log);  // log: logarithm
+H3_GAME_FUNCTION(82205B58, real_inverse_interpolate_scaled);
 
 namespace
 {
-    namespace objects = h3::native::objects;
-    namespace cseries = h3::native::cseries;
-    namespace ppc = h3::native::cseries::ppc;
-    namespace tls = h3::native::game::tls;
-    using h3::native::Call;
-    using cseries::PushFrame;
-    using cseries::Store64;
-    using cseries::StoreOverlay;
-    using objects::FloatRegisterBits;
+    using namespace h3::native;
+    using namespace h3::native::objects::call_helpers;
+    using objects::Load16;
+    using objects::Load32;
+    using objects::Load8;
     using objects::Single;
-    using objects::SingleBits;
+    using objects::ShiftBit;
+    namespace ppc = cseries::ppc;
+    using namespace h3::native::vars;
 
-    constexpr uint32_t kNone = 0xFFFFFFFF;
-    constexpr uint32_t kRealZero = 0x8202251C;  // 0.0
-    constexpr uint32_t kRealOne = 0x820221FC;  // 1.0
     constexpr uint32_t kRealThousandth = 0x8203AA78;  // 0.001
     constexpr uint32_t kGainScale = 0x820009BC;  // 0.1151293
     constexpr uint32_t kDoubleOne = 0x82000C88;  // 1 (64 bits)
-    constexpr uint32_t kLogScale = 0x820586A0;  // 1.930337
-    constexpr uint32_t kLayers = 0x827E3838;  // layers of sound, 88 bytes each
+    constexpr uint32_t kLogScale = 0x820586A0;  // 1.442695 (a double): 1 / the natural logarithm of 2
     constexpr uint32_t kSilent = 0xC2800000;  // -64.0
 
-    double LoadDouble(const StoreOverlay& memory, uint32_t address)
+    // How a sound plays: {(2 bytes) bits, (2 bytes) 1 if it has a place in the list, +4 its own channel as a bit, .., +44 how loud it is on all
+    // loudspeakers, ..}. What comes from the settings unchanged: where to, and from where
+    struct Copied
     {
-        uint64_t bits = uint64_t(memory.Load32(address)) << 32 | memory.Load32(address + 4);
-        double value;
-        std::memcpy(&value, &bits, sizeof(value));
-        return value;
-    }
+        uint32_t to, from;
+    };
+    constexpr Copied kCopied[] = {{8, 100}, {12, 4}, {24, 68}, {28, 72}, {32, 76}, {36, 80}, {40, 12}, {44, 28}, {48, 88}, {52, 20}, {56, 24},
+        {60, 32}, {64, 36}, {72, 104}, {76, 108}, {80, 112}, {84, 116}};
 }
 
-// Gets a light ready for drawing: how bright it is at its distance, and turned to the right side. The light is given
-// by 6 times n numbers.
-//   In:  r3 light {+0 numbers, +48 to +64 settings, +56 distance}; r4 n; r5 how it fades by distance; r6 {cosine,
-//        sine} of the angle; r7 where to put it
+// Gets a light that comes from all sides ready for drawing: how bright it is at its distance, and turned to the right side. The light is given by
+// six rows of numbers.
+//   In:  r3 light {+0 the rows, +48 to +64 settings, +56 distance}; r4 how many numbers a row has; r5 how it fades with the distance {.., +20
+//          how strong, +24, +28 where it begins when one comes too near, +32, +36 where it ends}; r6 {cosine, sine} of the angle; r7 where to put it
 //   Out: r3 as it came
 // (name unconfirmed)
-H3_REPLACE_STORES(822FA418, light_coefficients_set, {
+H3_REPLACE_INT(822FA418, light_coefficients_set, {
+    const uint32_t light = ctx.r3.u32, columns = ctx.r4.u32, fade = ctx.r5.u32, turn = ctx.r6.u32, out = ctx.r7.u32;
+    constexpr uint32_t kRows = 6;
+    GuestFrame frame(ctx, base, 64);
     ppc::FlushModeOff flushModeOff(ctx);
-    StoreOverlay memory(stores);
-    auto real = [&](uint32_t address) { return double(memory.LoadFloat(address)); };
-    uint32_t light = ctx.r3.u32, n = ctx.r4.u32, fade = ctx.r5.u32, turn = ctx.r6.u32, out = ctx.r7.u32, sp = ctx.r1.u32;
-    // What the original function leaves on the stack
-    Store64(memory, sp - 64, ctx.f30.u64);
-    Store64(memory, sp - 56, ctx.f31.u64);
-    PushFrame(memory, ctx, 27, 144);
-    if (int32_t(n) > 64)
-        return std::nullopt;
-    double distance = real(light + 56), start = real(fade + 28);
     // It fades out when one comes too near, and when one goes too far away
+    const double distance = Real(light + 56), start = Real(fade + 28);
     if (distance < start)
     {
-        double end = real(fade + 36);
         // Too near: count from the near end
+        const double end = Real(fade + 36);
         ctx.f3.f64 = Single(end - distance);
-        ctx.f2.f64 = Single(end - real(fade + 24));
+        ctx.f2.f64 = Single(end - Real(fade + 24));
         ctx.f1.f64 = Single(end - start);
     }
     else
     {
-        // Otherwise count from the far end
         ctx.f3.f64 = distance;
-        ctx.f2.f64 = real(fade + 36);
-        ctx.f1.f64 = real(fade + 32);
+        ctx.f2.f64 = Real(fade + 36);
+        ctx.f1.f64 = Real(fade + 32);
     }
-    Call(ctx, base, sub_82205B58, light);
-    // 0 to 1
-    double amount = ctx.f1.f64, scale = real(fade + 20);
-    int32_t count = int32_t(n * 6);
-    memory.Store32(out + 144, uint32_t(count));
-    memory.Store32(out + 164, SingleBits(Single(LoadDouble(memory, kDoubleOne) - Single(amount * scale))));
-    memory.Store32(out + 148, SingleBits(Single(Single(real(light + 52) * amount) * scale)));
+    Call(ctx, base, real_inverse_interpolate_scaled);
+    const double amount = ctx.f1.f64, strength = Real(fade + 20), both = Single(amount * strength);
+    const uint32_t count = columns * kRows;
+    Store32(out + 144, count);
+    StoreFloat(out + 164, Single(ppc::LoadDouble(kDoubleOne) - both));
+    StoreFloat(out + 148, Single(Single(Real(light + 52) * amount) * strength));
     // The shader wants the logarithm of this one
-    ctx.f1.f64 = real(light + 48);
-    Call(ctx, base, sub_820F9610, light);
-    memory.Store32(out + 152, SingleBits(Single(ctx.f1.f64 * LoadDouble(memory, kLogScale))));
-    memory.Store32(out + 156, FloatRegisterBits(memory.Load32(light + 60)));
-    memory.Store32(out + 160, FloatRegisterBits(memory.Load32(light + 64)));
-    for (int32_t i = 0; i < count; i++)
+    ctx.f1.f64 = Real(light + 48);
+    Call(ctx, base, game_log);
+    StoreFloat(out + 152, Single(ctx.f1.f64 * ppc::LoadDouble(kLogScale)));
+    StoreFloat(out + 156, Real(light + 60));
+    StoreFloat(out + 160, Real(light + 64));
+    // All numbers, times how bright it is. The original multiplies each fourth one in another order, which matters for the last bit
+    for (uint32_t i = 0; int32_t(i) < int32_t(count); ++i)
     {
-        // The unrolled loop multiplies every fourth one the other way round.
-        // All of them, times how bright it is. (The order matters for the last bit)
-        double value = real(light + uint32_t(i) * 4);
-        bool last = (i & 3) == 3;
-        value = last ? Single(Single(amount * scale) * value) : Single(Single(value * amount) * scale);
-        memory.Store32(out + uint32_t(i) * 4, SingleBits(value));
+        const double number = Real(light + i * 4);
+        StoreFloat(out + i * 4, i % 4 == 3 ? Single(both * number) : Single(Single(number * amount) * strength));
     }
-    double cosine = real(turn), sine = real(turn + 4), least = real(kRealThousandth);
-    // Turn two numbers like a point around the middle
-    auto rotate = [&](uint32_t xAt, uint32_t yAt) {
-        double x = real(xAt), y = real(yAt);
-        double turnedY = Single(y * cosine + Single(x * sine)), square = Single(x * x + Single(y * y));
-        double turnedX = Single(x * cosine + Single(turnedY * sine)), turned = Single(turnedX * turnedX + Single(turnedY * turnedY));
-        // Rounding makes it a bit shorter or longer; put that right
-        if (turned > least)
+    // Turns two numbers like a point around the middle
+    const double cosine = Real(turn), sine = Real(turn + 4), least = Real(kRealThousandth);
+    const auto Turn = [&](uint32_t xAt, uint32_t yAt) {
+        const double x = Real(xAt), y = Real(yAt), before = Single(x * x + Single(y * y));
+        double newY = Single(y * cosine + Single(x * sine)), newX = Single(x * cosine + Single(newY * sine));
+        // Rounding makes it a bit shorter or longer: put that right
+        const double after = Single(newX * newX + Single(newY * newY));
+        if (after > least)
         {
-            double rest = Single(std::sqrt(Single(square / turned)));
-            turnedY = Single(rest * turnedY);
-            turnedX = Single(rest * turnedX);
+            const double correction = Single(std::sqrt(Single(before / after)));
+            newY = Single(correction * newY);
+            newX = Single(correction * newX);
         }
-        // y first, then x, like the original
-        memory.Store32(yAt, SingleBits(turnedY));
-        memory.Store32(xAt, SingleBits(turnedX));
+        StoreFloat(yAt, newY);
+        StoreFloat(xAt, newX);
     };
-    // Four rows of numbers belong together in pairs: row 0 with row 1, and row 4 with row 5
-    for (uint32_t i = 0; int32_t(i) < int32_t(n); i++)
+    // The first row belongs together with the second, and the fifth with the sixth
+    const auto Place = [&](uint32_t row, uint32_t column) { return out + (row * columns + column) * 4; };
+    for (uint32_t i = 0; int32_t(i) < int32_t(columns); ++i)
     {
-        rotate(out + i * 4, out + (n + i) * 4);
-        rotate(out + (4 * n + i) * 4, out + (5 * n + i) * 4);
+        Turn(Place(0, i), Place(1, i));
+        Turn(Place(4, i), Place(5, i));
     }
     return light;
 })
 
 // Fills in how a sound plays: how loud on each loudspeaker, how high, how much echo.
-//   In:  r4 which one; r5 settings; r6 who hears it {+1056 a channel, +1060, +1064}
-//   Out: r3 is what the original leaves there
+//   In:  r4 which one; r5 settings {.., +84 (2 bytes) its place in a list, or 0xFFFF, .., +96 bits, .., +104 how loud on each loudspeaker, in
+//          decibels}; r6 who hears it {.., +1056 a channel of its own, or NONE, +1060 .., or NONE, +1064 (byte) a bit}
+//   Out: r3 is a leftover, which nobody uses
 // (name unconfirmed)
-H3_REPLACE_STORES(82288C88, sound_layer_set, {
+H3_REPLACE_INT(82288C88, sound_layer_set, {
+    const uint32_t which = ctx.r4.u32, settings = ctx.r5.u32, listener = ctx.r6.u32;
+    constexpr uint32_t kLayerBytes = 88, kHasOwnChannel = 0x200, kHasListenerBit = 0x800, kAddsLoudspeakers = 0x20;
+    GuestFrame frame(ctx, base, 64);
     ppc::FlushModeOff flushModeOff(ctx);
-    StoreOverlay memory(stores);
-    uint32_t result = ctx.r3.u32, settings = ctx.r5.u32, listener = ctx.r6.u32, sp = ctx.r1.u32;
-    uint32_t layer = kLayers + ctx.r4.u32 * 88, flags = memory.Load32(settings + 96), bus = memory.Load32(listener + 1056);
-    // What the original function leaves on the stack
-    Store64(memory, sp - 48, ctx.f30.u64);
-    Store64(memory, sp - 40, ctx.f31.u64);
-    PushFrame(memory, ctx, 29, 144);
-    uint32_t words[22];
-    for (uint32_t i = 0; i < 22; i++)
-        words[i] = memory.Load32(layer + i * 4);
-    // Most is just copied: {to, from}
-    const uint32_t copies[][2] = { { 8, 100 }, { 12, 4 }, { 24, 68 }, { 28, 72 }, { 32, 76 }, { 36, 80 }, { 40, 12 }, { 44, 28 },
-        { 48, 88 }, { 52, 20 }, { 56, 24 }, { 60, 32 }, { 64, 36 }, { 72, 104 }, { 76, 108 }, { 80, 112 }, { 84, 116 } };
-    for (const auto& copy : copies)
-        words[copy[0] / 4] = memory.Load32(settings + copy[1]);
-    words[4] = FloatRegisterBits(memory.Load32(settings + 8));
-    words[5] = FloatRegisterBits(memory.Load32(settings + 64));
-    words[17] = memory.Load32(listener + 1060);
-    words[1] = 0;
-    // It goes to a channel of its own: -64 decibels = silent for the usual ones
-    if (bus != kNone)
+    const uint32_t layer = kSoundKinds + which * kLayerBytes, bits = Load32(settings + 96);
+    Store16(layer, bits);
+    Store16(layer + 2, Load16(settings + 84) != 0xFFFF ? 1 : 0);
+    for (const Copied& copied : kCopied)
+        Store32(layer + copied.to, Load32(settings + copied.from));
+    StoreFloat(layer + 16, Real(settings + 8));
+    StoreFloat(layer + 20, Real(settings + 64));
+    // With a channel of its own it is silent (-64 decibels) in the usual ones
+    const uint32_t channel = Load32(listener + 1056);
+    Store32(layer + 4, channel != kNone ? ShiftBit(channel) : 0);
+    if (channel != kNone)
     {
-        words[1] = objects::ShiftBit(bus);
-        words[11] = words[13] = words[14] = kSilent;
-        flags |= 0x200;
+        Store16(layer, Load16(layer) | kHasOwnChannel);
+        for (uint32_t at : {44u, 52u, 56u})
+            Store32(layer + at, kSilent);
     }
-    flags = memory.Load8(listener + 1064) != 0 ? flags | 0x800 : flags & ~0x800u;
-    words[0] = flags << 16 | (memory.Load16(settings + 84) != 0xFFFF ? 1 : 0);
-    if (words[17] == kNone && (flags & 0x800) != 0)
-        words[5] = memory.Load32(kRealOne);
-    // How loud all four loudspeakers are together. Loudness is in decibels, so that has to be turned into plain
-    // numbers for adding up, and back again
-    if ((flags & 0x20) != 0)
+    // Without a third number from who hears it, this bit makes its +20 count fully
+    const bool hasBit = Load8(listener + 1064) != 0;
+    Store16(layer, hasBit ? Load16(layer) | kHasListenerBit : Load16(layer) & ~kHasListenerBit);
+    Store32(layer + 68, Load32(listener + 1060));
+    if (hasBit && Load32(listener + 1060) == kNone)
+        StoreFloat(layer + 20, Real(kOne));
+    if ((bits & kAddsLoudspeakers) != 0)
     {
-        // Add up the squares of the four numbers, each changed by its own strength and made linear
-        double sum = double(memory.LoadFloat(kRealZero));
-        for (uint32_t i = 0; i < 4; i++)
+        // How loud all four loudspeakers are together. Decibels can't be added: make plain numbers of them, and add up their squares
+        double sum = Real(kZero);
+        for (uint32_t i = 0; i < 16; i += 4)
         {
-            ctx.f1.f64 = Single(double(memory.LoadFloat(settings + 104 + i * 4)) * double(memory.LoadFloat(kGainScale)));
-            Call(ctx, base, sub_820B5108, result);
-            double gain = Single(ctx.f1.f64);
-            sum = Single(gain * gain + sum);
+            Store32(frame.Address(0), Load32(settings + 104 + i));
+            ctx.f1.f64 = Single(Real(frame.Address(0)) * Real(kGainScale));
+            Call(ctx, base, game_exp);
+            const double loudness = Single(ctx.f1.f64);
+            sum = Single(loudness * loudness + sum);
         }
-        // The square root of it is the strength of all together
         ctx.f1.f64 = Single(std::sqrt(sum));
-        result = Call(ctx, base, sub_820F9528, result);
-        words[11] = result;
+        Store32(layer + 44, Call(ctx, base, gain_to_decibels));
     }
-    // Hand over all 22 words at once
-    for (uint32_t i = 0; i < 22; i++)
-        memory.Store32(layer + i * 4, words[i]);
-    return result;
+    return ctx.r3.u32;
 })

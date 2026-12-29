@@ -10,9 +10,11 @@
 #include "objects/object_access.h"
 #include "replace.h"
 #include "tags/tag_cache.h"
+#include "types/variables_matches.h"
 
 namespace
 {
+    using namespace h3::native::vars;
     namespace host = h3::native::tags::host;
     using h3::native::objects::Load32;
     constexpr uint32_t kNone = 0xFFFFFFFF;
@@ -63,10 +65,9 @@ H3_REPLACE_INT(8220C620, game_engine_object_is_assault_bomb, {
 //   Out: r3 = 1 or 0
 // (name unconfirmed)
 H3_REPLACE_INT(822E7AD0, game_engine_oddball_object_is_ball, {
-    constexpr uint32_t kOddballGlobals = 0x828C43C4;  // the settings of the game "Oddball"
     constexpr uint32_t kFlags = 432;
     // A flag in the game's data
-    if (!(Load32(Load32(kOddballGlobals) + kFlags) & 1))
+    if (!(Load32(Load32(kOddballRules) + kFlags) & 1))
         return 0u;
     if (ctx.r5.u32 == kNone)
         return 0u;

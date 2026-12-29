@@ -30,17 +30,17 @@
 #include <mutex>
 #include <thread>
 
-PPC_FUNC_IMPL(__imp__sub_821F1FA8);
+PPC_EXTERN_FUNC(h3_game_sub_821F1FA8);  // the native behind this hook
 PPC_FUNC(sub_821F1FA8)
 {
     static const bool wait = h3::hooks::FilmDeterminism() && !h3::EnvFlag("H3_NO_FONT_WAIT");
     if (wait)
         ctx.r4.u32 |= 1;
-    __imp__sub_821F1FA8(ctx, base);
+    h3_game_sub_821F1FA8(ctx, base);
 }
 
 // r3 (bool) = wait for the load, r4 = the page slot.
-PPC_FUNC_IMPL(__imp__sub_821F2208);
+PPC_EXTERN_FUNC(h3_game_sub_821F2208);  // the native behind this hook
 PPC_FUNC(sub_821F2208)
 {
     static const uint32_t delayMs = h3::EnvNumber("H3_DELAY_FONT_LOAD_MS");
@@ -48,7 +48,7 @@ PPC_FUNC(sub_821F2208)
     const uint32_t slot = ctx.r4.u32;
     if (!delayMs)
     {
-        __imp__sub_821F2208(ctx, base);
+        h3_game_sub_821F2208(ctx, base);
         return;
     }
 
@@ -62,7 +62,7 @@ PPC_FUNC(sub_821F2208)
         // Starts the load; with r3 set it also finishes it.
         if (block)
             std::this_thread::sleep_for(std::chrono::milliseconds(delayMs));
-        __imp__sub_821F2208(ctx, base);
+        h3_game_sub_821F2208(ctx, base);
         // Note when it began
         std::lock_guard lock(mutex);
         started[slot] = Clock::now();
@@ -80,5 +80,5 @@ PPC_FUNC(sub_821F2208)
             return;  // not done yet
         std::this_thread::sleep_until(ready);
     }
-    __imp__sub_821F2208(ctx, base);
+    h3_game_sub_821F2208(ctx, base);
 }

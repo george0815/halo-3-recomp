@@ -4,9 +4,11 @@
 // They call other functions of the game or change its memory, in the same order as the original.
 // H3Native/README.md explains how to read these functions; names are guesses.
 
+#include "game/game_state_layout.h"
 #include "objects/call_helpers.h"
 #include "replace.h"
 #include "types/string_names.h"
+#include "types/variables_levels.h"
 
 #include <bit>
 #include <cmath>
@@ -15,38 +17,40 @@
 
 namespace names = h3::native::names;  // the game's own names for parts, animations and values
 
-PPC_EXTERN_FUNC(sub_82086FF0);  // format_get_element_sizes
-PPC_EXTERN_FUNC(sub_82087708);  // texture_align_dimensions
-PPC_EXTERN_FUNC(sub_8209B308);  // vector3d_normalize
-PPC_EXTERN_FUNC(sub_820A9D08);  // team_get_allegiance_kind
-PPC_EXTERN_FUNC(sub_820AE510);  // actor_get_current_weapon
-PPC_EXTERN_FUNC(sub_820AE678);  // vector2d_normalize
-PPC_EXTERN_FUNC(sub_820AF9F0);  // prop_reference_position
-PPC_EXTERN_FUNC(sub_820B0178);  // objective_task_reference_valid
-PPC_EXTERN_FUNC(sub_820B4560);  // actor_weapon_lacks_flag_24
-PPC_EXTERN_FUNC(sub_820B4630);  // actor_get_charge_properties
-PPC_EXTERN_FUNC(sub_820B4710);  // actor_get_style
-PPC_EXTERN_FUNC(sub_820B47C8);  // prop_is_attached
-PPC_EXTERN_FUNC(sub_820B4F70);  // actor_key_slot_set
-PPC_EXTERN_FUNC(sub_820C0430);  // character_get_weapon_properties
-PPC_EXTERN_FUNC(sub_820C4370);  // tick_part_of_second
-PPC_EXTERN_FUNC(sub_820D36E0);  // shake_offset_update
-PPC_EXTERN_FUNC(sub_820E2C20);  // object_wake
-PPC_EXTERN_FUNC(sub_8221A048);  // game_difficulty_get_real_value
-PPC_EXTERN_FUNC(sub_8228EFF0);  // object_has_animation
-PPC_EXTERN_FUNC(sub_8228FA80);  // range_fraction_wrapped
-PPC_EXTERN_FUNC(sub_822FC408);  // animation_graph_get_animation
-PPC_EXTERN_FUNC(sub_8234ADC8);  // weapon_counts_toward_maximum
-PPC_EXTERN_FUNC(sub_8234B158);  // weapon_can_be_dual_wielded
-PPC_EXTERN_FUNC(sub_823559C8);  // unit_has_active_stimulus
-PPC_EXTERN_FUNC(sub_82501738);  // actor_squad_has_low_rank_member
-PPC_EXTERN_FUNC(sub_82518F20);  // actor_get_swarm_properties
-PPC_EXTERN_FUNC(sub_82525328);  // object_axes_from_ground_normal
+H3_GAME_FUNCTION(82086FF0, format_get_element_sizes);
+H3_GAME_FUNCTION(82087708, texture_align_dimensions);
+H3_GAME_FUNCTION(8209B308, vector3d_normalize);
+H3_GAME_FUNCTION(820A9D08, team_get_allegiance_kind);
+H3_GAME_FUNCTION(820AE510, actor_get_current_weapon);
+H3_GAME_FUNCTION(820AE678, vector2d_normalize);
+H3_GAME_FUNCTION(820AF9F0, prop_reference_position);
+H3_GAME_FUNCTION(820B0178, objective_task_reference_valid);
+H3_GAME_FUNCTION(820B4560, actor_has_weapon_that_shoots);
+H3_GAME_FUNCTION(820B4630, actor_get_charge_properties);
+H3_GAME_FUNCTION(820B4710, actor_get_style);
+H3_GAME_FUNCTION(820B47C8, prop_is_attached);
+H3_GAME_FUNCTION(820B4F70, actor_key_slot_set);
+H3_GAME_FUNCTION(820C0430, character_get_weapon_properties);
+H3_GAME_FUNCTION(820C4370, tick_part_of_second);
+H3_GAME_FUNCTION(820D36E0, shake_offset_update);
+H3_GAME_FUNCTION(820E2C20, object_wake);
+H3_GAME_FUNCTION(8221A048, game_difficulty_get_real_value);
+H3_GAME_FUNCTION(8228EFF0, object_has_animation);
+H3_GAME_FUNCTION(8228FA80, range_fraction_wrapped);
+H3_GAME_FUNCTION(822FC408, animation_graph_get_animation);
+H3_GAME_FUNCTION(8234ADC8, weapon_counts_toward_maximum);
+H3_GAME_FUNCTION(8234B158, weapon_can_be_dual_wielded);
+H3_GAME_FUNCTION(823559C8, unit_has_active_stimulus);
+H3_GAME_FUNCTION(82501738, actor_squad_has_low_rank_member);
+H3_GAME_FUNCTION(82518F20, actor_get_swarm_properties);
+H3_GAME_FUNCTION(82525328, object_axes_from_ground_normal);
 
 namespace
 {
     using namespace h3::native::objects::call_helpers;
+    using namespace h3::native::vars;
     namespace objects = h3::native::objects;
+    namespace tls = h3::native::game::tls;  // the list of each thread: where the parts of the game's state are
     namespace ppc = h3::native::cseries::ppc;
     using h3::native::Call;
     using h3::native::GuestFrame;
@@ -57,8 +61,6 @@ namespace
     using objects::Single;
     using objects::TlsSlot;
 
-    constexpr uint32_t kGlobalLevel = 0x827CFF08;  // the address of the level's own data
-    constexpr uint32_t kZones = 132, kGroups = 148;  // more slots of the thread's own storage
 
     // Rounds up to a multiple of a power of two
     uint32_t RoundUp(uint32_t value, uint32_t step) { return (value + step - 1) & ~(step - 1); }
@@ -121,7 +123,7 @@ H3_REPLACE_INT(82087398, texture_compute_sizes, {
         Store32(depthAt, layers);
     }
     // Round them up to whole blocks
-    Call(ctx, base, sub_82087708, widthAt, heightAt, depthAt, bitsPerPixel, format, kind, ordered);
+    Call(ctx, base, texture_align_dimensions, widthAt, heightAt, depthAt, bitsPerPixel, format, kind, ordered);
     const uint32_t row = Load32(widthAt);
     if (rowBytes == 0)
         rowBytes = row * bitsPerPixel >> 3;
@@ -136,7 +138,7 @@ H3_REPLACE_INT(82087398, texture_compute_sizes, {
     else if (kind == 1 && levels == 1 && shared == 0 && border == 0)
     {
         // A flat one without copies: only as many rows as it has, in whole blocks
-        Call(ctx, base, sub_82086FF0, format, widthAt, step);
+        Call(ctx, base, format_get_element_sizes, format, widthAt, step);
         size = RoundUp(height, Load32(step)) * rowBytes;
         simple = true;
     }
@@ -169,7 +171,7 @@ H3_REPLACE_INT(82087398, texture_compute_sizes, {
             Store32(widthAt, layersLeft);
             Store32(heightAt, ShiftBit(widthPower));
             Store32(depthAt, ShiftBit(heightPower));
-            copies += Call(ctx, base, sub_82087708, heightAt, depthAt, widthAt, bitsPerPixel, format, kind, ordered);
+            copies += Call(ctx, base, texture_align_dimensions, heightAt, depthAt, widthAt, bitsPerPixel, format, kind, ordered);
         }
         // Flat ones that lie on each other come in groups of four
         if (many)
@@ -197,22 +199,23 @@ H3_REPLACE_INT(821DC878, player_limit_weapon_offers, {
         held[hand] = heldPlace == -1 ? kNone : Load32(data + uint32_t(heldPlace + 152) * 4);
         next[hand] = nextPlace == -1 ? kNone : Load32(data + uint32_t(nextPlace + 152) * 4);
         // Bit 13: a weapon that can't be swapped, such as a heavy one that was torn off
-        if (held[hand] != kNone && (WeaponBits(ctx, held[hand]) & 0x2000) != 0)
-        {
-            const uint32_t bits = WeaponBits(ctx, weapon);
-            if ((bits & 0x2000) == 0 && (bits & 8) == 0)
-                Store8(offers + hand + 2, 0);
-            Store8(offers + hand, 0);
-        }
+        if (held[hand] == kNone || (WeaponBits(ctx, held[hand]) & 0x2000) == 0)
+            continue;
+        const uint32_t bits = WeaponBits(ctx, weapon);
+        if ((bits & 0x2000) == 0 && (bits & 8) == 0)
+            Store8(offers + hand + 2, 0);
+        Store8(offers + hand, 0);
     }
     // Somebody in a vehicle takes nothing, and nobody does while the game forbids it
-    const uint32_t rules = Load32(data + 16) == kNone ? TlsSlot(ctx, 124) : 0;
+    const uint32_t rules = Load32(data + 16) == kNone ? TlsSlot(ctx, tls::kPlayersGlobals) : 0;
     if (Load32(data + 16) != kNone || (rules != 0 && Load8(rules + 6) != 0))
+    {
         for (uint32_t hand = 0; hand < 2; ++hand)
         {
             Store8(offers + hand, 0);
             Store8(offers + hand + 2, 0);
         }
+    }
     // How many ordinary weapons does the player carry? One that is only the second of a pair counts too, unless this one would
     // take its place
     int32_t carried = 0;
@@ -221,14 +224,14 @@ H3_REPLACE_INT(821DC878, player_limit_weapon_offers, {
         const uint32_t other = Load32(data + 608 + place * 4);
         if (other == kNone || !IsOrdinaryWeapon(WeaponBits(ctx, other)))
             continue;
-        result = Call(ctx, base, sub_8234B158, weapon);
+        result = Call(ctx, base, weapon_can_be_dual_wielded, weapon);
         if (!(True(result) && other == held[1] && other == next[1]))
             ++carried;
     }
     if (carried < 2)
         return result;
     // Both places are taken. The right hand: a weapon of the special kind can't be swapped for an ordinary one
-    result = Call(ctx, base, sub_8234ADC8, weapon);
+    result = Call(ctx, base, weapon_counts_toward_maximum, weapon);
     if (True(result))
     {
         Store8(offers, 0);
@@ -255,7 +258,7 @@ H3_REPLACE_INT(82526458, actor_flight_sway_update, {
     const uint32_t flight = Load32(data + 368) == 0 ? data + uint32_t(Short(data + 374)) : 0;
     if (flight == 0)
         return handle;
-    const uint32_t settings = Call(ctx, base, sub_82518F20, handle);
+    const uint32_t settings = Call(ctx, base, actor_get_swarm_properties, handle);
     if (settings == 0)
         return 0;
     const double zero = Real(kZero), one = Real(kOne);
@@ -268,7 +271,7 @@ H3_REPLACE_INT(82526458, actor_flight_sway_update, {
     ctx.f3.f64 = Real(settings + 36);
     ctx.r7.u64 = 1;
     ctx.r8.u64 = push;
-    uint32_t result = Call(ctx, base, sub_820D36E0, flight + 100);
+    uint32_t result = Call(ctx, base, shake_offset_update, flight + 100);
     // Too little counts as nothing; how much that is depends on how alert the character is
     const double least = Real(Short(Actor(ctx, handle) + 770) > 1 ? settings + 44 : settings + 40);
     double x = Real(push);
@@ -280,11 +283,11 @@ H3_REPLACE_INT(82526458, actor_flight_sway_update, {
     if (Load16(flight + 36) == 0)
     {
         // It stands still: turn that way, and fly straight ahead
-        result = Call(ctx, base, sub_8209B308, push);
+        result = Call(ctx, base, vector3d_normalize, push);
         if (ctx.f1.f64 > zero)
         {
             Copy(flight + 128, push, 12);
-            result = Call(ctx, base, sub_82525328, object, flight);
+            result = Call(ctx, base, object_axes_from_ground_normal, object, flight);
             StoreFloat(flight + 152, Real(settings + 28));
             StoreFloat(flight + 156, zero);
             StoreFloat(flight + 160, zero);
@@ -336,7 +339,7 @@ H3_REPLACE_INT(82526458, actor_flight_sway_update, {
     {
         const uint32_t again = Data(ctx, object);
         Store32(again + 276, Load32(again + 276) | 0x40);
-        result = Call(ctx, base, sub_820E2C20, object);
+        result = Call(ctx, base, object_wake, object);
     }
     return result;
 })
@@ -367,24 +370,24 @@ H3_REPLACE_INT(8217CA00, box_make_lines, {
 //   Out: r3 the new step's number, or -1
 // (name unconfirmed)
 H3_REPLACE_INT(82575E38, path_search_add_step, {
-    const uint32_t search = ctx.r3.u32, point = ctx.r4.u32, given5 = ctx.r5.u32, obstacle16 = ctx.r6.u32, side = ctx.r7.u32 & 0xFF;
-    const uint32_t given8 = ctx.r8.u32, given9 = ctx.r9.u32, before16 = Load16(ctx.r1.u32 + 86);
+    const uint32_t search = ctx.r3.u32, point = ctx.r4.u32, givenWord = ctx.r5.u32, obstacleBits = ctx.r6.u32, side = ctx.r7.u32 & 0xFF;
+    const uint32_t givenByte = ctx.r8.u32, givenShort = ctx.r9.u32, beforeBits = Load16(ctx.r1.u32 + 86);
     const double lengthSoFar = ctx.f1.f64;
-    const uint32_t count16 = Load16(search + 46);
-    if (int16_t(count16) >= 64)
+    const uint32_t newStep = Load16(search + 46);
+    if (int16_t(newStep) >= 64)
         return kNone;
     ppc::FlushModeOff flushModeOff(ctx);
     // In a step: +0 point, +12, +16 direction to the goal, +24 distance to the goal, +28 obstacle, +32 side, +34 and +36 the next
     // step on each side, +40 length of the way, +44 the step before
     auto step = [&](int32_t index) { return search + 48 + uint32_t(index) * 56; };
-    const int32_t obstacle = int16_t(obstacle16), goal = Short(search + 28), before = int16_t(before16);
+    const int32_t obstacle = int16_t(obstacleBits), goal = Short(search + 28), before = int16_t(beforeBits);
     const bool atGoal = obstacle == goal && goal != -1;
     // In which direction is the goal, and how far?
     GuestFrame frame(ctx, base, 144);
     const uint32_t direction = frame.Address(0);
     StoreFloat(direction, Single(Real(search + 12) - Real(point)));
     StoreFloat(direction + 4, Single(Real(search + 16) - Real(point + 4)));
-    Call(ctx, base, sub_820AE678, direction);
+    Call(ctx, base, vector2d_normalize, direction);
     const double distance = ctx.f1.f64;
 
     // Was the way here already? Then this one leads in a circle
@@ -434,7 +437,7 @@ H3_REPLACE_INT(82575E38, path_search_add_step, {
             // This one is the next step on its side now
             const uint32_t mySide = step(from) + 34 + side * 2;
             if (Short(mySide) == before || Short(mySide) == -1)
-                Store16(mySide, count16);
+                Store16(mySide, newStep);
         }
     }
 
@@ -444,17 +447,17 @@ H3_REPLACE_INT(82575E38, path_search_add_step, {
     Copy(added, point, 12);
     StoreFloat(added + 24, distance);
     StoreFloat(added + 40, Single(distance + lengthSoFar));
-    Store32(added + 12, given5);
+    Store32(added + 12, givenWord);
     Copy(added + 16, direction, 8);
-    Store16(added + 28, obstacle16);
+    Store16(added + 28, obstacleBits);
     Store8(added + 32, side);
-    Store16(added + 30, given9);
-    Store16(added + 44, before16);
+    Store16(added + 30, givenShort);
+    Store16(added + 44, beforeBits);
     Store16(added + 46, 0);
     Store16(added + 48, 0);
     Store16(added + 50, 0xFFFF);
     Store8(added + 52, 0);
-    Store8(added + 33, given8);
+    Store8(added + 33, givenByte);
     Store16(added + 34, 0xFFFF);
     Store16(added + 36, 0xFFFF);
     // Is it the closest one at the goal's obstacle?
@@ -500,7 +503,7 @@ H3_REPLACE_INT(8215C670, cluster_point_update, {
         return Load8(ctx.r1.u32 - 80);
     ppc::FlushModeOff flushModeOff(ctx);
     // The clusters of a part of the level, 220 bytes each: +208 how many points, +212 the points (16 bytes each)
-    const uint32_t parts = Load32(Load32(kGlobalLevel) + 24);
+    const uint32_t parts = Load32(Load32(kScenario) + 24);
     const uint32_t here = Load32(TagData(Load32(parts + uint32_t(part) * 108 + 12)) + 184) + cluster * 220;
     // The point it is at, if that still exists
     uint32_t current = 0;
@@ -591,13 +594,13 @@ H3_REPLACE_INT(825638E8, actor_alertness_update, {
         // Its area can say that it must not become calmer than that
         if (Load32(actor + 48) != kNone && Short(alertness) > 0)
         {
-            const uint32_t area = TlsElement(ctx, kZones, Load32(actor + 48), 176);
-            result = Call(ctx, base, sub_820B0178, area);
+            const uint32_t area = TlsElement(ctx, tls::kSquads, Load32(actor + 48), 176);
+            result = Call(ctx, base, objective_task_reference_valid, area);
             if (True(result))
             {
-                const uint32_t zone = Load32(Load32(kGlobalLevel) + 1824) + uint32_t(Short(area + 96)) * 20;
+                const uint32_t zone = Load32(Load32(kScenario) + 1824) + uint32_t(Short(area + 96)) * 20;
                 const uint32_t task = Load32(zone + 12) + uint32_t(Short(area + 98)) * 204;
-                result = Call(ctx, base, sub_820A9D08, uint32_t(Load16(actor + 32)), task);
+                result = Call(ctx, base, team_get_allegiance_kind, uint32_t(Load16(actor + 32)), task);
                 const int32_t row = Short(0x8272F78C + result * 2);
                 const uint32_t least = Load16(0x8272C808 + uint32_t(row) * 2);
                 if (asked < int16_t(least))
@@ -612,7 +615,7 @@ H3_REPLACE_INT(825638E8, actor_alertness_update, {
             // Otherwise its kind of character says it
             constexpr uint32_t kLeast = 0x8272D070;
             uint32_t least = Load16(kLeast);
-            result = Call(ctx, base, sub_820B4710, handle, least, kLeast);
+            result = Call(ctx, base, actor_get_style, handle);
             if (result != 0)
                 least = Load16(kLeast + uint32_t(Short(result + 32)) * 2);
             if (Short(alertness) >= int16_t(least) && int16_t(wanted) < int16_t(least))
@@ -640,7 +643,7 @@ H3_REPLACE_INT(825638E8, actor_alertness_update, {
     // The group it belongs to can ask for more
     if (Load32(actor + 2688) != kNone)
     {
-        const uint32_t byGroup = Load16(TlsElement(ctx, kGroups, Load32(actor + 2688), 392) + 338);
+        const uint32_t byGroup = Load16(TlsElement(ctx, tls::kCommandScripts, Load32(actor + 2688), 392) + 338);
         if (int16_t(byGroup) > int16_t(wanted))
         {
             wanted = byGroup;
@@ -654,7 +657,7 @@ H3_REPLACE_INT(825638E8, actor_alertness_update, {
     {
         // A fight begins
         if (after >= 3 && before < 2)
-            result = Call(ctx, base, sub_820B4F70, handle, 1u, 2u, 3u);
+            result = Call(ctx, base, actor_key_slot_set, handle, 1u, 2u, 3u);
         Store32(ticks, 0);
         Store16(alertness, wanted);
     }
@@ -672,11 +675,11 @@ H3_REPLACE_INT(820C49E0, behavior_melee_charge_wants, {
     const uint32_t handle = ctx.r3.u32, actor = Actor(ctx, handle);
     ppc::FlushModeOff flushModeOff(ctx);
     // What its kind can do: +0 bits, +4 how close, +8 how often, +12 closer is at once, +24 seconds between two
-    const uint32_t settings = Call(ctx, base, sub_820B4630, handle), target = Load32(actor + 1196);
-    if (settings == 0 || target == kNone || True(Call(ctx, base, sub_820B47C8, target)))
+    const uint32_t settings = Call(ctx, base, actor_get_charge_properties, handle), target = Load32(actor + 1196);
+    if (settings == 0 || target == kNone || True(Call(ctx, base, prop_is_attached, target)))
         return 0;
     const uint32_t unit = Load32(actor + 20);
-    if (True(Call(ctx, base, sub_823559C8, unit)) || Load8(actor + 896) != 0)
+    if (True(Call(ctx, base, unit_has_active_stimulus, unit)) || Load8(actor + 896) != 0)
         return 0;
     // Bits 0 and 1: in the air, and only some can do it there
     const uint32_t data = Data(ctx, unit), moving = Load8(data + 21);
@@ -684,7 +687,7 @@ H3_REPLACE_INT(820C49E0, behavior_melee_charge_wants, {
         return 0;
     // The target as it knows it: +20 what it is, +52 how far
     const uint32_t known = TlsElement(ctx, kProps, target, 60);
-    const uint32_t place = Call(ctx, base, sub_820AF9F0, known);
+    const uint32_t place = Call(ctx, base, prop_reference_position, known);
     if (Load8(actor + 825) == 0 && Load8(place + 105) != 0)
         return 0;
     // This one counts in every case: they have to know the target well enough
@@ -697,13 +700,13 @@ H3_REPLACE_INT(820C49E0, behavior_melee_charge_wants, {
             aim = entry + 116;
     // How close must it be? Some weapons reach further
     double reach = Real(settings + 4);
-    const bool armed = True(Call(ctx, base, sub_820B4560, handle));
+    const bool armed = True(Call(ctx, base, actor_has_weapon_that_shoots, handle));
     if (armed)
     {
-        const uint32_t weapon = Call(ctx, base, sub_820AE510, handle);
+        const uint32_t weapon = Call(ctx, base, actor_get_current_weapon, handle);
         if (weapon != kNone)
         {
-            const uint32_t use = Call(ctx, base, sub_820C0430, Load32(actor + 92), Load32(Data(ctx, weapon)));
+            const uint32_t use = Call(ctx, base, character_get_weapon_properties, Load32(actor + 92), Load32(Data(ctx, weapon)));
             if (use != 0 && !(reach > Real(use + 24)))
                 reach = Real(use + 24);
         }
@@ -711,19 +714,22 @@ H3_REPLACE_INT(820C49E0, behavior_melee_charge_wants, {
     if (Load8(actor + 834) != 0)
         return 3;
     // Without such a weapon, some hit at once whenever they can
-    if (!armed && !True(Call(ctx, base, sub_82501738, handle)) && (Load8(actor + 828) == 0 || Load8(actor + 837) != 0))
+    if (!armed && !True(Call(ctx, base, actor_squad_has_low_rank_member, handle)) && (Load8(actor + 828) == 0 || Load8(actor + 837) != 0))
         return 4;
     // Very close, and it looks the other way, and there is an animation for it: at once
-    const double distance = Real(known + 52);
+    double distance = Real(known + 52);
     if (aim != 0 && distance < Real(settings + 12))
     {
         double facing = Single(Real(aim + 44) * Real(actor + 944));
         facing = Single(Real(aim + 48) * Real(actor + 948) + facing);
         facing = Single(Real(actor + 940) * Real(aim + 40) + facing);
         if (facing < Real(0x82058A18) &&
-            True(Call(ctx, base, sub_8228EFF0, data + uint32_t(Short(data + 336)), names::kCurrent, names::kCurrent, names::kCurrent, names::kMeleeBack, 0u)))
+            True(Call(ctx, base, object_has_animation, data + uint32_t(Short(data + 336)), names::kCurrent, names::kCurrent,
+                names::kCurrent, names::kMeleeBack)))
             return 4;
     }
+    // (the called functions could have found out more, so the distance is read again)
+    distance = Real(known + 52);
     if (Load32(place + 68) != kNone || distance > reach)
         return 0;
     // In the campaign, a setting (bit 2) makes them do it all the time
@@ -735,8 +741,8 @@ H3_REPLACE_INT(820C49E0, behavior_melee_charge_wants, {
     {
         // Wait a while after the last one, longer or shorter by difficulty
         const uint32_t clock = TlsSlot(ctx, kGameTime);
-        const double waited = Single(Single(double(int32_t(Load32(clock + 12) - last))) * Real(clock + 8));
-        Call(ctx, base, sub_8221A048, 21u, campaign ? uint32_t(Short(game + 332)) : 1u);
+        const double waited = Single(ToReal(Load32(clock + 12) - last) * Real(clock + 8));
+        Call(ctx, base, game_difficulty_get_real_value, 21u, campaign ? uint32_t(Short(game + 332)) : 1u);
         if (!(waited > Single(ctx.f1.f64 * Real(settings + 24))))
             return 0;
     }
@@ -744,7 +750,7 @@ H3_REPLACE_INT(820C49E0, behavior_melee_charge_wants, {
         return 3;
     // Otherwise by chance
     ctx.f1.f64 = Real(settings + 8);
-    Call(ctx, base, sub_820C4370);
+    Call(ctx, base, tick_part_of_second);
     const double likely = ctx.f1.f64;
     return NextRandomUnit(TlsSlot(ctx, kRandomSeed)) < likely ? 3 : 0;
 })
@@ -759,7 +765,7 @@ H3_REPLACE_INT(8228FB38, animation_find_step_part, {
     if (!AnimationIsPlaying(playing))
         return 0;
     ppc::FlushModeOff flushModeOff(ctx);
-    const uint32_t animation = Call(ctx, base, sub_822FC408, TagData(Load32(playing)), Load32(playing + 8));
+    const uint32_t animation = Call(ctx, base, animation_graph_get_animation, TagData(Load32(playing)), Load32(playing + 8));
     const double now = Real(playing + 24), length = Single(double(Short(animation + 16)));
     uint32_t found = 0;
     // Each foot has its own lists of steps, 16 bytes each: +0 which foot, +4 how many, +8 the steps {four times .., 20 bytes}
@@ -780,7 +786,7 @@ H3_REPLACE_INT(8228FB38, animation_find_step_part, {
                 ctx.f3.f64 = Single(double(Short(to)));
                 ctx.f4.f64 = length;
                 ctx.r7.u64 = fractionOut;
-                ctx.r3.u64 = Call(ctx, base, sub_8228FA80);
+                ctx.r3.u64 = Call(ctx, base, range_fraction_wrapped);
                 if (!True(ctx.r3.u32))
                     continue;
                 found = 1;

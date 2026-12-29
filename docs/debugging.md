@@ -122,6 +122,7 @@ Environment variables:
 | `H3_AUDIO_LOCKSTEP=1` | With `H3_LOCKSTEP` (film determinism; on in `run_film.sh` replays unless `H3_FILM_NO_AUDIO_LOCKSTEP=1`): audio advances by game time instead of a real-time clock. Each main loop iteration grants its game time's audio frames (the fraction's phase restarts when the tick count goes down) and waits until the game's two audio pipeline threads are idle again; XMA decodes when kicked; inside a level audio runs on its own only after a 2 s stall. It also steps the camera (observer) by one tick's time instead of the real frame time, gives the camera shake and camera impulse their own per-tick random seeds instead of the shared cosmetic one, runs the kernel's millisecond clock (KeTimeStampBundle) on audio time from the first level frame (restarting from the next multiple of 65536 audio frames at each level start, after the load's padding frames), moves the vblank counts the game keeps in its state (main_timing) onto that clock, clears object memory blocks to their 16-byte end (the bytes past an object's data kept what the menu left there), zeroes the main thread's unused stack once per main loop iteration (effect messages copy stack bytes their callers never wrote), waits each frame until the render side has finished its leaf update (the leaf systems live in the game state), clears drained effect messages, and at each level's start clears game state the load leaves as the menu had it (the effect messaging queue's old messages, the observers' camera transition coefficients). Two replays then free sounds at the same ticks except a few left over from the effects layer, which still differs. No sound output |
 | `H3_RESOURCE_WAIT=1` | In film determinism mode (on in `run_film.sh` replays unless `H3_FILM_NO_RESOURCE_WAIT=1`): a sound that is still being read from disk when the game wants to play it is waited for, so the tick it starts at doesn't depend on the disk's speed. The same for pages of textures that a worker thread is still unpacking: they turn sharp at the same tick in every run. `[reswait]` log lines only when a load takes over 2 s |
 | `H3_LOG_SOUND_STARTS=1` | Log each attempt to start a sound: `[sndstart]` (tick, sound, result, callers), `[sndask]` (the request and why it was refused), `[sndstep]`, `[sndclass]` and, once per tick, `[sndglobals]`. Compare two runs' lines to find why a sound starts at different ticks |
+| `H3_LOG_PLAYED_SOUNDS=1` | At each sound update: all sounds that play (`[sndplay]`), all that go on and on (`[sndloop]`), and the hardware channels with their voices (`[sndchan]`, `[sndvoice]`), as words. Comparing two runs shows the first sound that differs |
 | `H3_LOG_SOUND_SLOTS=1` | Logs the looping sound instance array (TLS 4) as sounds take and free slots, with the game tick (`hooks/sound_slot_log.cpp`) |
 | `H3_LOG_SOUND_SLOT_ENTRY=<handle>[,...]` | With `H3_LOG_SOUND_SLOTS`: also logs those slots' 28 bytes before and after every sound update, with the listener (camera) position (`[sndentry]`) |
 | `H3_LOG_CAMERA=1` | Logs the camera's inputs and outputs each tick: position writer, camera step, the move by its parent / shake matrix, and in film determinism mode the shake's seed and matrix (`[camera]`, `[camstep]`, `[cammove]`, `[camshake]`) |
@@ -133,6 +134,7 @@ Environment variables:
 | `H3_STATE_MASK=<file>` | Leave the cosmetic state that file names (data arrays, object fields, words; learned by `tools/films/learn_mask.py`) out of `H3_STATE_HASH` |
 | `H3_STATE_DUMP=<tick>[,...]` | With `H3_STATE_HASH`: save the raw game state at those ticks as `state_<tick>.bin`; with `H3_STATE_HASH_TABLES` also the tables in front of it, as `tables_<tick>.bin` (from guest address A5480000) |
 | `H3_ORIGINAL=<name>[,...]` | Run the recompiled originals instead of those decompiled replacements (`tag_get`, `character_get_general_properties`, ...; `H3Native/`) |
+| `H3_ORIGINAL_FILE=<file>` | The same, with the names in a file (one per line): for long lists |
 | `H3_CHECK_NATIVE=1` | Run each decompiled replacement and its original, log differences (`[native]`); the game gets the original's result |
 | `H3_MISSED_STORES_ALL=1` | With `replay_calls.sh`: list every byte that a replacement and its original leave different, not only the first one. Pointers and `FFFFFFFF` in unused places usually come from old values on the stack |
 | `H3_CHECK_TAGS=1` | Compare the loaded tag index with the native cache file reader's, log the tag cache, and ~10 s after a map loads report tag bytes the game changed at runtime (`[tags]`) |
@@ -206,8 +208,38 @@ value they read, which is far too slow to play with.
 | `H3_FUZZ_STACK=1` | Something else: list the original functions that read stack memory nobody has written. Their results depend on what ran before them |
 
 Differences go to `fuzz.log` beside the calls, with the changes that caused
-them. Not every one is a fault: the test also makes inputs that can't happen
+them. Not every one is a bug: the test also makes inputs that can't happen
 in the game, such as a missing tag table. Read both versions and decide.
+
+## Comparing all native functions while the game runs
+
+Recorded calls show what a function did in one moment of a film. This compares
+the functions during the game itself, with the values that they really get, so
+one start of a level tests thousands of them in a few minutes (Linux only):
+
+```
+H3_CHECK_NATIVE=1 H3_LIVE_CHECK=live.txt H3_LIVE_CHECK_CONSOLE=console.txt \
+  H3_LIVE_CHECK_ONLY=names.txt H3Recomp ...
+```
+
+For each call, our version runs first, while all other threads stand still.
+What it changed in memory is noted and put back. Then the original runs, and
+the game goes on with what that one did. Both must have changed the same bytes
+to the same values. A line in `live.txt` that begins with `DIFF` gives the
+function, and for each byte the address, our value and the original's.
+
+| Variable | Effect |
+|---|---|
+| `H3_LIVE_CHECK=<file>` | Switches it on (with `H3_CHECK_NATIVE=1`); the results go into this file |
+| `H3_LIVE_CHECK_ONLY=<file>` | Compare only the functions named there, with the other threads standing still for the original, too. Use it always: without it, other threads' work looks like differences |
+| `H3_LIVE_CHECK_CONSOLE=<file>` | Functions that ask the console for something (open a file, draw) can't run twice. This file names them, and the run adds what it finds. The top of `H3Recomp/debug/live_check.cpp` explains the signs |
+| `H3_LIVE_CHECK_THREAD=<n>` | Which thread is compared: 1 is the game's main thread (the default) |
+| `H3_LIVE_CHECK_CALLS=<n>` | Compare more calls: the first n of each function, then half of the next n, and so on. Without it, only the first four and then the 8th, 16th, 32nd, .. are compared, and a bug that shows in one call of a thousand can hide |
+
+A function that runs inside another compared one isn't compared itself. So
+repeat the run without the functions that are done, until nothing new comes.
+Two kinds of differences are no bugs: numbers that come from a clock, and an
+answer that no caller looks at.
 
 ## Turning a fix off
 

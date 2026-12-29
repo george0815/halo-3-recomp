@@ -1,6 +1,7 @@
 // Our own copies of the loaded level's definitions. tag_cache.h explains them.
 
 #include "tags/tag_cache.h"
+#include "types/variables_levels.h"
 
 #ifdef H3_HAVE_TAG_LAYOUTS
 
@@ -18,11 +19,12 @@
 
 namespace h3::native::tags
 {
+    using namespace h3::native::vars;
+
     namespace
     {
         // The game's loaded tag index in guest memory (tags.cpp has the layout): header +4 group table, +8 tag count;
         // 8-byte tag entries.
-        constexpr uint32_t kTagInstances = 0x827CFF0C;  // u32: guest address of the tag table
         constexpr uint32_t kHeaderGroups = 4;
         constexpr uint32_t kHeaderTagCount = 8;
         constexpr uint32_t kInstanceBytes = 8;
@@ -110,7 +112,7 @@ namespace h3::native::tags
             if (!header || slot >= uint32_t(GuestRef<uint32_t>(header + kHeaderTagCount)))
                 return 0;
             // Each definition that is loaded has one short record; it begins with the number of its kind
-            uint32_t instance = GuestRef<uint32_t>(kTagInstances) + slot * kInstanceBytes;
+            uint32_t instance = GuestRef<uint32_t>(kTagAddresses) + slot * kInstanceBytes;
             uint16_t groupIndex = GuestRef<uint16_t>(instance);
             if (groupIndex == kEmptyGroup)
                 return 0;
@@ -130,22 +132,19 @@ namespace h3::native::tags
 
     namespace
     {
-        // Published by the tag load (cache/cache_file_tags.cpp).
-        constexpr uint32_t kScenarioDatum = 0x8274B794;  // number of the level's file in the tag table
-        constexpr uint32_t kGlobalsDatum = 0x8274B798;  // number of the file with the game's globals in the tag table
     }
 
     // The level's definition
     const host::scenario_tag* GlobalScenario()
     {
-        uint32_t datum = GuestRef<uint32_t>(kScenarioDatum);
+        uint32_t datum = GuestRef<uint32_t>(kScenarioTagNumber);
         return datum == host::kNone ? nullptr : TagBySlotOf<host::scenario_tag>(datum & 0xFFFF);
     }
 
     // The game's globals
     const host::globals_tag* GlobalGameGlobals()
     {
-        uint32_t datum = GuestRef<uint32_t>(kGlobalsDatum);
+        uint32_t datum = GuestRef<uint32_t>(kGameGlobalsTagNumber);
         return datum == host::kNone ? nullptr : TagBySlotOf<host::globals_tag>(datum & 0xFFFF);
     }
 
@@ -159,7 +158,7 @@ namespace h3::native::tags
     // Where the data of a definition is in the game's memory
     uint32_t TagSlotAddress(uint32_t slot)
     {
-        uint32_t table = GuestRef<uint32_t>(kTagInstances);
+        uint32_t table = GuestRef<uint32_t>(kTagAddresses);
         if (table == 0 || slot >= TagSlotCount() || SlotGroup(slot) == 0)
             return 0;
         return GuestRef<uint32_t>(table + slot * kInstanceBytes + kInstanceAddress);
@@ -175,8 +174,8 @@ namespace h3::native::tags
     // Where the game's globals are in the game's memory
     uint32_t GlobalGameGlobalsAddress()
     {
-        uint32_t datum = GuestRef<uint32_t>(kGlobalsDatum);
-        uint32_t table = GuestRef<uint32_t>(kTagInstances);
+        uint32_t datum = GuestRef<uint32_t>(kGameGlobalsTagNumber);
+        uint32_t table = GuestRef<uint32_t>(kTagAddresses);
         if (datum == host::kNone || table == 0)
             return 0;
         return GuestRef<uint32_t>(table + (datum & 0xFFFF) * kInstanceBytes + kInstanceAddress);
@@ -193,7 +192,7 @@ namespace h3::native::tags
             return;
         uint32_t converted = 0;
         // Go through the game's own table of definitions; it says where each one is in memory
-        uint32_t table = GuestRef<uint32_t>(kTagInstances);
+        uint32_t table = GuestRef<uint32_t>(kTagAddresses);
         for (uint32_t slot = 0; slot < loaded->slots.size(); slot++)
         {
             // Tried, whether it works or not: no need to do it again later
@@ -236,7 +235,7 @@ namespace h3::native::tags
         if (!header || datum == host::kNone || slot >= uint32_t(GuestRef<uint32_t>(header + kHeaderTagCount)))
             return 0;
         // The upper half of the handle has to fit, too: else it is an old handle
-        uint32_t instance = GuestRef<uint32_t>(kTagInstances) + slot * kInstanceBytes;
+        uint32_t instance = GuestRef<uint32_t>(kTagAddresses) + slot * kInstanceBytes;
         if (uint16_t(GuestRef<uint16_t>(instance + 2)) != uint16_t(datum >> 16))
             return 0;
         uint32_t parent = 0, grandparent = 0;
@@ -269,7 +268,7 @@ namespace h3::native::tags
         // Look up what kind of definition it is and where it is, and copy it
         uint32_t group = SlotGroup(slot);
         const host::GroupConverter* converter = group ? host::FindGroupConverter(group) : nullptr;
-        uint32_t address = GuestRef<uint32_t>(GuestRef<uint32_t>(kTagInstances) + slot * kInstanceBytes + kInstanceAddress);
+        uint32_t address = GuestRef<uint32_t>(GuestRef<uint32_t>(kTagAddresses) + slot * kInstanceBytes + kInstanceAddress);
         if (!converter || !address)
             return nullptr;
         host::Converter c(loaded->arena, ReadGuest, loaded);
@@ -333,7 +332,7 @@ namespace h3::native::tags
         {
             uint32_t group = SlotGroup(slot);
             const host::GroupConverter* converter = group ? host::FindGroupConverter(group) : nullptr;
-            uint32_t address = GuestRef<uint32_t>(GuestRef<uint32_t>(kTagInstances) + slot * kInstanceBytes + kInstanceAddress);
+            uint32_t address = GuestRef<uint32_t>(GuestRef<uint32_t>(kTagAddresses) + slot * kInstanceBytes + kInstanceAddress);
             // We don't know this kind, or there is nothing
             if (!converter || !address)
                 continue;

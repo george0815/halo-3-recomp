@@ -7,22 +7,26 @@
 // recorded calls (H3Native/README.md explains how to read them). Names are ours, not the original symbols ("name
 // unconfirmed"). Each stores in the original's order (missed_stores.h).
 #include "cseries/ppc_float.h"
+#include "game/game_state_layout.h"
 #include "guest_call.h"
 #include "native_helpers.h"
 #include "objects/object_reads.h"
 #include "replace.h"
+#include "types/variables_levels.h"
 
 #include <climits>
 #include <cmath>
 #include <cstdint>
 
-PPC_EXTERN_FUNC(sub_82088C60);  // tag_resource_data_get
-PPC_EXTERN_FUNC(sub_8216B908);
+H3_GAME_FUNCTION(82088C60, tag_resource_data_get);
+H3_GAME_FUNCTION(8216B908, real_from_half);
 
 namespace
 {
     using namespace h3::native::helpers;
+    using namespace h3::native::vars;
     namespace objects = h3::native::objects;
+    namespace tls = h3::native::game::tls;  // the list of each thread: where the parts of the game's state are
     namespace ppc = h3::native::cseries::ppc;
     using h3::native::Call;
     using h3::native::GuestFrame;
@@ -37,10 +41,10 @@ H3_REPLACE_INT(821B6C40, bsp_seam_get_other_cluster, {
     uint32_t bsp = ctx.r3.u32, portal = ctx.r4.u32, outBsp = ctx.r5.u32, outCluster = ctx.r6.u32;
     GuestFrame frame(ctx, base, 32);
     // Each BSP of the map has 108 bytes, with its tag at +12
-    uint32_t bsps = Load32(Load32(0x827CFF08) + 24);  // the level's definition (the "scenario")
+    uint32_t bsps = Load32(Load32(kScenario) + 24);  // the level's definition (the "scenario")
     uint32_t tag = objects::RawTagAddress(Load32(bsps + bsp * 108 + 12)), structure = tag + 880;
     // The tag's data is loaded only when needed; take the copy that is there
-    uint32_t data = Load32(structure + 20) != 0 ? Call(ctx, base, sub_82088C60, structure + 12) : Load32(structure + 4);
+    uint32_t data = Load32(structure + 20) != 0 ? Call(ctx, base, tag_resource_data_get, structure + 12) : Load32(structure + 4);
     // A portal (12 bytes) needs a cluster on both sides (65535 is the 16-bit "none")
     uint32_t ends = Load32(Load32(data + 4) + 76) + portal * 12;
     if (Load16(ends + 8) == 65535 || Load16(ends + 10) == 65535)
@@ -51,7 +55,7 @@ H3_REPLACE_INT(821B6C40, bsp_seam_get_other_cluster, {
     if (connection == -1)
         return 0;
     // The seam's record says which two BSPs meet there; -1 means that it isn't loaded
-    uint32_t pair = objects::TlsSlot(ctx, 372) + uint32_t(connection) * 516;
+    uint32_t pair = objects::TlsSlot(ctx, tls::kStructureSeams) + uint32_t(connection) * 516;
     int32_t a = int8_t(Load8(pair + 1024)), b = int8_t(Load8(pair + 1025));
     if (a == -1 || b == -1)
         return 0;
@@ -76,7 +80,7 @@ H3_REPLACE_INT(8215EFC8, lightprobe_unpack, {
     uint32_t direction = ctx.r3.u32, out = ctx.r5.u32;
     int32_t index = int32_t(ctx.r4.u32);
     // The light probes are in a tag of the map, which may be missing
-    uint32_t sky = Load32(Load32(0x827CFF08) + 1788);  // the level's definition (the "scenario")
+    uint32_t sky = Load32(Load32(kScenario) + 1788);  // the level's definition (the "scenario")
     if (sky == kNone)
         return 1;
     uint32_t tag = objects::RawTagAddress(sky);
@@ -104,7 +108,7 @@ H3_REPLACE_INT(8215EFC8, lightprobe_unpack, {
     uint32_t entry = Load32(tag + 44) + uint32_t(index) * 92;
     // Turn one half-size float (16 bits) into a normal one (32 bits)
     auto Half = [&](uint32_t at, uint32_t to) {
-        Call(ctx, base, sub_8216B908, Load16(at));
+        Call(ctx, base, real_from_half, Load16(at));
         StoreFloat(to, ctx.f1.f64);
     };
     // The main light: its direction, then its colour

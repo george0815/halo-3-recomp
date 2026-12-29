@@ -8,6 +8,8 @@
 #include "guest_call.h"
 #include "objects/object_reads.h"
 #include "replace.h"
+#include "types/variables_objects.h"
+#include "types/variables_sound.h"
 
 #include <cmath>
 #include <cstdint>
@@ -15,16 +17,17 @@
 #include <cstring>
 #include <optional>
 
-PPC_EXTERN_FUNC(sub_82081228);  // atan2
-PPC_EXTERN_FUNC(sub_8209BC18);
-PPC_EXTERN_FUNC(sub_8209FB10);  // matrix4x3_inverse_transform_point
-PPC_EXTERN_FUNC(sub_820AE5E0);  // actor_find_behavior_depth
-PPC_EXTERN_FUNC(sub_821071C8);  // objects_collide_fully
-PPC_EXTERN_FUNC(sub_82113D78);  // ai_point_near_or_facing
-PPC_EXTERN_FUNC(sub_82143A28);  // fmod
+H3_GAME_FUNCTION(82081228, game_atan2);  // atan2
+H3_GAME_FUNCTION(8209BC18, bsp3d_find_leaf);
+H3_GAME_FUNCTION(8209FB10, matrix4x3_inverse_transform_point);
+H3_GAME_FUNCTION(820AE5E0, actor_find_behavior_depth);
+H3_GAME_FUNCTION(821071C8, objects_collide_fully);
+H3_GAME_FUNCTION(82113D78, ai_point_near_or_facing);
+H3_GAME_FUNCTION(82143A28, game_fmod);  // fmod
 
 namespace
 {
+    using namespace h3::native::vars;
     namespace objects = h3::native::objects;
     namespace ppc = h3::native::cseries::ppc;
     namespace tls = h3::native::game::tls;
@@ -66,7 +69,6 @@ namespace
     constexpr uint32_t kActorSize = 2700;
     constexpr uint32_t kOne = 0x820221FC;  // 1.0
     constexpr uint32_t kUnitKinds = 4099;
-    constexpr uint32_t kHierarchies = 0x828C425C;  // the physics bodies, 144 bytes each
 
     uint32_t ArrayElement(uint32_t array, uint32_t handle)
     {
@@ -107,12 +109,11 @@ namespace
     }
 }
 
-// Gives one of the things that can be placed on a map. They are in three lists, one after the other: the map's own,
-// and two that a player has changed.
-//   In:  r3 {address of the definition, and of the two other lists}; r4 which one
+// Gives an entry of a table that is made of three parts: the level's own one, and two that were made while the game ran.
+//   In:  r3 {the table's definition, and the two other parts}; r4 its handle: the lower half is its place in all three together
 //   Out: r3 = its address (88 bytes each), or 0
 // (name unconfirmed)
-H3_REPLACE_INT(8221C388, map_variant_object_definition_get, {
+H3_REPLACE_INT(8221C388, joined_table_get_by_handle, {
     uint32_t tables = ctx.r3.u32, definition = Load32(tables), built = Load32(definition + 8);
     uint32_t index = ctx.r4.u32 & 0xFFFF;
     // In the first list
@@ -142,8 +143,8 @@ H3_REPLACE_INT(82570A10, clump_has_closer_actor, {
     if (Load32(data + 1196) == kNone || Load32(data + 108) == kNone)
         return 0;
     // Who is the target? Each actor has a record of its own (60 bytes) about the same thing
-    uint32_t prop = Load32(TlsElement(ctx, 104, Load32(data + 1196), 60) + 12);
-    uint32_t handle = Load32(TlsElement(ctx, 160, Load32(data + 108), 264) + 32);
+    uint32_t prop = Load32(TlsElement(ctx, tls::kPropReferences, Load32(data + 1196), 60) + 12);
+    uint32_t handle = Load32(TlsElement(ctx, tls::kClumps, Load32(data + 108), 264) + 32);
     for (uint32_t steps = 0, next = 0; handle != kNone; handle = next, steps++)
     {
         // Too many: the list must be going round in a circle
@@ -154,9 +155,9 @@ H3_REPLACE_INT(82570A10, clump_has_closer_actor, {
         // Not itself; not one that is switched off; and only with a target
         if (other == data || Load8(other + 7) != 0 || Load32(other + 1196) == kNone)
             continue;
-        uint32_t reference = TlsElement(ctx, 104, Load32(other + 1196), 60);
+        uint32_t reference = TlsElement(ctx, tls::kPropReferences, Load32(other + 1196), 60);
         // The same target, and it does behavior 25 (it charges, probably)
-        if (Load32(reference + 12) != prop || (Call(ctx, base, sub_820AE5E0, handle, 25u) & 0xFFFF) == 0xFFFF)
+        if (Load32(reference + 12) != prop || (Call(ctx, base, actor_find_behavior_depth, handle, 25u) & 0xFFFF) == 0xFFFF)
             continue;
         if (Real(reference + 52) < distance)
             closer = 1;
@@ -222,7 +223,7 @@ H3_REPLACE_INT(82249278, contact_effect_matches, {
     if (near)
     {
         GuestFrame buffer(ctx, base, 64);
-        uint32_t place = Call(ctx, base, sub_82113D78, effect + 124, effect + 112, contact + 28, contact + 40,
+        uint32_t place = Call(ctx, base, ai_point_near_or_facing, effect + 124, effect + 112, contact + 28, contact + 40,
             buffer.Address(0));
         if ((place & 0xFF) == 0)
             return 0;
@@ -230,7 +231,7 @@ H3_REPLACE_INT(82249278, contact_effect_matches, {
     if (kind == 3)
         return 1;
     // Do the two really hit each other?
-    uint32_t collide = Call(ctx, base, sub_821071C8, b.objects[0], b.objects[1], contact + 28, contact + 40);
+    uint32_t collide = Call(ctx, base, objects_collide_fully, b.objects[0], b.objects[1]);
     return (collide & 0xFF) != 0 ? 1u : 0u;
 })
 
@@ -245,8 +246,8 @@ H3_REPLACE_INT(82330758, update_phase_choose, {
     if (period <= 0)
         return kNone;
     // Begin with the present choice, or by the time
-    int32_t start = current != -1 ? current : period - int32_t(Load32(objects::TlsSlot(ctx, 188) + 12)) % period;
-    uint32_t costs = objects::TlsSlot(ctx, 432) + 512, result = kNone;
+    int32_t start = current != -1 ? current : period - int32_t(Load32(objects::TlsSlot(ctx, tls::kGameTimeGlobals) + 12)) % period;
+    uint32_t costs = objects::TlsSlot(ctx, tls::kObjectSchedule) + 512, result = kNone;
     // A very large number, so that the first one is better
     double least = Real(0x82021694);
     for (int32_t i = 0; i < period; i++)
@@ -312,14 +313,14 @@ H3_REPLACE_FLOAT(82367D40, sprite_scale_get, {
 //   Out: f1 = 0 to 1
 // (name unconfirmed)
 H3_REPLACE_FLOAT(821F66E0, sound_permutation_envelope_get, {
-    uint32_t tables = Load32(0x827E3640), definition = objects::RawTagAddress(ctx.r3.u32);
+    uint32_t tables = Load32(kSoundTags), definition = objects::RawTagAddress(ctx.r3.u32);
     auto word = [](uint32_t value) { return int32_t(int16_t(uint16_t(value))); };
     int32_t permutation = word(ctx.r5.u32), step = word(ctx.r6.u32);
     if (permutation < 0)
         return 0.0f;
     // From the sound to its pitch range; how many permutations has it? (In 6 bits; which 6 depends on the language)
     uint32_t range = Load32(Load32(tables + 64) + uint32_t(Short(definition + 6) + word(ctx.r4.u32)) * 12 + 8);
-    uint32_t count = Load8(0x827E3644) != 0 ? range >> 26 : range >> 20 & 0x3F;
+    uint32_t count = Load8(kSoundTagsAreWide) != 0 ? range >> 26 : range >> 20 & 0x3F;
     if (permutation >= int32_t(count))
         return 0.0f;
     // The lower 20 bits are the first one's number. Moving up and down again fills the rest with the sign
@@ -352,17 +353,19 @@ H3_REPLACE_FLOAT(8236E968, biped_crouch_step_get, {
     {
         uint32_t actorData = TlsElement(ctx, tls::kActors, actor, kActorSize), style = Load32(actorData + 2688);
         if (style != kNone && Load8(actorData + 7) == 0)
-            if (double own = Real(TlsElement(ctx, 148, style, 392) + 284); own > Real(kZero))
+        {
+            if (double own = Real(TlsElement(ctx, tls::kCommandScripts, style, 392) + 284); own > Real(kZero))
                 speed = own;
+        }
     }
     // How much can it be in one tick?
-    double crouch = Real(data + 880), step = Single(Real(objects::TlsSlot(ctx, 188) + 8) * speed);
+    double crouch = Real(data + 880), step = Single(Real(objects::TlsSlot(ctx, tls::kGameTimeGlobals) + 8) * speed);
     double left = Single(one - crouch);
     // Down, but not further than 1; or up, but not further than 0
-    if ((Load32(data + 372) >> 22 & 1) != 0)
-        step = step < left ? step : left;
-    else
+    if ((Load32(data + 372) >> 22 & 1) == 0)
         step = -(step < crouch ? step : crouch);
+    else
+        step = step < left ? step : left;
     // In this state it happens at once
     if (Load8(data + 1218) == 6 && (Load32(data + 1224) >> 4 & 1) != 0)
         step = left > one ? one : left;
@@ -387,12 +390,12 @@ H3_REPLACE_INT(82373F00, fighter_choose_trick, {
     ctx.f1.f64 = along;
     ctx.f2.f64 = across;
     // The angle of the stick: 0 is forward. Add two full circles, and take what is left after dividing by one: 0 to 360
-    Call(ctx, base, sub_82081228);
+    Call(ctx, base, game_atan2);
     ctx.f1.f64 = Single(Single(ctx.f1.f64) + Real(kAngles + 16));
     // A full circle, as a number of 64 bits
     uint64_t turn = uint64_t(Load32(kAngles + 20)) << 32 | Load32(kAngles + 24);
     std::memcpy(&ctx.f2.f64, &turn, sizeof(turn));
-    Call(ctx, base, sub_82143A28);
+    Call(ctx, base, game_fmod);
     double angle = Single(ctx.f1.f64), limit = Real(kAngles + 12);
     // Back: a loop. Forward: nothing. Else a roll to one side or the other
     if (!(angle < limit) && !(angle > Real(kAngles + 8)))
@@ -412,7 +415,7 @@ H3_REPLACE_INT(821071C8, objects_collide_fully, {
         if (object == kNone || (objects::ShiftBit(Load8(Header(ctx, object) + 3)) & 2049) == 0)
             return true;
         // Their physics body has a flag for it
-        return (Load32(Element(Load32(kHierarchies), Load32(Data(ctx, object) + 160), 144) + 4) & 0x100) != 0;
+        return (Load32(Element(Load32(kPhysicsBodies), Load32(Data(ctx, object) + 160), 144) + 4) & 0x100) != 0;
     };
     return collides(ctx.r3.u32) && collides(ctx.r4.u32) ? 1u : 0u;
 })
@@ -425,7 +428,7 @@ H3_REPLACE_INT(821071C8, objects_collide_fully, {
 H3_REPLACE_INT(8222FF00, decal_has_room, {
     ppc::FlushModeOff flushModeOff(ctx);
     uint32_t definition = objects::RawTagAddress(Load32(ctx.r3.u32 + 4)), point = ctx.r4.u32;
-    uint32_t decals = objects::TlsSlot(ctx, 436), handle = kNone;
+    uint32_t decals = objects::TlsSlot(ctx, tls::kDecalSystems), handle = kNone;
     double most = double(float(double(Load32(definition + 4)))), near = 0.0;
     // 0 means as many as you like
     if (!(most > Real(kZero)))
@@ -466,6 +469,6 @@ H3_REPLACE_INT(8228A790, structure_instance_contains, {
         return 0;
     GuestFrame buffer(ctx, base, 32);
     // The point as seen from the piece. Then ask its tree of planes: NONE means "in no free space", so inside
-    Call(ctx, base, sub_8209FB10, instance, point, buffer.Address(0));
-    return Call(ctx, base, sub_8209BC18, definition + 20, 0u, buffer.Address(0)) == kNone ? 1u : 0u;
+    Call(ctx, base, matrix4x3_inverse_transform_point, instance, point, buffer.Address(0));
+    return Call(ctx, base, bsp3d_find_leaf, definition + 20, 0u, buffer.Address(0)) == kNone ? 1u : 0u;
 })

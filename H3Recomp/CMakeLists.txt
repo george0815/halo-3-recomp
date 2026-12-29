@@ -38,6 +38,8 @@ add_library(H3Runtime STATIC
     net/link.cpp
     debug/call_record.cpp
     debug/missed_stores.cpp
+    debug/original_names.cpp
+    debug/live_check.cpp
     debug/first_calls.cpp
     debug/profiler.cpp
     debug/state_hash.cpp

@@ -11,6 +11,8 @@
 #include "guest_call.h"
 #include "objects/object_reads.h"
 #include "replace.h"
+#include "types/simulation_kinds.h"
+#include "types/variables_levels.h"
 
 #include <cmath>
 #include <cstdint>
@@ -18,45 +20,48 @@
 #include <cstring>
 #include <optional>
 
-PPC_EXTERN_FUNC(sub_820857A8);
-PPC_EXTERN_FUNC(sub_82087DD8);
-PPC_EXTERN_FUNC(sub_82089550);  // user_interface_shared_globals_get
-PPC_EXTERN_FUNC(sub_8208DC48);  // network_session_get_mode
-PPC_EXTERN_FUNC(sub_820952D8);
-PPC_EXTERN_FUNC(sub_82098C90);  // pow
-PPC_EXTERN_FUNC(sub_8209D1A0);
-PPC_EXTERN_FUNC(sub_820AB8A0);  // hs_thread_return
-PPC_EXTERN_FUNC(sub_820DF8C0);
-PPC_EXTERN_FUNC(sub_820EDA90);  // animation_part_frame
-PPC_EXTERN_FUNC(sub_8210B210);
-PPC_EXTERN_FUNC(sub_8210EE80);
-PPC_EXTERN_FUNC(sub_82116558);
+namespace simulation = h3::native::simulation;  // how this console works together with others
+
+H3_GAME_FUNCTION(820857A8, resources_update_needed);
+H3_GAME_FUNCTION(82087DD8, state_find_changes);
+H3_GAME_FUNCTION(82089550, user_interface_shared_globals_get);
+H3_GAME_FUNCTION(8208DC48, network_session_get_mode);
+H3_GAME_FUNCTION(820952D8, menu_session_find);
+H3_GAME_FUNCTION(82098C90, game_pow);  // pow
+H3_GAME_FUNCTION(8209D1A0, matrix4x3_multiply);
+H3_GAME_FUNCTION(820AB8A0, hs_thread_return);
+H3_GAME_FUNCTION(820DF8C0, animation_state_move_to_frame);
+H3_GAME_FUNCTION(820EDA90, animation_part_frame);
+H3_GAME_FUNCTION(8210B210, biped_update_on_ground);
+H3_GAME_FUNCTION(8210EE80, biped_check_fall);
+H3_GAME_FUNCTION(82116558, matrix4x3_from_angles);
 PPC_EXTERN_FUNC(sub_82120488);  // object_list_item_at
-PPC_EXTERN_FUNC(sub_82146870);  // effect_get_location_progress
-PPC_EXTERN_FUNC(sub_8219A540);  // csstricmp
-PPC_EXTERN_FUNC(sub_821BFA40);
-PPC_EXTERN_FUNC(sub_821F5CA8);
-PPC_EXTERN_FUNC(sub_8221D6C0);
-PPC_EXTERN_FUNC(sub_82237AF0);
-PPC_EXTERN_FUNC(sub_8223AFA0);
-PPC_EXTERN_FUNC(sub_8224DAC0);
-PPC_EXTERN_FUNC(sub_822AC8E0);  // cache_block_release
-PPC_EXTERN_FUNC(sub_822BA710);  // object_list_distance_to_object
+H3_GAME_FUNCTION(82146870, effect_get_location_progress);
+H3_GAME_FUNCTION(8219A540, csstricmp);
+H3_GAME_FUNCTION(821BFA40, text_list_read);
+H3_GAME_FUNCTION(821F5CA8, map_name_make_path);
+H3_GAME_FUNCTION(8221D6C0, block_unload_resources);
+H3_GAME_FUNCTION(82237AF0, beam_update);
+H3_GAME_FUNCTION(8223AFA0, effect_get_node_matrix);
+H3_GAME_FUNCTION(8224DAC0, script_arguments_evaluate);
+H3_GAME_FUNCTION(822AC8E0, cache_block_release);
+H3_GAME_FUNCTION(822BA710, object_list_distance_to_object);
 PPC_EXTERN_FUNC(sub_822BA858);  // object_list_distance_to_flag
-PPC_EXTERN_FUNC(sub_822FC408);  // animation_graph_get_animation
-PPC_EXTERN_FUNC(sub_823A1600);  // session_is_running
-PPC_EXTERN_FUNC(sub_823B4E98);  // network_session_get_map_ids
-PPC_EXTERN_FUNC(sub_823C9F90);  // bit_vector16_first_set
-PPC_EXTERN_FUNC(sub_823C9FE0);  // bit_vector16_next_set
-PPC_EXTERN_FUNC(sub_824858D8);
-PPC_EXTERN_FUNC(sub_825065E0);  // ai_reference_get_object_list
+H3_GAME_FUNCTION(822FC408, animation_graph_get_animation);
+H3_GAME_FUNCTION(823A1600, session_is_host);
+H3_GAME_FUNCTION(823B4E98, network_session_get_map_ids);
+H3_GAME_FUNCTION(823C9F90, bit_vector16_first_set);
+H3_GAME_FUNCTION(823C9FE0, bit_vector16_next_set);
+H3_GAME_FUNCTION(824858D8, menu_screen_remove_part);
+H3_GAME_FUNCTION(825065E0, ai_reference_get_object_list);
 PPC_EXTERN_FUNC(sub_82511AF8);  // ai_task_status
-PPC_EXTERN_FUNC(sub_82511FB0);  // ai_task_living_count_get
-PPC_EXTERN_FUNC(sub_8251A9D8);
-PPC_EXTERN_FUNC(sub_82559FA0);
+H3_GAME_FUNCTION(82511FB0, ai_task_living_count_get);
+H3_GAME_FUNCTION(8251A9D8, actor_consider_vehicle_seat);
+H3_GAME_FUNCTION(82559FA0, actor_leave_moving_cover);
 
 namespace
 {
+    using namespace h3::native::vars;
     namespace objects = h3::native::objects;
     namespace ppc = h3::native::cseries::ppc;
     namespace tls = h3::native::game::tls;
@@ -138,12 +143,12 @@ H3_REPLACE_INT(82239C80, transform_matrix_build, {
     ctx.f1.f64 = Real(transform + 80);
     ctx.f2.f64 = Real(transform + 84);
     ctx.f3.f64 = Real(kZero);
-    Call(ctx, base, sub_82116558, out);
+    Call(ctx, base, matrix4x3_from_angles, out);
     // A matrix has its position at +40
     for (uint32_t i = 0; i < 12; i += 4)
         Store32(out + 40 + i, Load32(transform + 68 + i));
     // Then multiply it by the parent's
-    return Call(ctx, base, sub_8209D1A0, parent, out, out);
+    return Call(ctx, base, matrix4x3_multiply, parent, out, out);
 })
 
 // Gives how bright a camera's picture is made.
@@ -152,7 +157,7 @@ H3_REPLACE_INT(82239C80, transform_matrix_build, {
 // (name unconfirmed)
 H3_REPLACE_FLOAT(8244CCB8, exposure_scale_get, {
     ppc::FlushModeOff flushModeOff(ctx);
-    uint32_t camera = ctx.r3.u32, exposure = objects::TlsSlot(ctx, 224);
+    uint32_t camera = ctx.r3.u32, exposure = objects::TlsSlot(ctx, tls::kScriptedExposure);
     // A script can fade between the camera's exposure and one of its own (+16); +12 says how far that fade is
     double part = Real(exposure + 12), value = Single(Real(exposure + 16) * part);
     value = Single(Single(Real(kOne) - part) * Real(camera + 12) + value);
@@ -160,7 +165,7 @@ H3_REPLACE_FLOAT(8244CCB8, exposure_scale_get, {
     uint64_t two = uint64_t(Load32(0x82001258)) << 32 | Load32(0x8200125C);  // 2.0; 0.0
     std::memcpy(&ctx.f1.f64, &two, sizeof(two));
     ctx.f2.f64 = Single(Real(camera + 348) - Single(value + Real(exposure + 8)));
-    Call(ctx, base, sub_82098C90);
+    Call(ctx, base, game_pow);
     return float(ctx.f1.f64);
 })
 
@@ -196,10 +201,10 @@ H3_REPLACE_INT(824835A0, string_id_get_text, {
     if (id == kNone)
         return 0;
     // The menus' definition has a list of all texts
-    uint32_t globals = Call(ctx, base, sub_82089550, id);
+    uint32_t globals = Call(ctx, base, user_interface_shared_globals_get);
     if (globals == 0 || Load32(globals + 28) == kNone)
         return 0;
-    return Call(ctx, base, sub_821BFA40, Load32(globals + 28), id, out, 0u);
+    return Call(ctx, base, text_list_read, Load32(globals + 28), id, out);
 })
 
 // Gives the byte at +48 of the simulation's world, which only counts for some kinds of it (see types/network_names.h).
@@ -218,7 +223,7 @@ H3_REPLACE_INT(8239F290, simulation_world_flag_get, {
 // (name unconfirmed)
 H3_REPLACE_INT(823D8C30, session_is_established_host, {
     uint32_t session = Load32(ctx.r3.u32 + 12);
-    return SessionIsEstablished(session) && True(Call(ctx, base, sub_823A1600, session)) ? 1u : 0u;
+    return SessionIsEstablished(session) && True(Call(ctx, base, session_is_host, session)) ? 1u : 0u;
 })
 
 // Whether a widget reacts to any button.
@@ -231,7 +236,7 @@ H3_REPLACE_INT(82486918, widget_takes_input, {
 })
 
 // Finds which of the 15 map files that the game keeps on the hard disk is the one of a certain map.
-//   In:  r3 the map; sub_821F5CA8<maybe_sound_bank_find_helper> gives its path
+//   In:  r3 the map; map_name_make_path (821F5CA8) gives its path
 //   Out: r3 = the file's number (0 to 2 are always mainmenu.map, shared.map and campaign.map), or NONE
 // (name unconfirmed)
 H3_REPLACE_INT(821F56E0, map_file_find, {
@@ -239,10 +244,10 @@ H3_REPLACE_INT(821F56E0, map_file_find, {
     // Room for the name on the stack; it starts empty
     uint32_t name = buffer.Address(0);
     Store8(name, 0);
-    Call(ctx, base, sub_821F5CA8, ctx.r3.u32, name);
+    Call(ctx, base, map_name_make_path, ctx.r3.u32, name);
     // Compare it with each entry's name (12304 bytes each). 0 means that they are equal
     for (uint32_t i = 0; i < 15; i++)
-        if (Call(ctx, base, sub_8219A540, name, 0x829AE8E4 + i * 12304) == 0)
+        if (Call(ctx, base, csstricmp, name, kLevelCopyPaths + i * 12304) == 0)
             return i;
     return kNone;
 })
@@ -257,7 +262,7 @@ H3_REPLACE_INT(8221DD50, resource_cache_tick, {
     // sub_820857A8 says on the stack whether anything has changed
     uint32_t changed = buffer.Address(0);
     Store8(changed, 0);
-    Call(ctx, base, sub_820857A8, state, changed, held);
+    Call(ctx, base, resources_update_needed, state, changed, held);
     if (Load8(state + 92) != 0)
         Store8(state + 92, 0);
     // Count the ticks
@@ -265,7 +270,7 @@ H3_REPLACE_INT(8221DD50, resource_cache_tick, {
     uint32_t result = Load8(changed);
     // Tell the others about the change
     if (result != 0)
-        Call(ctx, base, sub_82087DD8, state, held);
+        Call(ctx, base, state_find_changes, state, held);
     return result;
 })
 
@@ -280,8 +285,8 @@ H3_REPLACE_INT(822360E0, effect_marker_get_matrix, {
         return marker + 12;
     // Otherwise multiply it by the bone's matrix
     GuestFrame buffer(ctx, base, 80);
-    Call(ctx, base, sub_8223AFA0, effect, node, buffer.Address(0));
-    Call(ctx, base, sub_8209D1A0, buffer.Address(0), marker + 12, out);
+    Call(ctx, base, effect_get_node_matrix, effect, node, buffer.Address(0));
+    Call(ctx, base, matrix4x3_multiply, buffer.Address(0), marker + 12, out);
     return out;
 })
 
@@ -293,10 +298,10 @@ H3_REPLACE_INT(823C9C08, session_find_peer_of, {
     uint32_t membership = ctx.r3.u32, machine = ctx.r4.u32;
     if (machine == kNone)
         return kNone;
-    uint32_t peer = Call(ctx, base, sub_823C9F90, membership);
+    uint32_t peer = Call(ctx, base, bit_vector16_first_set, membership);
     // Go through the peers that are there, one bit for each; every one has 12 bytes from +19072
     while (peer != kNone && Load32(membership + 19072 + peer * 12) != machine)
-        peer = Call(ctx, base, sub_823C9FE0, membership, peer);
+        peer = Call(ctx, base, bit_vector16_next_set, membership, peer);
     return peer;
 })
 
@@ -306,8 +311,8 @@ H3_REPLACE_INT(823C9C08, session_find_peer_of, {
 // (name unconfirmed)
 H3_REPLACE_INT(823CC8B0, session_peers_are_established, {
     uint32_t membership = ctx.r3.u32;
-    for (uint32_t peer = Call(ctx, base, sub_823C9F90, membership); peer != kNone;
-         peer = Call(ctx, base, sub_823C9FE0, membership, peer))
+    for (uint32_t peer = Call(ctx, base, bit_vector16_first_set, membership); peer != kNone;
+         peer = Call(ctx, base, bit_vector16_next_set, membership, peer))
         if (Load32(membership + peer * 280 + 76) != 8)
             return 0;
     return 1;
@@ -320,7 +325,7 @@ H3_REPLACE_INT(823CC8B0, session_peers_are_established, {
 H3_REPLACE_INT(8246DD68, squad_session_is_ready, {
     // First ask for the session, then look at its state
     uint32_t holder = ctx.r3.u32;
-    return True(Call(ctx, base, sub_820952D8, holder)) && SessionIsEstablished(Load32(holder)) ? 1u : 0u;
+    return True(Call(ctx, base, menu_session_find, holder)) && SessionIsEstablished(Load32(holder)) ? 1u : 0u;
 })
 
 // Removes those of a window's screens that are finished with their closing animation.
@@ -332,7 +337,7 @@ H3_REPLACE_INT(82486030, window_dispose_finished, {
     // In the original's order. The byte at +304 says that a screen is done
     for (uint32_t slot : {232u, 224u, 236u, 228u})
         if (uint32_t screen = Load32(window + slot); screen != 0 && Load8(screen + 304) != 0)
-            result = Call(ctx, base, sub_824858D8, window, screen);
+            result = Call(ctx, base, menu_screen_remove_part, window, screen);
     return result;
 })
 
@@ -341,26 +346,26 @@ H3_REPLACE_INT(82486030, window_dispose_finished, {
 //   Out: r3 = the map's number (such as 3005, the first level), or NONE
 // (name unconfirmed)
 H3_REPLACE_INT(824F2C30, session_get_map_id, {
-    auto mode = [&] { return Call(ctx, base, sub_8208DC48); };
+    auto mode = [&] { return Call(ctx, base, network_session_get_mode); };
     // Only in the modes 0, 2, 3 and 4. The original asks again each time
     if (mode() != 2 && mode() != 3 && mode() != 0 && mode() != 4)
         return kNone;
     GuestFrame buffer(ctx, base, 16);
     // The other number is the campaign's, which nobody wants here
-    Call(ctx, base, sub_823B4E98, buffer.Address(4), buffer.Address(0));
+    Call(ctx, base, network_session_get_map_ids, buffer.Address(4), buffer.Address(0));
     return True(ctx.r3.u32) ? Load32(buffer.Address(0)) : kNone;
 })
 
-// Gives an entry of a cache back.
-//   In:  r3 cache; r4 the entry (20 bytes each)
+// Throws a block out of the memory for the level's data, with all resources that lie in it.
+//   In:  r3 cache; r4 the block (20 bytes each)
 //   Out: r3 is what sub_822AC8E0<cache_block_release> left
 // (name unconfirmed)
-H3_REPLACE_INT(822AC868, visibility_element_release, {
+H3_REPLACE_INT(822AC868, cache_block_unload, {
     uint32_t state = ctx.r3.u32, index = ctx.r4.u32;
-    // In state 3 and up it is in a list as well; take it out of that first
+    // In state 3 and up it is loaded: first unload the resources in it
     if (Load8(Element(Load32(state), index, 20) + 3) >= 3)
-        Call(ctx, base, sub_8221D6C0, Load32(Load32(state + 52)), index);
-    return Call(ctx, base, sub_822AC8E0, state, index);
+        Call(ctx, base, block_unload_resources, Load32(Load32(state + 52)), index);
+    return Call(ctx, base, cache_block_release, state, index);
 })
 
 // Moves an animation to some part of its length, and reports the events (such as footsteps) on the way.
@@ -371,10 +376,10 @@ H3_REPLACE_INT(822FA9F0, animation_channel_advance_to, {
     uint32_t channel = ctx.r3.u32, events = ctx.r5.u32, data = ctx.r7.u32, animation = 0;
     // 0x8000 and up is a negative index: no animation
     if (Load16(channel + 10) < 0x8000)
-        animation = Call(ctx, base, sub_822FC408, objects::RawTagAddress(Load32(channel)), Load32(channel + 8));
+        animation = Call(ctx, base, animation_graph_get_animation, objects::RawTagAddress(Load32(channel)), Load32(channel + 8));
     // From a part of the length to a frame (in f1)
-    Call(ctx, base, sub_820EDA90, animation);
-    return Call(ctx, base, sub_820DF8C0, channel, ctx.r4.u32, events, 0x820EBB20u, data);
+    Call(ctx, base, animation_part_frame, animation);
+    return Call(ctx, base, animation_state_move_to_frame, channel, ctx.r4.u32, events, 0x820EBB20u, data);
 })
 
 // Compares two entries of the score board for sorting.
@@ -407,7 +412,7 @@ H3_REPLACE_INT(8255A1B8, actor_set_conversation_target, {
         return actor;
     // End what it is saying now
     if (Load32(data + 1452) != kNone)
-        result = Call(ctx, base, sub_82559FA0, actor, target);
+        result = Call(ctx, base, actor_leave_moving_cover, actor);
     Store32(data + 1456, target);
     Store16(data + 1460, 0);
     return result;
@@ -420,36 +425,37 @@ H3_REPLACE_INT(8255A1B8, actor_set_conversation_target, {
 H3_REPLACE_INT(8238A458, motor_seated_choose_next, {
     uint32_t unit = ctx.r3.u32;
     GuestFrame buffer(ctx, base, 32);
-    Call(ctx, base, sub_8210B210, unit, 0u, 0u, 0u, 0u, buffer.Address(0));
+    Call(ctx, base, biped_update_on_ground, unit, 0u, 0u, 0u, 0u, buffer.Address(0));
     // Does it fall too deep? Not when another console decides about that (+20 of the game globals is 4)
-    if (Load8(objects::TlsSlot(ctx, 128) + 20) != 4)
-        Call(ctx, base, sub_8210EE80, unit);
+    if (Load8(objects::TlsSlot(ctx, tls::kGameGlobals) + 20) != simulation::kClient)
+        Call(ctx, base, biped_check_fall, unit);
     return kNone;
 })
 
-// Works out an actor's data for shooting with the weapon it has.
-//   In:  r3 actor {+1364 weapon, +1374 which barrel}; r4 where to put it (44 bytes)
-//   Out: r3 = 1 when it worked, 0 without a barrel
+// Tells how an actor stands to the seat that it wants to get into: where that is, and whether it is near enough.
+//   In:  r3 actor {+1364 vehicle, +1374 which seat}; r4 where to put it (44 bytes, see actor_consider_vehicle_seat)
+//   Out: r3 = 1 when it worked, 0 when it doesn't want to get in anywhere
 // (name unconfirmed)
-H3_REPLACE_INT(8251A480, actor_get_weapon_data, {
+H3_REPLACE_INT(8251A480, actor_get_seat_to_enter, {
     uint32_t actor = ctx.r3.u32, out = ctx.r4.u32, data = TlsElement(ctx, tls::kActors, actor, kActorSize);
     // Start with all zeros
     for (uint32_t i = 0; i < 44; i += 4)
         Store32(out + i, 0);
-    uint32_t barrel = Load16(data + 1374);
-    return barrel != 0xFFFF ? Call(ctx, base, sub_8251A9D8, actor, Load32(data + 1364), barrel, 0u, out) : 0u;
+    uint32_t seat = Load16(data + 1374);
+    return seat != 0xFFFF ? Call(ctx, base, actor_consider_vehicle_seat, actor, Load32(data + 1364), seat, 0u, out) : 0u;
 })
 
-// Moves an effect's fade on, and notes where it is.
-//   In:  r3 fade {+4 effect, +8 and +10 which part of it, +24 flags}; f1 seconds that have passed
+// Moves a beam of a weapon on by some time, and notes where it is.
+//   In:  r3 beam {+4 effect, +8 and +10 which part of it, +24 flags}; f1 seconds that have passed
 //   Out: r3 = what sub_82146870<effect_get_location_progress> says
 // (name unconfirmed)
-H3_REPLACE_INT(822B6D40, effect_fade_update, {
+H3_REPLACE_INT(822B6D40, beam_system_update_place, {
     uint32_t fade = ctx.r3.u32;
     // Only when time has passed
     if (ctx.f1.f64 > Real(kZero))
-        Call(ctx, base, sub_82237AF0, fade);
-    uint32_t users = Call(ctx, base, sub_82146870, Load32(fade + 4), uint32_t(Load8(fade + 8)), uint32_t(Load16(fade + 10)), fade + 28);
+        Call(ctx, base, beam_update, fade);
+    uint32_t users = Call(ctx, base, effect_get_location_progress, Load32(fade + 4), uint32_t(Load8(fade + 8)), uint32_t(Load16(fade + 10)),
+        fade + 28);
     // 0 turns flags 2 and 4 on, 1 turns them off (0xFFF9 is everything but those two), more turns flag 1 off
     uint32_t flags = Load16(fade + 24);
     Store16(fade + 24, users == 0 ? flags | 6 : users == 1 ? flags & 0xFFF9 : flags & 0xFFFE);
@@ -460,36 +466,36 @@ H3_REPLACE_INT(822B6D40, effect_fade_update, {
 // See the top of this file for the arguments of script functions.
 // (name from the game's own list of script functions)
 H3_REPLACE_INT(822C69D0, script_ai_actors, {
-    uint32_t thread = ctx.r4.u32, arguments = ScriptArguments(ctx, base, sub_8224DAC0, ctx.r3.u32, thread, ctx.r5.u32);
+    uint32_t thread = ctx.r4.u32, arguments = ScriptArguments(ctx, base, script_arguments_evaluate, ctx.r3.u32, thread, ctx.r5.u32);
     // They aren't worked out yet: come back later
     if (arguments == 0)
         return 0;
-    uint32_t value = Call(ctx, base, sub_825065E0, Load32(arguments));
-    return Call(ctx, base, sub_820AB8A0, thread, value);
+    uint32_t value = Call(ctx, base, ai_reference_get_object_list, Load32(arguments));
+    return Call(ctx, base, hs_thread_return, thread, value);
 })
 
 // The script function "objects_distance_to_object": how far the nearest of some objects is from another one.
 // See the top of this file for the arguments of script functions.
 // (name from the game's own list of script functions)
 H3_REPLACE_INT(822BF9D8, script_objects_distance_to_object, {
-    uint32_t thread = ctx.r4.u32, arguments = ScriptArguments(ctx, base, sub_8224DAC0, ctx.r3.u32, thread, ctx.r5.u32);
+    uint32_t thread = ctx.r4.u32, arguments = ScriptArguments(ctx, base, script_arguments_evaluate, ctx.r3.u32, thread, ctx.r5.u32);
     // They aren't worked out yet: come back later
     if (arguments == 0)
         return 0;
-    Call(ctx, base, sub_822BA710, Load32(arguments), Load32(arguments + 4));
+    Call(ctx, base, object_list_distance_to_object, Load32(arguments), Load32(arguments + 4));
     // An answer has 32 bits. A number with a point is handed over as its bits
-    return Call(ctx, base, sub_820AB8A0, thread, FloatBits(float(ctx.f1.f64)));
+    return Call(ctx, base, hs_thread_return, thread, FloatBits(float(ctx.f1.f64)));
 })
 
 // A script function that gives how many actors work on a task.
 // See the top of this file for the arguments of script functions.
 // (name from the game's own list of script functions)
 H3_REPLACE_INT(822C6F68, script_ai_task_count, {
-    uint32_t thread = ctx.r4.u32, arguments = ScriptArguments(ctx, base, sub_8224DAC0, ctx.r3.u32, thread, ctx.r5.u32);
+    uint32_t thread = ctx.r4.u32, arguments = ScriptArguments(ctx, base, script_arguments_evaluate, ctx.r3.u32, thread, ctx.r5.u32);
     // They aren't worked out yet: come back later
     if (arguments == 0)
         return 0;
-    uint32_t count = Call(ctx, base, sub_82511FB0, Load32(arguments));
+    uint32_t count = Call(ctx, base, ai_task_living_count_get, Load32(arguments));
     // A 16-bit answer goes into the upper half of the 32 bits
-    return Call(ctx, base, sub_820AB8A0, thread, count << 16);
+    return Call(ctx, base, hs_thread_return, thread, count << 16);
 })

@@ -17,7 +17,7 @@
 
 // The time a projectile takes to cover a distance (r3 projectile definition datum, f1 distance): still recompiled (it
 // scales by game state through sub_820C0AA8); reads only, so calling it from a reader is safe.
-PPC_EXTERN_FUNC(sub_82340AB8);  // projectile_get_travel_time
+H3_GAME_FUNCTION(82340AB8, projectile_get_travel_time);
 
 namespace
 {
@@ -184,11 +184,11 @@ H3_REPLACE_FLOAT(820C88E0, weapon_barrel_get_projectile_travel_time, {
     if (projectile == h3::native::objects::kNone)
         return fallback;
     // f1 (the distance) is still the entry's.
-    h3::native::Call(ctx, base, sub_82340AB8, projectile);
+    h3::native::Call(ctx, base, projectile_get_travel_time, projectile);
     return float(ctx.f1.f64);
 })
 
-PPC_EXTERN_FUNC(sub_82098C90);  // pow (f1, f2)
+H3_GAME_FUNCTION(82098C90, game_pow);  // pow (f1, f2)
 
 // Gives how much a level of a weapon's zoom makes things larger.
 //   In:  r3 weapon; r4 level, from 0
@@ -224,7 +224,7 @@ H3_REPLACE_FLOAT(8209A130, weapon_get_magnification_zoom, {
     // How much stronger is the most than the least? The step between comes from a power of that
     ctx.f1.f64 = objects::Single(maximum / minimum);
     ctx.f2.f64 = exponent;
-    h3::native::Call(ctx, base, sub_82098C90);
+    h3::native::Call(ctx, base, game_pow);
     return float(objects::Single(ctx.f1.f64) * minimum);
 })
 

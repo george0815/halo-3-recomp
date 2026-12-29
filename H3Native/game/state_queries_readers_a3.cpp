@@ -5,32 +5,41 @@
 // H3Native/README.md explains how to read these functions; names are guesses.
 
 #include "cseries/ppc_float.h"
+#include "game/game_state_layout.h"
 #include "guest_call.h"
 #include "objects/object_reads.h"
 #include "replace.h"
+#include "types/variables_menus.h"
+#include "types/variables_network.h"
+#include "types/variables_sound.h"
+#include "types/menu_names.h"
 
 #include <bit>
 #include <cmath>
 #include <cstdint>
 #include <optional>
 
-PPC_EXTERN_FUNC(sub_82088C60);  // tag_resource_data_get: tag resource lookup
-PPC_EXTERN_FUNC(sub_8208DBD0);  // slot_list_find_last
-PPC_EXTERN_FUNC(sub_82098C90);  // pow
-PPC_EXTERN_FUNC(sub_8209B308);  // vector3d_normalize
-PPC_EXTERN_FUNC(sub_820ED598);  // matrix4x3_transform_vector
-PPC_EXTERN_FUNC(sub_820F9610);  // log
-PPC_EXTERN_FUNC(sub_821264E8);  // network_sessions_active
-PPC_EXTERN_FUNC(sub_82127D60);  // vector3d_project
-PPC_EXTERN_FUNC(sub_8212B7D0);  // vectors_are_perpendicular_units
-PPC_EXTERN_FUNC(sub_8212B8F8);  // vector3d_in_world_bounds
-PPC_EXTERN_FUNC(sub_82205AF8);  // vector3d_is_finite
-PPC_EXTERN_FUNC(sub_823CFC80);  // network_session_has_waiting_peer
-PPC_EXTERN_FUNC(sub_824E43E8);  // hud_animation_position_get
+namespace menu = h3::native::menu;  // the game's own names of menus, their parts and texts
+
+H3_GAME_FUNCTION(82088C60, tag_resource_data_get);
+H3_GAME_FUNCTION(8208DBD0, slot_list_find_last);
+H3_GAME_FUNCTION(82098C90, game_pow);  // pow
+H3_GAME_FUNCTION(8209B308, vector3d_normalize);
+H3_GAME_FUNCTION(820ED598, matrix4x3_transform_vector);
+H3_GAME_FUNCTION(820F9610, game_log);  // log
+H3_GAME_FUNCTION(821264E8, network_sessions_active);
+H3_GAME_FUNCTION(82127D60, vector3d_project);
+H3_GAME_FUNCTION(8212B7D0, vectors_are_perpendicular_units);
+H3_GAME_FUNCTION(8212B8F8, vector3d_in_world_bounds);
+H3_GAME_FUNCTION(82205AF8, vector3d_is_finite);
+H3_GAME_FUNCTION(823CFC80, network_session_has_waiting_peer);
+H3_GAME_FUNCTION(824E43E8, hud_animation_position_get);
 
 namespace
 {
+    using namespace h3::native::vars;
     namespace objects = h3::native::objects;
+    namespace tls = h3::native::game::tls;  // the list of each thread: where the parts of the game's state are
     namespace ppc = h3::native::cseries::ppc;
     using h3::native::Call;
     using h3::native::GuestFrame;
@@ -43,8 +52,6 @@ namespace
     constexpr uint32_t kRealZero = 0x8202251C;         // 0.0
     constexpr uint32_t kRealOne = 0x820221FC;          // 1.0
     constexpr uint32_t kSmallest = 0x8203AA78;         // 0.001
-    constexpr uint32_t kSoundGlobals = 0x827D1F10;     // -> listeners, 80 bytes each
-    constexpr uint32_t kObjects = 168;                 // TLS
 
     // Reads a float from the game's memory
     double Real(uint32_t address) { return double(objects::LoadFloat(address)); }
@@ -53,7 +60,7 @@ namespace
     bool Finite(uint32_t address) { return (Load32(address) & 0x7F800000) != 0x7F800000; }
     uint32_t ObjectData(const PPCContext& ctx, uint32_t object)
     {
-        return Load32(Load32(objects::TlsSlot(ctx, kObjects) + 68) + ((object << 4) & 0x000FFFF0) + 12);
+        return Load32(Load32(objects::TlsSlot(ctx, tls::kObjects) + 68) + ((object << 4) & 0x000FFFF0) + 12);
     }
 
     // A finite value in [least, most].
@@ -84,8 +91,8 @@ H3_REPLACE_INT(82120488, object_list_item_at, {
     if (object == kNone)
         return kNone;
     // A list knows its first entry, and each entry knows the next one
-    uint32_t link = Load32(Load32(objects::TlsSlot(ctx, 460) + 68) + (object & 0xFFFF) * 12 + 8), item = kNone;
-    uint32_t links = objects::TlsSlot(ctx, 620);
+    uint32_t link = Load32(Load32(objects::TlsSlot(ctx, tls::kObjectLists) + 68) + (object & 0xFFFF) * 12 + 8), item = kNone;
+    uint32_t links = objects::TlsSlot(ctx, tls::kObjectListEntries);
     // Walk along the links, counting down
     int32_t left = int16_t(ctx.r4.u32);
     do
@@ -106,36 +113,34 @@ H3_REPLACE_INT(82120488, object_list_item_at, {
 //   Out: r3 = 1 or 0
 // (name unconfirmed)
 H3_REPLACE_INT(82126490, network_session_busy, {
-    constexpr uint32_t kState = 0x8280A6B8;  // the consoles that wait to join: +472 how joining works now, +476 how many
     // Any session in use is reason enough
-    uint32_t active = Call(ctx, base, sub_821264E8, ctx.r3.u32);
+    uint32_t active = Call(ctx, base, network_sessions_active);
     if ((active & 0xFF) != 0)
         return active;
     // Otherwise only if others wait to join, and can (1: into the squad, 3: into the group)
-    uint32_t state = Load32(kState + 472);
-    return (state == 1 || state == 3) && Load32(kState + 476) != 0 ? 1u : active;
+    uint32_t state = Load32(kJoiningState + 472);
+    return (state == 1 || state == 3) && Load32(kJoiningState + 476) != 0 ? 1u : active;
 })
 
 // Tells whether one of the three network sessions is in use or is changing.
 //   Out: r3 = 1 or 0
 // (name unconfirmed)
 H3_REPLACE_INT(821264E8, network_sessions_active, {
-    constexpr uint32_t kSessions = 0x82F11308;  // byte 0 ready, +88 / +92 / +96 sessions
     constexpr uint32_t kStateOffset = 0x679F8;
     // The three sessions, or 0 while the network code isn't up. The original then reads its answer from near address
     // 0, and so do we
-    bool ready = Load8(kSessions) != 0;
-    uint32_t squad = ready ? Load32(kSessions + 88) : 0, target = ready ? Load32(kSessions + 92) : 0;
-    uint32_t group = ready ? Load32(kSessions + 96) : 0;
+    bool ready = Load8(kLifeCycle) != 0;
+    uint32_t squad = ready ? Load32(kLifeCycle + 88) : 0, target = ready ? Load32(kLifeCycle + 92) : 0;
+    uint32_t group = ready ? Load32(kLifeCycle + 96) : 0;
     // The state of a session is at +0x679F8; 0 means that it isn't used
     if (Load32(target + kStateOffset) != 0)
         return 1;
     // States 4 to 9 are quiet ones, unless somebody waits in them
     uint32_t state = Load32(group + kStateOffset);
-    if (state != 0 && (state < 4 || state >= 10 || (Call(ctx, base, sub_823CFC80, group) & 0xFF) != 0))
+    if (state != 0 && (state < 4 || state >= 10 || (Call(ctx, base, network_session_has_waiting_peer, group) & 0xFF) != 0))
         return 1;
     // The squad's own session only counts when somebody waits in it
-    return Load32(squad + kStateOffset) != 0 && (Call(ctx, base, sub_823CFC80, squad) & 0xFF) != 0 ? 1u : 0u;
+    return Load32(squad + kStateOffset) != 0 && (Call(ctx, base, network_session_has_waiting_peer, squad) & 0xFF) != 0 ? 1u : 0u;
 })
 
 // Steps through a list of network channels, and gives only those in use.
@@ -143,16 +148,14 @@ H3_REPLACE_INT(821264E8, network_sessions_active, {
 //   Out: r3 = the next one's address, or 0 when there are no more
 // (name unconfirmed)
 H3_REPLACE_INT(82126A50, channel_next_used, {
-    constexpr uint32_t kReady = 0x827FC4F8;  // whether the network code is up
-    constexpr uint32_t kChannels = 0x82F28D88;  // the network channels, 4376 bytes each
     constexpr uint32_t kBytes = 4328;
-    constexpr uint32_t kEnd = kChannels + 0x20000 + 11800;
+    constexpr uint32_t kEnd = kConnectionChannels + 0x20000 + 11800;
     uint32_t channel = ctx.r3.u32;
     // The network code isn't up
-    if (Load8(kReady) == 0)
+    if (Load8(kNetworkIsReady) == 0)
         return 0;
     // Start at the first, or one past the one before, and stop at one in use
-    for (channel = channel == 0 ? kChannels + 4376 : channel + kBytes; channel < kEnd; channel += kBytes)
+    for (channel = channel == 0 ? kConnectionChannels + 4376 : channel + kBytes; channel < kEnd; channel += kBytes)
         if (Load32(channel + 2672) != 0)
             return channel;
     return 0;
@@ -181,7 +184,7 @@ H3_REPLACE_FLOAT(82127C50, disc_distance, {
     // Do the maths as the game's normal code does: keep very small numbers instead of making them 0
     ppc::FlushModeOff flushModeOff(ctx);
     // The structure's data is loaded only when needed; take the copy that is there
-    uint32_t data = Load32(resource + 20) != 0 ? Call(ctx, base, sub_82088C60, resource + 12, disc, point) : Load32(resource + 4);
+    uint32_t data = Load32(resource + 20) != 0 ? Call(ctx, base, tag_resource_data_get, resource + 12) : Load32(resource + 4);
     // Planes are 16 bytes: the direction the plane faces, and how far out it is
     uint32_t plane = Load32(Load32(data + 4) + 16) + Load32(disc + 4) * 16;
     // Three vectors on the stack: from the disc's middle to the point, and that split in two parts, along the
@@ -190,7 +193,7 @@ H3_REPLACE_FLOAT(82127C50, disc_distance, {
     uint32_t offset = frame.Address(0), across = frame.Address(16), along = frame.Address(32);
     for (uint32_t i = 0; i < 12; i += 4)
         StoreReal(offset + i, Single(Real(point + i) - Real(disc + 8 + i)));
-    Call(ctx, base, sub_82127D60, offset, plane, along, across);
+    Call(ctx, base, vector3d_project, offset, plane, along, across);
     double radius = Real(disc + 20);
     // How far to the side of the middle, squared
     double square = Single(Real(across + 8) * Real(across + 8));
@@ -218,7 +221,7 @@ H3_REPLACE_FLOAT(82129E48, sound_doppler_pitch, {
     constexpr uint32_t kMostRatioDouble = 0x82058960, kLeastRatioDouble = 0x82058958;
     constexpr uint32_t kCentsPerLog = 0x82000D10;  // 1731.234
     // Listeners are 80 bytes each
-    uint32_t source = ctx.r4.u32, listener = Load32(kSoundGlobals) + ctx.r3.u32 * 80 + 172;
+    uint32_t source = ctx.r4.u32, listener = Load32(kSoundSystem) + ctx.r3.u32 * 80 + 172;
     // Do the maths as the game's normal code does: keep very small numbers instead of making them 0
     ppc::FlushModeOff flushModeOff(ctx);
     // The direction from the listener to the sound
@@ -227,8 +230,8 @@ H3_REPLACE_FLOAT(82129E48, sound_doppler_pitch, {
     for (uint32_t i = 0; i < 12; i += 4)
         StoreReal(line + i, Single(Real(source + i) - Real(listener + 52 + i)));
     // Make its length 1, and turn the listener's velocity into the world's directions
-    Call(ctx, base, sub_8209B308, line);
-    Call(ctx, base, sub_820ED598, listener + 12, listener + 64, velocity);
+    Call(ctx, base, vector3d_normalize, line);
+    Call(ctx, base, matrix4x3_transform_vector, listener + 12, listener + 64, velocity);
     double x = Real(line), y = Real(line + 4), z = Real(line + 8);
     // Only the part of each velocity along that direction changes the pitch: that is what the dot product gives
     double toward = Single(Real(velocity + 8) * z + Single(Real(velocity) * x));
@@ -242,26 +245,28 @@ H3_REPLACE_FLOAT(82129E48, sound_doppler_pitch, {
         speed = least;
     // How many times faster the sound's waves arrive than they were sent, between 1/8 and 4
     double ratio = Single(Single(sound - toward) / speed);
-    if (!(ratio > Real(kLeastRatio)))
+    if (ratio > Real(kLeastRatio))
+    {
+        if (!(ratio < Real(kMostRatio)))
+            ratio = ppc::LoadDouble(kMostRatioDouble);
+    }
+    else
         ratio = ppc::LoadDouble(kLeastRatioDouble);
-    else if (!(ratio < Real(kMostRatio)))
-        ratio = ppc::LoadDouble(kMostRatioDouble);
     // Pitch is heard as a ratio, so take the logarithm; 1200 / ln 2 = 1731.23 turns that into cents
     ctx.f1.f64 = Single(ratio);
-    Call(ctx, base, sub_820F9610);
+    Call(ctx, base, game_log);
     return float(Single(ctx.f1.f64) * Real(kCentsPerLog));
 })
 
-// Finds the last entry of one of two kinds in a list. The first kind goes first.
-//   In:  r3 which list
-//   Out: r3 = the entry's address, or 0
+// Finds the screen on which a user chooses whom the camera watches (after death, or in a film).
+//   In:  r3 controller: the user's controller
+//   Out: r3 = the screen, or 0 when it isn't open
 // (name unconfirmed)
-H3_REPLACE_INT(8212AC48, string_id_entry_find, {
-    constexpr uint32_t kLists = 0x83142940;  // lists of what the menu shows
+H3_REPLACE_INT(8212AC48, user_find_watching_screen, {
     uint32_t slot = ctx.r3.u32;
     // Look for the kind 0x100CB first, and for 0x100CC when there is none
-    uint32_t entry = Call(ctx, base, sub_8208DBD0, kLists, slot, 0x100CBu);
-    return entry != 0 ? entry : Call(ctx, base, sub_8208DBD0, kLists, slot, 0x100CCu);
+    uint32_t entry = Call(ctx, base, slot_list_find_last, kMenus, slot, menu::kObserverCameraListScreen);
+    return entry != 0 ? entry : Call(ctx, base, slot_list_find_last, kMenus, slot, menu::kObserverCameraListSplitscreen);
 })
 
 // Checks an order to the camera, so that a mistake in it can't break the picture.
@@ -279,9 +284,10 @@ H3_REPLACE_INT(8212B648, camera_observer_valid, {
         return 1;
     // Forward and up have to stand at a right angle, both positions have to be inside the world, and the velocity
     // has to be real numbers
-    if ((Call(ctx, base, sub_8212B7D0, command + 44, command + 56) & 0xFF) == 0
-        || (Call(ctx, base, sub_8212B8F8, command + 4) & 0xFF) == 0 || (Call(ctx, base, sub_8212B8F8, command + 16) & 0xFF) == 0
-        || (Call(ctx, base, sub_82205AF8, command + 68) & 0xFF) == 0)
+    if ((Call(ctx, base, vectors_are_perpendicular_units, command + 44, command + 56) & 0xFF) == 0
+        || (Call(ctx, base, vector3d_in_world_bounds, command + 4) & 0xFF) == 0
+            || (Call(ctx, base, vector3d_in_world_bounds, command + 16) & 0xFF) == 0
+        || (Call(ctx, base, vector3d_is_finite, command + 68) & 0xFF) == 0)
         return 0;
     // And three numbers have to be within their limits: the distance (to 50000), the field of view (1 to 150
     // degrees, in radians) and the time (to an hour)
@@ -298,7 +304,7 @@ H3_REPLACE_INT(8212B648, camera_observer_valid, {
 // (name unconfirmed: "intro" and "scale" are guesses)
 H3_REPLACE_FLOAT(8212BC50, hud_intro_scale_get, {
     // The HUD's globals start with the tag of the running animation, then its time at +8
-    uint32_t playing = objects::TlsSlot(ctx, 248), tag = Load32(playing);
+    uint32_t playing = objects::TlsSlot(ctx, tls::kCortanaEffect), tag = Load32(playing);
     float one = objects::LoadFloat(kRealOne);
     if (tag == kNone)
         return one;
@@ -311,7 +317,8 @@ H3_REPLACE_FLOAT(8212BC50, hud_intro_scale_get, {
         return one;
     // The function writes three numbers; we want the first. The other two can go to the same place
     GuestFrame frame(ctx, base, 112 - 80);
-    Call(ctx, base, sub_824E43E8, Load32(block + 4), Load32(playing + 8), frame.Address(0), frame.Address(8), frame.Address(8));
+    Call(ctx, base, hud_animation_position_get, Load32(block + 4), Load32(playing + 8), frame.Address(0), frame.Address(8),
+        frame.Address(8));
     return objects::LoadFloat(frame.Address(0));
 })
 
@@ -415,14 +422,17 @@ H3_REPLACE_FLOAT(821A65F8, response_curve_value, {
     if (!(exponent > least) || !(value > least))
         return objects::LoadFloat(kRealZero);
     // Keep it between 0 and 1
-    if (!(value > 0.0))
+    if (value > 0.0)
+    {
+        if (!(value < one))
+            value = one;
+    }
+    else
         value = 0.0;
-    else if (!(value < one))
-        value = one;
     // Bend it: raise it to the power of 1 / exponent. (The game's power function takes f1 and f2)
     ctx.f2.f64 = Single(one / exponent);
     ctx.f1.f64 = value;
-    Call(ctx, base, sub_82098C90);
+    Call(ctx, base, game_pow);
     return float(ctx.f1.f64);
 })
 
@@ -453,10 +463,12 @@ H3_REPLACE_INT(821AB328, character_is_space, {
         uint32_t range = kRanges + uint32_t(middle) * 4;
         if (character < Load16(range))
             high = middle - 1;
-        else if (character > Load16(range + 2))
-            low = middle + 1;
         else
-            return 1;
+        {
+            if (character <= Load16(range + 2))
+                return 1;
+            low = middle + 1;
+        }
     }
     return 0;
 })

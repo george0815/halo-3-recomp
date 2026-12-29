@@ -29,4 +29,5 @@ They write a bone as 32 bytes: the rotation (a quaternion, 4 numbers), the posit
 The packed data begins with a header: `+0` the codec, `+12` and `+16` where the positions and sizes begin, `+20`, `+24` and `+28` how many bytes of rotations, positions
 and sizes there are for each bone. The keyframe codecs use their headers differently.
 
-None of these functions is rewritten yet. They use the console's vector unit, which works on four numbers at once.
+All of them are rewritten: see `objects/packed_animations*.cpp` and `objects/packed_animations.h`. They work on four numbers at once, like the console's vector unit
+(`cseries/four_numbers.h`).

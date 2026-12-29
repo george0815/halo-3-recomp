@@ -16,10 +16,10 @@
 #include <cmath>
 #include <cstdint>
 
-PPC_EXTERN_FUNC(sub_82081358);
-PPC_EXTERN_FUNC(sub_82081428);
-PPC_EXTERN_FUNC(sub_82098C90);  // pow
-PPC_EXTERN_FUNC(sub_8209B148);  // acos
+H3_GAME_FUNCTION(82081358, math_sine);  // sin
+H3_GAME_FUNCTION(82081428, math_cosine);  // cos
+H3_GAME_FUNCTION(82098C90, game_pow);  // pow
+H3_GAME_FUNCTION(8209B148, game_acos);  // acos
 
 namespace
 {
@@ -99,7 +99,7 @@ H3_REPLACE_INT(8215F6E8, normal_decode_scaled, {
     }
     // 2 to the power of that
     ctx.f1.f64 = ppc::LoadDouble(0x82001258);  // 2.0
-    Call(ctx, base, sub_82098C90);
+    Call(ctx, base, game_pow);
     ppc::FlushModeOff flushModeOff(ctx);
     // Then make the vector that much longer
     double factor = Single(ctx.f1.f64);
@@ -142,11 +142,11 @@ H3_REPLACE_INT(82143E98, vector_slerp, {
         sine = Single(std::sqrt(Single(-(cosine * cosine - one))));
         ctx.f1.f64 = cosine;
     }
-    Call(ctx, base, sub_8209B148);
+    Call(ctx, base, game_acos);
     // How much of each direction to take: sin((1 - t) * angle) / sin(angle) of the first...
     double angle = Single(ctx.f1.f64);
     ctx.f1.f64 = (ppc::LoadDouble(0x82000C88) - t) * angle;  // 1.0
-    Call(ctx, base, sub_82081358);
+    Call(ctx, base, math_sine);
     double first;
     {
         ppc::FlushModeOff flushModeOff(ctx);
@@ -154,7 +154,7 @@ H3_REPLACE_INT(82143E98, vector_slerp, {
         // ... and sin(t * angle) / sin(angle) of the second
         ctx.f1.f64 = Single(angle * t);
     }
-    Call(ctx, base, sub_82081358);
+    Call(ctx, base, math_sine);
     ppc::FlushModeOff flushModeOff(ctx);
     double a0 = Real(pair + 32), a1 = Real(pair + 36), a2 = Real(pair + 40);
     double x = Single(first * a0), z = Single(a2 * first), y = Single(a1 * first);
@@ -185,9 +185,7 @@ H3_REPLACE_INT(8227A2E8, segment_closest_point_clamped, {
     double n2 = Single(d0 * a2 - Single(a0 * d2));
     double length = Single(n2 * n2 + Single(n0 * n0 + Single(n1 * n1)));
     // Then every point is equally near: take the start
-    if (!(length > zero))
-        Copy(out, start, 12);
-    else
+    if (length > zero)
     {
         double p0 = Real(start), p1 = Real(start + 4), p2 = Real(start + 8);
         // Where along the segment is it nearest to the axis? 0 is the start and 1 the end
@@ -198,14 +196,19 @@ H3_REPLACE_INT(8227A2E8, segment_closest_point_clamped, {
         double t = Single(g * n2 + Single(f * n1 + Single(e * n0)));
         t = Single(t / length);
         // Not before the start or after the end
-        if (!(t > zero))
+        if (t > zero)
+        {
+            if (!(t < Real(kOne)))
+                t = Real(kOne);
+        }
+        else
             t = zero;
-        else if (!(t < Real(kOne)))
-            t = Real(kOne);
         StoreFloat(out, Single(a0 * t + p0));
         StoreFloat(out + 4, Single(t * Real(direction + 4) + Real(start + 4)));
         StoreFloat(out + 8, Single(Real(direction + 8) * t + Real(start + 8)));
     }
+    else
+        Copy(out, start, 12);
     // How far is that point from the axis? Take away the part along the axis; what is left stands at a right angle
     // to it
     double z = Real(out + 8), y = Real(out + 4), x = Real(out);
@@ -329,10 +332,10 @@ H3_REPLACE_INT(8219D3E0, vector_from_angle, {
     double angle = ctx.f1.f64;
     GuestFrame frame(ctx, base, 32);
     // The sine, then the cosine. Both take f1 and answer there
-    Call(ctx, base, sub_82081358);
+    Call(ctx, base, math_sine);
     float sine = float(ctx.f1.f64);
     ctx.f1.f64 = angle;
-    Call(ctx, base, sub_82081428);
+    Call(ctx, base, math_cosine);
     h3::GuestRef<float>(out + 4) = sine;
     Store32(out + 8, Load32(0x8202251C));  // 0.0
     h3::GuestRef<float>(out) = float(ctx.f1.f64);
@@ -361,12 +364,11 @@ H3_REPLACE_INT(82148BC8, rect16_scale, {
 
 // Gives the value of a curve with two parts: a straight line up to a point, another shape after it.
 //   In:  r3 curve {+4 where the parts meet}; r5 the values {+0, +4, +8, +12 power, +16, +20}; f1 x
-//   Out: f1 the value; past the end it falls off by the power
-// One path multiplies by f31 without setting it, as the original does: it is whatever the caller had there.
+//   Out: f1 the value; past the end it falls off by the power. 0 where the parts leave no room between them, or the point is at a height of 0
 // (name unconfirmed)
 H3_REPLACE_DOUBLE(82394C00, curve_evaluate_segment, {
     uint32_t curve = ctx.r3.u32, points = ctx.r5.u32;
-    double x = ctx.f1.f64, callerF31 = ctx.f31.f64;
+    double x = ctx.f1.f64;
     GuestFrame frame(ctx, base, 16);
     ppc::FlushModeOff flushModeOff(ctx);
     constexpr uint32_t kZero = 0x8202251C, kOne = 0x820221FC, kSmall = 0x8203AA78, kLimit = 0x8202490C;
@@ -379,7 +381,7 @@ H3_REPLACE_DOUBLE(82394C00, curve_evaluate_segment, {
     // In the first part: a straight line from +0 to +4
     if (x < start)
     {
-        if (start <= least)
+        if (!(start > least))
             return Real(kZero);
         double from = Real(points);
         double slope = Single(Single(Real(points + 4) - from) / start);
@@ -393,19 +395,19 @@ H3_REPLACE_DOUBLE(82394C00, curve_evaluate_segment, {
         double offset = Single(-(split * slope - from));
         return Single(slope * x + offset);
     }
-    // In between. When there is no room there, the original uses a register it never set
+    // In between. Is there any room?
     double gap = Single(split - start), zero = Real(kZero);
     double size = gap < zero ? ppc::Neg(gap) : gap;
-    if (size <= Real(kLimit))
-        return Single(size * callerF31);
+    if (!(size > Real(kLimit)))
+        return zero;
     // How far has x come from the height at the start towards the one at the end?
     double peak = Real(points + 4);
     double slope = Single(Single(Real(points + 16) - peak) / gap);
     double offset = Single(-(slope * start - peak));
     double magnitude = peak < zero ? ppc::Neg(peak) : peak;
     // A height of almost 0: we can't divide by it
-    if (magnitude <= least)
-        return Single(magnitude * peak);
+    if (!(magnitude > least))
+        return zero;
     // As a part of the start's height
     double t = Single(Single(slope * x + offset) / peak);
     if (t < zero || t > Real(kOne))
@@ -413,7 +415,7 @@ H3_REPLACE_DOUBLE(82394C00, curve_evaluate_segment, {
     // Bend it: raise it to the power that the curve has (+12)
     ctx.f1.f64 = t;
     ctx.f2.f64 = Real(points + 12);
-    Call(ctx, base, sub_82098C90);
+    Call(ctx, base, game_pow);
     ppc::FlushModeOff flushModeStaysOff(ctx);
     return Single(Single(ctx.f1.f64) * peak);
 })

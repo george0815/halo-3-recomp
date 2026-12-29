@@ -39,13 +39,14 @@ namespace
     }
 }
 
-// Each of the functions that make such a message gets the same small addition
-#define H3_MESSAGE_BUILDER(name)      \
-    PPC_FUNC_IMPL(__imp__##name);     \
-    PPC_FUNC(name)                    \
-    {                                 \
-        ZeroFrame(ctx, base);         \
-        __imp__##name(ctx, base);     \
+// Each of the functions that make such a message gets the same small addition. h3_game_sub_.. is our own version of the function
+// (H3Native/effects/effect_messages_finished_picture_and_changed_maps_calls.cpp)
+#define H3_MESSAGE_BUILDER(name)         \
+    PPC_EXTERN_FUNC(h3_game_##name);     \
+    PPC_FUNC(name)                       \
+    {                                    \
+        ZeroFrame(ctx, base);            \
+        h3_game_##name(ctx, base);       \
     }
 
 // Through sub_8223C4E0 (adds the message if the detail limit allows it).

@@ -6,40 +6,44 @@
 // recorded calls (H3Native/README.md explains how to read them). Names are ours, not the original symbols ("name
 // unconfirmed"). Each stores in the original's order (missed_stores.h).
 #include "cseries/ppc_float.h"
+#include "game/game_state_layout.h"
 #include "guest_call.h"
 #include "native_helpers.h"
 #include "objects/object_reads.h"
 #include "replace.h"
+#include "types/variables_drawing.h"
 
 #include <climits>
 #include <cmath>
 #include <cstdint>
 
-PPC_EXTERN_FUNC(sub_82189688);
-PPC_EXTERN_FUNC(sub_821896F8);
-PPC_EXTERN_FUNC(sub_82189960);
-PPC_EXTERN_FUNC(sub_8218A3B0);
-PPC_EXTERN_FUNC(sub_8218EA38);
-PPC_EXTERN_FUNC(sub_821BFE40);  // wide_string_copy_256
-PPC_EXTERN_FUNC(sub_82244198);  // wide_string_copy_48
-PPC_EXTERN_FUNC(sub_824470D0);
-PPC_EXTERN_FUNC(sub_82482AD8);
-PPC_EXTERN_FUNC(sub_82487390);  // text_draw_with_fonts
-PPC_EXTERN_FUNC(sub_82488AB0);  // interface_get_scale
-PPC_EXTERN_FUNC(sub_82488C80);  // screen_update_safe_scale
-PPC_EXTERN_FUNC(sub_82489200);  // player_list_build_same
-PPC_EXTERN_FUNC(sub_82489840);  // widget_set_enabled
-PPC_EXTERN_FUNC(sub_8248B228);
-PPC_EXTERN_FUNC(sub_8248E050);  // triple_reset
-PPC_EXTERN_FUNC(sub_82493258);  // wide_text_has_symbols
-PPC_EXTERN_FUNC(sub_824E3350);
-PPC_EXTERN_FUNC(sub_8257F558);
-PPC_EXTERN_FUNC(sub_8258E090);
+H3_GAME_FUNCTION(82189688, font_get);
+H3_GAME_FUNCTION(821896F8, video_size_is_expected);
+H3_GAME_FUNCTION(82189960, font_lock_holder_create);
+H3_GAME_FUNCTION(8218A3B0, text_measure);
+H3_GAME_FUNCTION(8218EA38, font_lock_release);
+H3_GAME_FUNCTION(821BFE40, wide_string_copy_256);
+H3_GAME_FUNCTION(82244198, wide_string_copy_48);
+H3_GAME_FUNCTION(824470D0, video_mode_get);
+H3_GAME_FUNCTION(82482AD8, triple_agrees);
+H3_GAME_FUNCTION(82487390, text_draw_with_fonts);
+H3_GAME_FUNCTION(82488AB0, interface_get_scale);
+H3_GAME_FUNCTION(82488C80, screen_update_safe_scale);
+H3_GAME_FUNCTION(82489200, player_list_build_same);
+H3_GAME_FUNCTION(82489840, widget_set_visible);
+H3_GAME_FUNCTION(8248B228, menu_part_set_settings);
+H3_GAME_FUNCTION(8248E050, triple_reset);
+H3_GAME_FUNCTION(82493258, wide_text_has_symbols);
+H3_GAME_FUNCTION(824E3350, menu_get_text_rectangle);
+H3_GAME_FUNCTION(8257F558, sets_get_agreed);
+H3_GAME_FUNCTION(8258E090, memory_copy);
 
 namespace
 {
     using namespace h3::native::helpers;
+    using namespace h3::native::vars;
     namespace objects = h3::native::objects;
+    namespace tls = h3::native::game::tls;  // the list of each thread: where the parts of the game's state are
     namespace ppc = h3::native::cseries::ppc;
     using h3::native::Call;
     using h3::native::GuestFrame;
@@ -68,13 +72,13 @@ namespace
         if ((translate & 0xFF) != 0)
         {
             uint32_t full = frame.Address(0), buffer = frame.Address(16);
-            Call(ctx, base, sub_82487390, source, buffer, length, full, extra);
+            Call(ctx, base, text_draw_with_fonts, source, buffer, length, full, extra);
             Call(ctx, base, copy, widget + text, buffer);
             // Note whether it was too long
             uint32_t value = Load32(widget + 4);
             Store32(widget + 4, Load8(full) != 0 ? (value | 8) : (value & ~8u));
             // And whether it has button symbols, which are drawn in another way
-            result = Call(ctx, base, sub_82493258, buffer);
+            result = Call(ctx, base, wide_text_has_symbols, buffer);
             value = Load32(widget + 4);
             value = True(result) ? (value | 16) : (value & ~16u);
             Store32(widget + 4, value);
@@ -111,11 +115,11 @@ namespace
 
 // Sets the text of a menu widget that holds up to 256 characters. See SetWidgetText above.
 // (name unconfirmed)
-H3_REPLACE_INT(8248D7B8, widget_set_text_256, { return SetWidgetText(ctx, base, 256, 604, sub_821BFE40, 560); })
+H3_REPLACE_INT(8248D7B8, widget_set_text_256, { return SetWidgetText(ctx, base, 256, 604, wide_string_copy_256, 560); })
 
 // Sets the text of a menu widget that holds up to 48 characters. See SetWidgetText above.
 // (name unconfirmed)
-H3_REPLACE_INT(8248DA38, widget_set_text_48, { return SetWidgetText(ctx, base, 48, 188, sub_82244198, 144); })
+H3_REPLACE_INT(8248DA38, widget_set_text_48, { return SetWidgetText(ctx, base, 48, 188, wide_string_copy_48, 144); })
 
 // Turns a line of 32 points into two strips of quads, one on each side of it.
 // Each point has a width, so the strip can get wider and narrower.
@@ -188,7 +192,7 @@ H3_REPLACE_INT(8244A578, screen_fade_update, {
     // No fade
     if (Load8(fade) == 0)
         return fade;
-    int32_t now = int32_t(Load32(objects::TlsSlot(ctx, 188) + 12));
+    int32_t now = int32_t(Load32(objects::TlsSlot(ctx, tls::kGameTimeGlobals) + 12));
     // The clock has gone back (a film was rewound, for example): act as if the change were over
     if (now < int32_t(Load32(fade + 28)))
     {
@@ -211,7 +215,16 @@ H3_REPLACE_INT(8244A578, screen_fade_update, {
     // How much of the old colour stays
     double blend = zero;
     // Fading out
-    if (Load8(fade + 1) != 0)
+    if (Load8(fade + 1) == 0)
+    {
+        // Not fading out: a fixed amount between 0 and 1
+        double level = Real(fade + 4);
+        if (level > zero && level >= one)
+            blend = one;
+        else if (level > zero)
+            blend = level;
+    }
+    else
     {
         // The clock has gone back: act as if it were over
         if (now < int32_t(Load32(fade + 36)))
@@ -234,15 +247,6 @@ H3_REPLACE_INT(8244A578, screen_fade_update, {
         else
             Store8(fade + 1, 0);
     }
-    else
-    {
-        // Not fading out: a fixed amount between 0 and 1
-        double level = Real(fade + 4);
-        if (level > zero && level >= one)
-            blend = one;
-        else if (level > zero)
-            blend = level;
-    }
     // Mix red, green and blue
     double keep = Single(one - blend);
     double r = Real(fade + 52), g = Real(fade + 56), b = Real(fade + 60);
@@ -260,7 +264,7 @@ H3_REPLACE_INT(824891D0, widget_set_owner, {
     uint32_t widget = ctx.r3.u32;
     GuestFrame frame(ctx, base, 16);
     Store32(widget + 4, ctx.r4.u32);
-    Call(ctx, base, sub_82489200, widget, ctx.r5.u32);
+    Call(ctx, base, player_list_build_same, widget, ctx.r5.u32);
     return 1;
 })
 
@@ -275,7 +279,7 @@ H3_REPLACE_INT(821899C0, text_set_font, {
     // Keep it between 0 and 10
     uint32_t clamped = font <= 0 ? 0u : (font >= 10 ? 10u : uint32_t(font));
     Store32(writer + 8, clamped);
-    uint32_t result = Call(ctx, base, sub_82189688, clamped);
+    uint32_t result = Call(ctx, base, font_get, clamped);
     Store32(writer + 12, result);
     return result;
 })
@@ -301,7 +305,7 @@ H3_REPLACE_INT(824E34A0, widget_update_text_bounds, {
             uint32_t item = Load32(widget + offset);
             result = item;
             if (item != 0)
-                result = Call(ctx, base, sub_82489840, item, 1u);
+                result = Call(ctx, base, widget_set_visible, item, 1u);
         }
         return result;
     }
@@ -311,20 +315,20 @@ H3_REPLACE_INT(824E34A0, widget_update_text_bounds, {
     Store16(at(92), 0);
     Store16(at(94), 0);
     Store8(at(80), 0);
-    Call(ctx, base, sub_82189960, at(96));
-    Call(ctx, base, sub_824E3350, widget, at(96), at(88), at(80));
+    Call(ctx, base, font_lock_holder_create, at(96));
+    Call(ctx, base, menu_get_text_rectangle, widget, at(96), at(88), at(80));
     // The first text goes to the place that was measured
     uint32_t item = Load32(widget + 288), measured = Load8(at(80));
     if (item != 0)
     {
-        Call(ctx, base, sub_8258E090, at(112), item + 80, 112u);
-        Call(ctx, base, sub_8248B228, item, at(112), 0u);
-        Call(ctx, base, sub_82489840, Load32(widget + 288), measured);
+        Call(ctx, base, memory_copy, at(112), item + 80, 112u);
+        Call(ctx, base, menu_part_set_settings, item, at(112), 0u);
+        Call(ctx, base, widget_set_visible, Load32(widget + 288), measured);
     }
     item = Load32(widget + 292);
     if (item != 0)
     {
-        Call(ctx, base, sub_8258E090, at(112), item + 80, 112u);
+        Call(ctx, base, memory_copy, at(112), item + 80, 112u);
         // The second one goes below it: move it down by the height of the first
         int64_t height = int64_t(Short(at(94)) - Short(at(90)));
         double top = Real(at(160));
@@ -333,12 +337,12 @@ H3_REPLACE_INT(824E34A0, widget_update_text_bounds, {
             ppc::FlushModeOff flushModeOff(ctx);
             StoreFloat(at(160), Single(Single(double(height)) + top));
         }
-        Call(ctx, base, sub_8248B228, item, at(112), 0u);
-        Call(ctx, base, sub_82489840, Load32(widget + 292), measured);
+        Call(ctx, base, menu_part_set_settings, item, at(112), 0u);
+        Call(ctx, base, widget_set_visible, Load32(widget + 292), measured);
     }
     // Take apart the object that did the measuring
     Store32(at(96), 0x820010B0);
-    return Call(ctx, base, sub_8218EA38, at(100));
+    return Call(ctx, base, font_lock_release, at(100));
 })
 
 // Fits a text into a widget's bounds, in whole pixels.
@@ -363,7 +367,7 @@ H3_REPLACE_INT(822906B0, widget_get_text_rect, {
     // Fit the text into it. r4 and r5 are still what we were given
     ctx.r6.u64 = rect;
     ctx.r7.u64 = 0;
-    Call(ctx, base, sub_8218A3B0);
+    Call(ctx, base, text_measure);
     uint32_t result = ctx.r3.u32;
     ppc::FlushModeOff flushModeOff(ctx);
     // Then back to floats
@@ -406,11 +410,11 @@ H3_REPLACE_INT(824E4878, widget_quad_scale, {
     if (!(Real(factors) != one) && Real(factors + 4) == one)
         return quad;
     // The three functions take what the one before left in the registers, as in the original
-    Call(ctx, base, sub_82488C80);
+    Call(ctx, base, screen_update_safe_scale);
     // How large the interface is on this screen
-    Store64(at(88), uint64_t(Load32(0x82730434)) << 32 | Load32(0x82730438));
-    Call(ctx, base, sub_821896F8);
-    Call(ctx, base, sub_82488AB0);
+    Store64(at(88), uint64_t(Load32(kSafeAreaScale)) << 32 | Load32(0x82730438));
+    Call(ctx, base, video_size_is_expected);
+    Call(ctx, base, interface_get_scale);
     Store64(at(80), ctx.r3.u64);
     ppc::FlushModeOff flushModeOff(ctx);
     // Where is the point on the screen?
@@ -442,11 +446,11 @@ H3_REPLACE_INT(824E4700, widget_quad_rotate, {
     if (sine == Real(0x8202251C))  // 0.0
         return quad;
     // The three functions take what the one before left in the registers, as in the original
-    Call(ctx, base, sub_82488C80);
+    Call(ctx, base, screen_update_safe_scale);
     // How large the interface is on this screen
-    Store64(at(88), uint64_t(Load32(0x82730434)) << 32 | Load32(0x82730438));
-    Call(ctx, base, sub_821896F8);
-    Call(ctx, base, sub_82488AB0);
+    Store64(at(88), uint64_t(Load32(kSafeAreaScale)) << 32 | Load32(0x82730438));
+    Call(ctx, base, video_size_is_expected);
+    Call(ctx, base, interface_get_scale);
     Store64(at(80), ctx.r3.u64);
     ppc::FlushModeOff flushModeOff(ctx);
     // Where is the point on the screen?
@@ -477,20 +481,20 @@ H3_REPLACE_INT(824E4700, widget_quad_rotate, {
 // (name unconfirmed)
 H3_REPLACE_INT(82488B10, screen_update_aspect_scale, {
     GuestFrame frame(ctx, base, 64);
-    uint32_t result = Call(ctx, base, sub_824470D0);
+    uint32_t result = Call(ctx, base, video_mode_get);
     // Nothing to do in this mode
     if (Load32(result + 12) != 0)
         return result;
-    constexpr uint32_t kDisplay = 0x8273A248, kKept = 0x8319A540, kScale = 0x8273042C;
+    constexpr uint32_t kKept = 0x8319A540;
     // The size of the picture
-    int32_t viewWidth = int16_t(Load32(kDisplay)), viewHeight = int16_t(Load32(kDisplay + 4));
-    result = Call(ctx, base, sub_824470D0);
+    int32_t viewWidth = int16_t(Load32(kScreenWidth)), viewHeight = int16_t(Load32(kScreenWidth + 4));
+    result = Call(ctx, base, video_mode_get);
     // The size of the screen: 640 x 480 unless it is known
     int32_t width = 640, height = 480;
     if (Load32(result + 12) != 0)
     {
-        width = int16_t(Load32(kDisplay));
-        height = int16_t(Load32(kDisplay + 4));
+        width = int16_t(Load32(kScreenWidth));
+        height = int16_t(Load32(kScreenWidth + 4));
     }
     // Nothing has changed since the last time
     if (width == int32_t(Load32(kKept)) && height == int32_t(Load32(kKept + 4)) && viewWidth == int32_t(Load32(kKept + 8)) &&
@@ -505,14 +509,14 @@ H3_REPLACE_INT(82488B10, screen_update_aspect_scale, {
     if (width == 0 || height == 0)
     {
         uint32_t one = Load32(0x820221FC);  // 1.0
-        Store32(kScale, one);
-        Store32(kScale + 4, one);
+        Store32(kPictureScale, one);
+        Store32(kPictureScale + 4, one);
         return result;
     }
     ppc::FlushModeOff flushModeOff(ctx);
     // How many times larger the picture is, in both directions
-    StoreFloat(kScale, Single(Single(double(viewWidth)) / Single(double(width))));
-    StoreFloat(kScale + 4, Single(Single(double(viewHeight)) / Single(double(height))));
+    StoreFloat(kPictureScale, Single(Single(double(viewWidth)) / Single(double(width))));
+    StoreFloat(kPictureScale + 4, Single(Single(double(viewHeight)) / Single(double(height))));
     return result;
 })
 
@@ -524,18 +528,18 @@ H3_REPLACE_INT(82488C80, screen_update_safe_scale, {
     GuestFrame frame(ctx, base, 48);
     // `at(80)` is the place that is at +80 in the original's stack
     auto at = [&](uint32_t offset) { return frame.Address(offset - 80); };
-    uint32_t result = Call(ctx, base, sub_824470D0);
+    uint32_t result = Call(ctx, base, video_mode_get);
     // Nothing to do in this mode
     if (Load32(result + 12) != 0)
         return result;
-    result = Call(ctx, base, sub_824470D0);
-    constexpr uint32_t kDisplay = 0x8273A248, kKept = 0x8319A550, kScale = 0x82730434;
+    result = Call(ctx, base, video_mode_get);
+    constexpr uint32_t kKept = 0x8319A550;
     // The size of the screen: 640 x 480 unless it is known
     int32_t width = 640, height = 480;
     if (Load32(result + 12) != 0)
     {
-        width = int16_t(Load32(kDisplay));
-        height = int16_t(Load32(kDisplay + 4));
+        width = int16_t(Load32(kScreenWidth));
+        height = int16_t(Load32(kScreenWidth + 4));
     }
     // Nothing has changed since the last time
     if (width == int32_t(Load32(kKept)) && height == int32_t(Load32(kKept + 4)))
@@ -546,11 +550,11 @@ H3_REPLACE_INT(82488C80, screen_update_safe_scale, {
     if (width == 0 || height == 0)
     {
         uint32_t one = Load32(0x820221FC);  // 1.0
-        Store32(kScale, one);
-        Store32(kScale + 4, one);
+        Store32(kSafeAreaScale, one);
+        Store32(kSafeAreaScale + 4, one);
         return result;
     }
-    result = Call(ctx, base, sub_821896F8);
+    result = Call(ctx, base, video_size_is_expected);
     // The size that the interface was made for depends on the shape of the screen; a table has them
     int32_t keptWidth = int32_t(Load32(kKept)), keptHeight = int32_t(Load32(kKept + 4));
     Store32(at(80), Load32(0x827C5F4C + result * 4));
@@ -561,9 +565,9 @@ H3_REPLACE_INT(82488C80, screen_update_safe_scale, {
     // Use the smaller of the two ratios, so that it fits in both directions
     double byHeight = Single(Single(double(keptHeight)) / Single(double(aspectHeight)));
     double byWidth = Single(Single(double(keptWidth)) / Single(double(aspectWidth)));
-    double scale = byWidth <= byHeight ? byWidth : byHeight;
-    StoreFloat(kScale, scale);
-    StoreFloat(kScale + 4, scale);
+    double scale = byWidth > byHeight ? byHeight : byWidth;
+    StoreFloat(kSafeAreaScale, scale);
+    StoreFloat(kSafeAreaScale + 4, scale);
     return result;
 })
 
@@ -579,8 +583,8 @@ H3_REPLACE_INT(8248D4C0, triple_value_reset, {
         Store32(rect, 0);
         Store32(rect + 4, 0);
         Store32(rect + 8, 0);
-    } while (!((Call(ctx, base, sub_82482AD8, rect) & 0xFF) != 0));
-    Call(ctx, base, sub_8248E050, rect, 0u);
+    } while (!((Call(ctx, base, triple_agrees, rect) & 0xFF) != 0));
+    Call(ctx, base, triple_reset, rect, 0u);
     return rect;
 })
 
@@ -595,13 +599,13 @@ H3_REPLACE_INT(82482A48, triple_value_get, {
     if (!(Load32(rect) == Load32(rect + 4) && Load32(rect) == Load32(rect + 8)))
     {
         // Find the right one, and write it to all three until the check says that they are good
-        uint32_t value = Call(ctx, base, sub_8257F558, rect);
+        uint32_t agreed = Call(ctx, base, sets_get_agreed, rect);
         do
         {
-            Store32(rect, value);
-            Store32(rect + 4, value);
-            Store32(rect + 8, value);
-        } while ((Call(ctx, base, sub_82482AD8, rect) & 0xFF) == 0);
+            Store32(rect, agreed);
+            Store32(rect + 4, agreed);
+            Store32(rect + 8, agreed);
+        } while ((Call(ctx, base, triple_agrees, rect) & 0xFF) == 0);
     }
     return Load32(rect);
 })

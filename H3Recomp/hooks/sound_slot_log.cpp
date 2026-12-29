@@ -91,28 +91,28 @@ namespace
 }
 
 // A looping sound begins
-PPC_FUNC_IMPL(__imp__sub_821FC710);
+PPC_EXTERN_FUNC(h3_game_sub_821FC710);  // the native behind this hook
 PPC_FUNC(sub_821FC710)
 {
     if (!Enabled())
     {
-        __imp__sub_821FC710(ctx, base);
+        h3_game_sub_821FC710(ctx, base);
         return;
     }
     // Note how the list was before, let the original do its work, and write down both
     uint32_t lr = uint32_t(ctx.lr), sound = ctx.r4.u32;
     std::string before = ArrayState(SlotArray(ctx));
-    __imp__sub_821FC710(ctx, base);
+    h3_game_sub_821FC710(ctx, base);
     fprintf(stderr, "[sndslot] tick %u new %08X sound %08X lr %08X | %s\n", GameTick(ctx), ctx.r3.u32, sound, lr, before.c_str());
 }
 
 // A looping sound is updated, or ends
-PPC_FUNC_IMPL(__imp__sub_821FE5C0);
+PPC_EXTERN_FUNC(h3_game_sub_821FE5C0);  // the native behind this hook
 PPC_FUNC(sub_821FE5C0)
 {
     if (!Enabled())
     {
-        __imp__sub_821FE5C0(ctx, base);
+        h3_game_sub_821FE5C0(ctx, base);
         return;
     }
     uint32_t lr = uint32_t(ctx.lr), handle = ctx.r3.u32;
@@ -142,7 +142,7 @@ PPC_FUNC(sub_821FE5C0)
         entry = uint32_t(h3::GuestRef<uint32_t>(SlotArray(ctx) + 68)) + (handle & 0xFFFF) * 28;
         entryBefore = EntryBytes(entry);
     }
-    __imp__sub_821FE5C0(ctx, base);
+    h3_game_sub_821FE5C0(ctx, base);
     if (entry)
     {
         // Listener 0: TLS 716 + 272 (position, 3 reals) and the sound
@@ -172,18 +172,18 @@ PPC_FUNC(sub_821FE5C0)
 }
 
 // Looks through the list, and removes what has ended
-PPC_FUNC_IMPL(__imp__sub_821FC268);
+PPC_EXTERN_FUNC(h3_game_sub_821FC268);  // the native behind this hook
 PPC_FUNC(sub_821FC268)
 {
     if (!Enabled())
     {
-        __imp__sub_821FC268(ctx, base);
+        h3_game_sub_821FC268(ctx, base);
         return;
     }
     // The same again: before, the original, after
     uint32_t lr = uint32_t(ctx.lr), arg = ctx.r3.u32;
     std::string before = ArrayState(SlotArray(ctx));
-    __imp__sub_821FC268(ctx, base);
+    h3_game_sub_821FC268(ctx, base);
     std::string after = ArrayState(SlotArray(ctx));
     if (after != before)
         fprintf(stderr, "[sndslot] tick %u sweep %08X lr %08X | %s -> %s\n", GameTick(ctx), arg, lr, before.c_str(), after.c_str());
@@ -192,7 +192,7 @@ PPC_FUNC(sub_821FC268)
 // H3_LOG_CAMERA=1 (debugging): sub_82204940's inputs (r3 user, r4 position,
 // r6 offset, f1 scale; writes TLS 716 + user * 968 + 272, the camera /
 // sound listener position) once per call, as [camera] lines.
-PPC_FUNC_IMPL(__imp__sub_82204940);
+PPC_EXTERN_FUNC(h3_game_sub_82204940);  // the native behind this hook
 PPC_FUNC(sub_82204940)
 {
     static const bool on = h3::EnvFlag("H3_LOG_CAMERA");
@@ -212,18 +212,18 @@ PPC_FUNC(sub_82204940)
         fprintf(stderr, "[camera] tick %u user %u f1 %.9g pos %08X %08X %08X off %08X %08X %08X lr %08X tls204%s\n", GameTick(ctx), ctx.r3.u32,
                 ctx.f1.f64, word(p), word(p + 4), word(p + 8), word(o), word(o + 4), word(o + 8), uint32_t(ctx.lr), shake.c_str());
     }
-    __imp__sub_82204940(ctx, base);
+    h3_game_sub_82204940(ctx, base);
 }
 
 // H3_LOG_CAMERA=1: sub_82205078 (camera step: r5 offset direction, r8
 // distance out, f3 seconds, f1 / f2 limits) before and after.
-PPC_FUNC_IMPL(__imp__sub_82205078);
+PPC_EXTERN_FUNC(h3_game_sub_82205078);  // the native behind this hook
 PPC_FUNC(sub_82205078)
 {
     static const bool on = h3::EnvFlag("H3_LOG_CAMERA");
     if (!on)
     {
-        __imp__sub_82205078(ctx, base);
+        h3_game_sub_82205078(ctx, base);
         return;
     }
     // Reads a word of the game's memory
@@ -234,19 +234,19 @@ PPC_FUNC(sub_82205078)
     snprintf(before, sizeof before, "f1 %.9g f2 %.9g f3 %.9g dir %08X %08X %08X r6 %08X %08X %08X", ctx.f1.f64, ctx.f2.f64, ctx.f3.f64, word(r5),
              word(r5 + 4), word(r5 + 8), word(r6), word(r6 + 4), word(r6 + 8));
     uint32_t tick = GameTick(ctx);
-    __imp__sub_82205078(ctx, base);
+    h3_game_sub_82205078(ctx, base);
     fprintf(stderr, "[camstep] tick %u %s -> dir %08X %08X %08X dist %08X\n", tick, before, word(r5), word(r5 + 4), word(r5 + 8), word(r8));
 }
 
 // H3_LOG_CAMERA=1: sub_82202A50 (moves user r3's camera, TLS 716 + r3 *
 // 968 + 272, by its parent's / shake matrix) camera position before and after.
-PPC_FUNC_IMPL(__imp__sub_82202A50);
+PPC_EXTERN_FUNC(h3_game_sub_82202A50);  // the native behind this hook
 PPC_FUNC(sub_82202A50)
 {
     static const bool on = h3::EnvFlag("H3_LOG_CAMERA");
     if (!on || ctx.r3.s32 < 0)
     {
-        __imp__sub_82202A50(ctx, base);
+        h3_game_sub_82202A50(ctx, base);
         return;
     }
     auto word = [&](uint32_t address) { return uint32_t(h3::GuestRef<uint32_t>(address)); };
@@ -255,7 +255,7 @@ PPC_FUNC(sub_82202A50)
     uint32_t tick = GameTick(ctx), user = ctx.r3.u32;
     char before[64];
     snprintf(before, sizeof before, "%08X %08X %08X", word(camera), word(camera + 4), word(camera + 8));
-    __imp__sub_82202A50(ctx, base);
+    h3_game_sub_82202A50(ctx, base);
     // The parent matrix it may use: TLS 728 + user * 9264 + 48 (+0 flags,
     // +4468 handle, +4472 matrix 52 bytes).
     uint32_t parent = word(uint32_t(word(ctx.r13.u32)) + 728) + user * 9264 + 48;
@@ -274,11 +274,64 @@ PPC_FUNC(sub_82202A50)
 // whose playback ended through sub_821FE5C0). H3_AUDIO_LOCKSTEP: waits for
 // the audio threads to finish what this tick handed them first
 // (apu::WaitForAudioIdle), so playback state reads the same in every replay.
-PPC_FUNC_IMPL(__imp__sub_82126F80);
+// H3_LOG_PLAYED_SOUNDS=1 (debugging, determinism): at the start of each update
+// all sounds that play ([sndplay], 192 bytes each), all sounds that go on and
+// on ([sndloop], 292 bytes) and the hardware channels in use ([sndchan], 36
+// bytes, and the 32 bytes of the voice). The first line that differs between
+// two runs names the sound, and the word in it.
+namespace
+{
+    void LogPlayedSounds(const PPCContext& ctx)
+    {
+        auto word = [](uint32_t address) { return uint32_t(h3::GuestRef<uint32_t>(address)); };
+        auto half = [](uint32_t address) { return uint32_t(h3::GuestRef<uint16_t>(address)); };
+        const uint32_t tick = GameTick(ctx);
+        // One line for one entry: its number and all its words
+        auto line = [&](const char* name, uint32_t index, uint32_t entry, uint32_t bytes)
+        {
+            std::string out;
+            char buffer[16];
+            for (uint32_t i = 0; i < bytes; i += 4)
+            {
+                snprintf(buffer, sizeof buffer, " %08X", word(entry + i));
+                out += buffer;
+            }
+            fprintf(stderr, "[%s] tick %u #%u%s\n", name, tick, index, out.c_str());
+        };
+        // The entries of a table that are in use: their first two bytes aren't 0
+        auto table = [&](const char* name, uint32_t at)
+        {
+            const uint32_t array = word(at);
+            if (array == 0)
+                return;
+            const uint32_t size = word(array + 36), count = word(array + kFirstUnallocated), data = word(array + 68);
+            for (uint32_t i = 0; i < count && i < 1024 && size <= 512; i++)
+                if (half(data + i * size) != 0)
+                    line(name, i, data + i * size, size);
+        };
+        table("sndplay", 0x827D1F0C);
+        table("sndloop", 0x827E3650);
+        const uint32_t channels = word(0x827D1F08);
+        for (uint32_t i = 0; channels != 0 && i < 96; i++)
+        {
+            const uint32_t channel = channels + i * 36, voice = half(channel + 12);
+            if (word(channel) == 0xFFFFFFFF || word(channel) == 0)
+                continue;
+            line("sndchan", i, channel, 36);
+            if (voice < 256)
+                line("sndvoice", voice, 0x829DFD80 + voice * 32, 32);
+        }
+    }
+}
+
+PPC_EXTERN_FUNC(h3_game_sub_82126F80);  // the native behind this hook
 PPC_FUNC(sub_82126F80)
 {
     h3::apu::WaitForAudioIdle();
-    __imp__sub_82126F80(ctx, base);
+    static const bool log = h3::EnvFlag("H3_LOG_PLAYED_SOUNDS");
+    if (log)
+        LogPlayedSounds(ctx);
+    h3_game_sub_82126F80(ctx, base);
 }
 
 // H3_LOG_TIMERS=1 (debugging): counts calls of the game's real-time clocks
@@ -334,12 +387,12 @@ namespace
     }
 }
 
-PPC_FUNC_IMPL(__imp__sub_820F87D8);
+PPC_EXTERN_FUNC(h3_game_sub_820F87D8);  // the native behind this hook
 PPC_FUNC(sub_820F87D8)
 {
     if (!LogSoundStarts())
     {
-        __imp__sub_820F87D8(ctx, base);
+        h3_game_sub_820F87D8(ctx, base);
         return;
     }
     // Who has started it? Follow the stack upwards, up to six functions
@@ -356,7 +409,7 @@ PPC_FUNC(sub_820F87D8)
     }
     uint32_t tick = GameTick(ctx);
     uint32_t request = ctx.r4.u32, reasonOut = ctx.r5.u32;
-    __imp__sub_820F87D8(ctx, base);
+    h3_game_sub_820F87D8(ctx, base);
     fprintf(stderr, "[sndstart] tick %u sound %08X -> %08X lr %08X%s\n", tick, sound, ctx.r3.u32, lr, chain.c_str());
     // Why: the sound's class state (68 bytes) and, once per tick, the sound
     // globals (*0x827D1F10, 660 bytes), as [sndclass] / [sndglobals] lines.
@@ -396,11 +449,11 @@ PPC_FUNC(sub_820F87D8)
     lastTick = tick;
 }
 
-PPC_FUNC_IMPL(__imp__sub_821FA018);
+PPC_EXTERN_FUNC(h3_game_sub_821FA018);  // the native behind this hook
 PPC_FUNC(sub_821FA018)
 {
     uint32_t handle = ctx.r3.u32;
-    __imp__sub_821FA018(ctx, base);
+    h3_game_sub_821FA018(ctx, base);
     if (!LogSoundStarts() || !(ctx.r3.u32 & 0xFF))
         return;
     uint32_t entries = h3::GuestRef<uint32_t>(uint32_t(h3::GuestRef<uint32_t>(0x827E3654u)) + 68);

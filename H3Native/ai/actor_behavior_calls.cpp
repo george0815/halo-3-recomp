@@ -7,10 +7,14 @@
 // recorded calls (H3Native/README.md explains how to read them). Names are ours, not the original symbols ("name
 // unconfirmed"). Each stores in the original's order (missed_stores.h).
 #include "cseries/ppc_float.h"
+#include "game/game_state_layout.h"
 #include "guest_call.h"
 #include "native_helpers.h"
 #include "objects/object_reads.h"
 #include "replace.h"
+#include "types/behavior_names.h"
+#include "types/variables_ai.h"
+#include "types/variables_levels.h"
 
 #include <atomic>
 #include <climits>
@@ -18,48 +22,51 @@
 #include <cstdint>
 #include <optional>
 
-PPC_EXTERN_FUNC(sub_8209B308);  // vector3d_normalize
-PPC_EXTERN_FUNC(sub_8209CA90);  // teams_are_allied
-PPC_EXTERN_FUNC(sub_820AA188);  // ai_task_actor_iterator_new
-PPC_EXTERN_FUNC(sub_820AA338);  // ai_task_actor_iterator_next
-PPC_EXTERN_FUNC(sub_820ADB80);  // actor_has_free_unit
-PPC_EXTERN_FUNC(sub_820ADCF0);  // character_get_general_properties
-PPC_EXTERN_FUNC(sub_820AFAF0);  // prop_reference_get_visibility_record
-PPC_EXTERN_FUNC(sub_820B67E0);  // actor_behavior_choose_child
-PPC_EXTERN_FUNC(sub_820B6938);
-PPC_EXTERN_FUNC(sub_820C49E0);
-PPC_EXTERN_FUNC(sub_820C8898);  // actor_get_morph_form
-PPC_EXTERN_FUNC(sub_820C9B58);  // ai_sector_path_test
-PPC_EXTERN_FUNC(sub_820CB738);  // actor_get_squad_leader_relation
-PPC_EXTERN_FUNC(sub_820FB3F8);  // game_audibility_lookup_new
-PPC_EXTERN_FUNC(sub_820FB4D0);  // game_audibility_rooms_door_bit
-PPC_EXTERN_FUNC(sub_820FB5B0);  // game_audibility_get_room_distance
-PPC_EXTERN_FUNC(sub_823559C8);  // unit_has_active_stimulus
-PPC_EXTERN_FUNC(sub_8250B430);  // actor_request_set
-PPC_EXTERN_FUNC(sub_8250B490);
-PPC_EXTERN_FUNC(sub_8250B640);
-PPC_EXTERN_FUNC(sub_8250B6E8);
-PPC_EXTERN_FUNC(sub_8250B800);  // actor_get_morph_forms
-PPC_EXTERN_FUNC(sub_825123B8);
-PPC_EXTERN_FUNC(sub_82518ED8);  // character_get_morph_properties
-PPC_EXTERN_FUNC(sub_82519CF8);
-PPC_EXTERN_FUNC(sub_8251AE28);  // actor_forget_target_slot
-PPC_EXTERN_FUNC(sub_8251AF98);
-PPC_EXTERN_FUNC(sub_8252A618);
-PPC_EXTERN_FUNC(sub_8254D740);
-PPC_EXTERN_FUNC(sub_8254F7D0);  // actor_set_weapon_raised
-PPC_EXTERN_FUNC(sub_82559FA0);
-PPC_EXTERN_FUNC(sub_8255A1B8);  // actor_set_conversation_target
-PPC_EXTERN_FUNC(sub_825622D8);  // actor_recent_values_reset
-PPC_EXTERN_FUNC(sub_82564B68);  // actor_prop_raise_awareness
-PPC_EXTERN_FUNC(sub_825722D0);  // actor_perceived_target_priority_get
-PPC_EXTERN_FUNC(sub_8258E5C0);  // memset
+H3_GAME_FUNCTION(8209B308, vector3d_normalize);
+H3_GAME_FUNCTION(8209CA90, teams_are_allied);
+H3_GAME_FUNCTION(820AA188, ai_task_actor_iterator_new);
+H3_GAME_FUNCTION(820AA338, ai_task_actor_iterator_next);
+H3_GAME_FUNCTION(820ADB80, actor_has_free_unit);
+H3_GAME_FUNCTION(820ADCF0, character_get_general_properties);
+H3_GAME_FUNCTION(820AFAF0, prop_reference_get_visibility_record);
+H3_GAME_FUNCTION(820B67E0, actor_behavior_choose_child);
+H3_GAME_FUNCTION(820B6938, actor_choose_next_behavior);
+H3_GAME_FUNCTION(820C49E0, behavior_melee_charge_wants);
+H3_GAME_FUNCTION(820C8898, actor_get_morph_form);
+H3_GAME_FUNCTION(820C9B58, ai_sector_path_test);
+H3_GAME_FUNCTION(820CB738, actor_get_squad_leader_relation);
+H3_GAME_FUNCTION(820FB3F8, game_audibility_lookup_new);
+H3_GAME_FUNCTION(820FB4D0, game_audibility_rooms_door_bit);
+H3_GAME_FUNCTION(820FB5B0, game_audibility_get_room_distance);
+H3_GAME_FUNCTION(823559C8, unit_has_active_stimulus);
+H3_GAME_FUNCTION(8250B430, actor_request_morph);  // actor_request_set
+H3_GAME_FUNCTION(8250B490, actor_change_form);
+H3_GAME_FUNCTION(8250B640, actor_task_has_setting);
+H3_GAME_FUNCTION(8250B6E8, actor_may_change_form);
+H3_GAME_FUNCTION(8250B800, actor_get_morph_forms);
+H3_GAME_FUNCTION(825123B8, actor_find_nearest_player);
+H3_GAME_FUNCTION(82518ED8, character_get_morph_properties);
+H3_GAME_FUNCTION(82519CF8, actor_entered_vehicle);
+H3_GAME_FUNCTION(8251AE28, actor_forget_target_slot);
+H3_GAME_FUNCTION(8251AF98, actor_give_up_seat);
+H3_GAME_FUNCTION(8252A618, behavior_choose_from_list);
+H3_GAME_FUNCTION(8254D740, squad_wake_up);
+H3_GAME_FUNCTION(8254F7D0, actor_set_weapon_raised);
+H3_GAME_FUNCTION(82559FA0, actor_leave_moving_cover);
+H3_GAME_FUNCTION(8255A1B8, actor_set_conversation_target);
+H3_GAME_FUNCTION(825622D8, actor_recent_values_reset);
+H3_GAME_FUNCTION(82564B68, actor_prop_raise_awareness);
+H3_GAME_FUNCTION(825722D0, actor_perceived_target_priority_get);
+H3_GAME_FUNCTION(8258E5C0, memory_fill);  // memset
 
 namespace
 {
     using namespace h3::native::helpers;
+    using namespace h3::native::vars;
     namespace objects = h3::native::objects;
+    namespace tls = h3::native::game::tls;  // the list of each thread: where the parts of the game's state are
     namespace ppc = h3::native::cseries::ppc;
+    namespace behaviors = h3::native::behaviors;
     using h3::native::Call;
     using h3::native::GuestFrame;
 
@@ -69,7 +76,7 @@ namespace
     // An object's entry in the object table (16 bytes): +0 its salt, +3 its type, +12 where its data is
     uint32_t Header(const PPCContext& ctx, uint32_t object)
     {
-        return Load32(objects::TlsSlot(ctx, 168) + 68) + ((object << 4) & 0x000FFFF0);
+        return Load32(objects::TlsSlot(ctx, tls::kObjects) + 68) + ((object << 4) & 0x000FFFF0);
     }
 
     // An object's data from its handle (the same as ObjectOf).
@@ -83,12 +90,12 @@ namespace
 H3_REPLACE_INT(82536B40, behavior_idle_begin, {
     uint32_t actor = ctx.r3.u32;
     GuestFrame frame(ctx, base, 16);
-    uint32_t data = Load32(objects::TlsSlot(ctx, 92) + 68) + (actor & 0xFFFF) * 2700;
+    uint32_t data = Load32(objects::TlsSlot(ctx, tls::kActors) + 68) + (actor & 0xFFFF) * 2700;
     // An actor without a body has no weapon to raise
     uint32_t unit = Load32(data + 20);
     Store16(data + 768, 3);
     if (unit != kNone)
-        Call(ctx, base, sub_8254F7D0, actor, 1u, 0u);
+        Call(ctx, base, actor_set_weapon_raised, actor, 1u, 0u);
     return 1;
 })
 
@@ -99,12 +106,12 @@ H3_REPLACE_INT(82536B40, behavior_idle_begin, {
 H3_REPLACE_INT(8252E2A0, actor_set_stance_4, {
     uint32_t actor = ctx.r3.u32;
     GuestFrame frame(ctx, base, 16);
-    uint32_t data = Load32(objects::TlsSlot(ctx, 92) + 68) + (actor & 0xFFFF) * 2700;
+    uint32_t data = Load32(objects::TlsSlot(ctx, tls::kActors) + 68) + (actor & 0xFFFF) * 2700;
     // An actor without a body has no weapon to lower
     uint32_t unit = Load32(data + 20);
     Store16(data + 768, 4);
     if (unit != kNone)
-        Call(ctx, base, sub_8254F7D0, actor, 0u, 0u);
+        Call(ctx, base, actor_set_weapon_raised, actor, 0u, 0u);
     return 1;
 })
 
@@ -115,7 +122,7 @@ H3_REPLACE_INT(8252E2A0, actor_set_stance_4, {
 H3_REPLACE_INT(8253CB68, behavior_self_preservation_begin, {
     uint32_t actor = ctx.r3.u32, state = ctx.r4.u32;
     GuestFrame frame(ctx, base, 32);
-    uint32_t data = Load32(objects::TlsSlot(ctx, 92) + 68) + (actor & 0xFFFF) * 2700;
+    uint32_t data = Load32(objects::TlsSlot(ctx, tls::kActors) + 68) + (actor & 0xFFFF) * 2700;
     // Refused
     if (Load8(data + 834) != 0)
         return 0;
@@ -124,10 +131,10 @@ H3_REPLACE_INT(8253CB68, behavior_self_preservation_begin, {
     Store8(data + 831, 0);
     Store16(data + 768, 4);
     if (unit != kNone)
-        Call(ctx, base, sub_8254F7D0, actor, 0u, 0u);
+        Call(ctx, base, actor_set_weapon_raised, actor, 0u, 0u);
     // Tell the behaviour that this is done
     Store8(state + 36, 1);
-    Call(ctx, base, sub_825622D8, actor, 0u);
+    Call(ctx, base, actor_recent_values_reset, actor);
     return 1;
 })
 
@@ -137,45 +144,46 @@ H3_REPLACE_INT(8253CB68, behavior_self_preservation_begin, {
 // (name from the game's own list of behaviors: "retreat")
 H3_REPLACE_INT(8253AB00, behavior_retreat_decide, {
     // Actors are 2700 bytes each
-    uint32_t actors = Load32(objects::TlsSlot(ctx, 92) + 68), data = (ctx.r3.u32 & 0xFFFF) * 2700 + actors;
+    uint32_t actors = Load32(objects::TlsSlot(ctx, tls::kActors) + 68), data = (ctx.r3.u32 & 0xFFFF) * 2700 + actors;
     Store16(data + 768, 5);
     Store8(data + 1630, 1);
     ctx.r8.u64 = 5;  // the registers the original leaves for the callee
     ctx.r9.u64 = 1;
     ctx.r10.u64 = actors;
     ctx.r11.u64 = data;
-    Call(ctx, base, sub_820B67E0);
+    Call(ctx, base, actor_behavior_choose_child);
     return ctx.r3.u32;
 })
 
-// Gives an actor a new target to shoot at, or none.
-// Letting go of the old target clears the actor's entry in it (actor_forget_target_slot) and its part in a
-// conversation about it.
-//   In:  r3 actor handle; r4 target or NONE; r5 whether to start sooner
-//   Out: actor +1360 = the target, +1378 = when it may start: one second from now, or half a second, in ticks
+// Gives an actor a vehicle that it should get into, or none.
+// Letting go of the old one clears the actor's name from the seat there (vehicle_seat_get_next_user reads it) and its
+// part in a conversation about it.
+//   In:  r3 actor handle; r4 vehicle or NONE; r5 whether it was ordered to: then it starts sooner
+//   Out: actor +1360 = the vehicle, +1376 = how far it has come (1 = just begun, 3 = it goes to its seat, more = it
+//        sits there), +1378 = when it may start: one second from now, or half a second, in ticks
 // (name unconfirmed)
-H3_REPLACE_INT(8251A030, actor_set_firing_target, {
-    uint32_t actor = ctx.r3.u32, target = ctx.r4.u32;
+H3_REPLACE_INT(8251A030, actor_set_vehicle_to_enter, {
+    uint32_t actor = ctx.r3.u32, vehicle = ctx.r4.u32;
     bool quick = (ctx.r5.u32 & 0xFF) != 0;
     GuestFrame frame(ctx, base, 112);
-    // It is the target already
-    uint32_t data = TlsElement(ctx, 92, actor, 2700), old = Load32(data + 1360);
-    if (target == old)
+    // It is on its way to that one already
+    uint32_t data = TlsElement(ctx, tls::kActors, actor, 2700), old = Load32(data + 1360);
+    if (vehicle == old)
         return actor;
     constexpr uint32_t kOne = 0x820221FC, kQuick = 0x82022DC0;  // 1.0; 0.5
-    // Let go of the old one: its entry in the target...
-    uint32_t oldIndex = Load32(data + 1364), oldPart = Load16(data + 1374);
-    uint32_t result = Call(ctx, base, sub_8251AE28, actor);
+    // Let go of the old one: +1364 which part of the vehicle, +1374 which seat of that
+    uint32_t oldPart = Load32(data + 1364), oldSeat = Load16(data + 1374);
+    uint32_t result = Call(ctx, base, actor_forget_target_slot, actor);
     // ... and what the actor was saying about it
     if (Load32(data + 1456) == Load32(data + 1360))
-        result = Call(ctx, base, sub_8255A1B8, actor, kNone);
+        result = Call(ctx, base, actor_set_conversation_target, actor, kNone);
     // Then store the new one, with everything about the old one cleared
-    uint32_t global = objects::TlsSlot(ctx, 188);
+    uint32_t global = objects::TlsSlot(ctx, tls::kGameTimeGlobals);
     Store16(data + 1384, 0);
     int32_t time = int16_t(Load16(global + 4));
     Store32(data + 1364, kNone);
     Store16(data + 1374, 0xFFFF);
-    Store32(data + 1360, target);
+    Store32(data + 1360, vehicle);
     Store16(data + 1372, 0);
     {
         ppc::FlushModeOff flushModeOff(ctx);
@@ -190,16 +198,16 @@ H3_REPLACE_INT(8251A030, actor_set_firing_target, {
     }
     if (quick)
         Store16(data + 1372, 4);
-    // A new target: begin at step 1
-    if (target != kNone)
+    // A new vehicle: begin at step 1
+    if (vehicle != kNone)
     {
         Store16(data + 1382, 0);
         Store16(data + 1376, 1);
         return result;
     }
-    // No target any more. If it was under way with the old one, finish that properly
+    // No vehicle any more. If it was under way with the old one, finish that properly
     if (Short(data + 1376) >= 2)
-        result = Call(ctx, base, sub_82519CF8, actor, old, oldIndex, oldPart);
+        result = Call(ctx, base, actor_entered_vehicle, actor, old, oldPart, oldSeat);
     Store16(data + 1376, 0);
     return result;
 })
@@ -215,11 +223,11 @@ H3_REPLACE_INT(82512E60, actor_set_firing_target_slot, {
         return actor;
     GuestFrame frame(ctx, base, 16);
     // Command scripts are 392 bytes each
-    uint32_t slot = Load32(objects::TlsSlot(ctx, 148) + 68) + (handle & 0xFFFF) * 392;
+    uint32_t slot = Load32(objects::TlsSlot(ctx, tls::kCommandScripts) + 68) + (handle & 0xFFFF) * 392;
     if ((ctx.r5.u32 & 0xFF) != 0)
     {
         // Shoot: let sub_825123B8 pick at what
-        uint32_t target = Call(ctx, base, sub_825123B8, actor, handle, ctx.r5.u32);
+        uint32_t target = Call(ctx, base, actor_find_nearest_player, actor);
         if (target != kNone)
         {
             Store32(slot + 296, target);
@@ -248,7 +256,7 @@ H3_REPLACE_INT(8252A740, behavior_scarab_search_decide, {
     auto at = [&](uint32_t offset) { return frame.Address(offset - 80); };
     Store16(at(98), 0);
     Store16(at(96), 0xFFFF);
-    uint32_t data = TlsElement(ctx, 92, actor, 2700);
+    uint32_t data = TlsElement(ctx, tls::kActors, actor, 2700);
     // There are 8 groups; a list at +628 (314 * 2) says where each one is
     int32_t index = int16_t(slot);
     if (index < 0 || index >= 8)
@@ -260,24 +268,24 @@ H3_REPLACE_INT(8252A740, behavior_scarab_search_decide, {
     uint32_t step = Load16(move + 2);
     // First ask the present behaviour. -3 means stop altogether, -1 "nothing more to do", anything else is the
     // answer
-    uint32_t result = Call(ctx, base, sub_820B6938, actor, slot, r5, at(100));
+    uint32_t result = Call(ctx, base, actor_choose_next_behavior, actor, slot, r5, at(100));
     int32_t answer = int16_t(result);
     if (answer == -3)
         return kNone;
     if (answer != -1)
         return result;
-    constexpr uint32_t kLists = 0x8289CE70, kSteps = 0x82897E70;
     // The list for this kind of group (25 entries each) and this type of actor: where it begins and how long it is
     uint32_t row = uint32_t((Short(data + 4) + Short(move) * 25) * 4);
-    uint32_t steps = kSteps + uint32_t(Short(kLists + row) << 2);
-    int32_t count = int8_t(Load8(kLists + 2 + row)), current = int16_t(step);
+    uint32_t steps = kAllBehaviorChildren + uint32_t(Short(kBehaviorChildLists + row) << 2);
+    int32_t count = int8_t(Load8(kBehaviorChildLists + 2 + row)), current = int16_t(step);
     // That was the last one
     if (current >= count - 1)
         return result;
     // Try the ones after it
     int32_t next = current == -1 ? 0 : current + 1;
     Store32(at(84), at(96));
-    result = Call(ctx, base, sub_8252A618, actor, steps, uint32_t(int32_t(int16_t(next))), uint32_t(count), move, r5, kNone, at(98));
+    result = Call(ctx, base, behavior_choose_from_list, actor, steps, uint32_t(int32_t(int16_t(next))), uint32_t(count), move, r5, kNone,
+        at(98));
     // Remember which one it is now
     if (int16_t(result) != -1)
         Store16(move + 2, Load16(at(96)));
@@ -285,7 +293,7 @@ H3_REPLACE_INT(8252A740, behavior_scarab_search_decide, {
 })
 
 // Tells whether a squad has a moving member whose rank is below what its task asks for.
-// Only asked by an actor whose relation to the squad's leader is 3 (sub_820CB738).
+// Only asked by an actor whose relation to the squad's leader is 3 (actor_get_squad_leader_relation).
 //   In:  r3 actor handle
 //   Out: r3 = 1 when another member's rank (its character's +6) is under the task's (+8 of its record)
 // (name unconfirmed)
@@ -294,21 +302,21 @@ H3_REPLACE_INT(82501738, actor_squad_has_low_rank_member, {
     GuestFrame frame(ctx, base, 80);
     uint32_t iterator = frame.Address(0);
     // Only for the squad's leader
-    if (int16_t(Call(ctx, base, sub_820CB738, actor)) != 3)
+    if (int16_t(Call(ctx, base, actor_get_squad_leader_relation, actor)) != 3)
         return 0;
     // Go from the actor to its squad, and from there to the objective and the task it has
-    uint32_t actors = Load32(objects::TlsSlot(ctx, 92) + 68);
+    uint32_t actors = Load32(objects::TlsSlot(ctx, tls::kActors) + 68);
     uint32_t data = actors + (actor & 0xFFFF) * 2700;
-    uint32_t squads = Load32(objects::TlsSlot(ctx, 132) + 68), places = objects::TlsSlot(ctx, 732);
-    uint32_t groups = Load32(objects::TlsSlot(ctx, 368) + 68);
+    uint32_t squads = Load32(objects::TlsSlot(ctx, tls::kSquads) + 68), places = objects::TlsSlot(ctx, tls::kTaskRecords);
+    uint32_t groups = Load32(objects::TlsSlot(ctx, tls::kObjectives) + 68);
     uint32_t squad = (Load32(data + 48) & 0xFFFF) * 176 + squads;
     uint32_t group = Load16(squad + 96), member = Load16(squad + 98);
     // The task's record has the rank it asks for. All tasks are in one list; the objective says where its own begin
     int32_t place = int16_t(Load16(groups + group * 10 + 2) + member);
     int32_t rank = int16_t(Load16(places + uint32_t(place * 56) + 8));
     // Go through everyone who has the same task
-    Call(ctx, base, sub_820AA188, group, member, iterator);
-    while (Call(ctx, base, sub_820AA338, iterator) != 0)
+    Call(ctx, base, ai_task_actor_iterator_new, group, member, iterator);
+    while (Call(ctx, base, ai_task_actor_iterator_next, iterator) != 0)
     {
         double zero = Real(0x8202251C);  // 0.0
         uint32_t other = Load32(iterator);
@@ -317,7 +325,7 @@ H3_REPLACE_INT(82501738, actor_squad_has_low_rank_member, {
             continue;
         uint32_t otherData = (other & 0xFFFF) * 2700 + actors, theirs = 0;
         // The rank is in the character's tag
-        uint32_t info = Call(ctx, base, sub_820ADCF0, Load32(otherData + 92));
+        uint32_t info = Call(ctx, base, character_get_general_properties, Load32(otherData + 92));
         if (info != 0)
             theirs = Load16(info + 6);
         uint32_t unit = Load32(otherData + 20);
@@ -343,14 +351,21 @@ H3_REPLACE_INT(82501738, actor_squad_has_low_rank_member, {
 H3_REPLACE_INT(82500580, actor_set_team, {
     uint32_t actor = ctx.r3.u32, team = ctx.r4.u32;
     GuestFrame frame(ctx, base, 32);
-    uint32_t data = TlsElement(ctx, 92, actor, 2700);
+    uint32_t data = TlsElement(ctx, tls::kActors, actor, 2700);
     // +7 says whether it controls a swarm (many small creatures) instead of one unit
     uint32_t swarm = Load8(data + 7), old = Load16(data + 32);
     Store16(data + 32, team);
-    if (swarm != 0)
+    if (swarm == 0)
+    {
+        // Just one unit
+        uint32_t unit = Load32(data + 20);
+        if (unit != kNone)
+            Store32(Data(ctx, unit) + 376, uint32_t(int32_t(int16_t(team))));
+    }
+    else
     {
         // Go through all creatures of the swarm
-        uint32_t group = Load32(objects::TlsSlot(ctx, 292) + 68) + (Load32(data + 24) & 0xFFFF) * 52;
+        uint32_t group = Load32(objects::TlsSlot(ctx, tls::kSwarms) + 68) + (Load32(data + 24) & 0xFFFF) * 52;
         for (uint32_t member = Load32(group + 24); member != kNone;)
         {
             uint32_t memberData = Data(ctx, member);
@@ -364,13 +379,6 @@ H3_REPLACE_INT(82500580, actor_set_team, {
             member = Load32(link + 12);
         }
     }
-    else
-    {
-        // Just one unit
-        uint32_t unit = Load32(data + 20);
-        if (unit != kNone)
-            Store32(Data(ctx, unit) + 376, uint32_t(int32_t(int16_t(team))));
-    }
     // Without a target there is nothing to look at again
     if (Load32(data + 1360) == kNone)
         return actor;
@@ -382,17 +390,17 @@ H3_REPLACE_INT(82500580, actor_set_team, {
     bool friendlyNow = true, friendlyWas = true;
     if (now != 1)
     {
-        result = Call(ctx, base, sub_8209CA90, uint32_t(now), 1u);
+        result = Call(ctx, base, teams_are_allied, uint32_t(now), 1u);
         friendlyNow = True(result);
     }
     if (was != 1)
     {
-        result = Call(ctx, base, sub_8209CA90, uint32_t(was), 1u);
+        result = Call(ctx, base, teams_are_allied, uint32_t(was), 1u);
         friendlyWas = True(result);
     }
     // It has changed sides
     if (friendlyNow != friendlyWas)
-        result = Call(ctx, base, sub_8251AF98, actor);
+        return Call(ctx, base, actor_give_up_seat, actor);
     return result;
 })
 
@@ -405,28 +413,28 @@ H3_REPLACE_INT(82500580, actor_set_team, {
 H3_REPLACE_INT(825006F0, actor_set_active, {
     uint32_t actor = ctx.r3.u32, on = ctx.r4.u32 & 0xFF;
     GuestFrame frame(ctx, base, 32);
-    uint32_t data = TlsElement(ctx, 92, actor, 2700);
+    uint32_t data = TlsElement(ctx, tls::kActors, actor, 2700);
     // Nothing changes
     if (Load8(data + 9) == on)
         return 1;
     if (on != 0)
     {
         // Waking up needs a unit that is free
-        if (!True(Call(ctx, base, sub_820ADB80, actor, data)))
+        if (!True(Call(ctx, base, actor_has_free_unit, actor)))
             return 0;
         // Note when it first woke up
         uint32_t started = Load32(data + 72);
         Store8(data + 9, 1);
         if (started == kNone)
-            Store32(data + 72, Load32(objects::TlsSlot(ctx, 188) + 12));
+            Store32(data + 72, Load32(objects::TlsSlot(ctx, tls::kGameTimeGlobals) + 12));
         // One more actor is awake
-        uint32_t counts = objects::TlsSlot(ctx, 112);
+        uint32_t counts = objects::TlsSlot(ctx, tls::kAiGlobals);
         Store16(counts + 1010, Load16(counts + 1010) + 1);
         // Wake its clump (group of actors) as well
         uint32_t position = Load32(data + 108);
         if (position != kNone)
         {
-            uint32_t entry = Load32(objects::TlsSlot(ctx, 160) + 68) + (position & 0xFFFF) * 264;
+            uint32_t entry = Load32(objects::TlsSlot(ctx, tls::kClumps) + 68) + (position & 0xFFFF) * 264;
             if (Load8(entry + 36) == 0)
             {
                 Store8(entry + 36, 1);
@@ -435,18 +443,18 @@ H3_REPLACE_INT(825006F0, actor_set_active, {
         }
         // And its squad, unless flag 0x80 says otherwise
         uint32_t squad = Load32(data + 48);
-        if (squad != kNone && (Load16(Load32(objects::TlsSlot(ctx, 132) + 68) + (squad & 0xFFFF) * 176 + 2) & 0x80) == 0)
-            Call(ctx, base, sub_8254D740, squad);
+        if (squad != kNone && (Load16(Load32(objects::TlsSlot(ctx, tls::kSquads) + 68) + (squad & 0xFFFF) * 176 + 2) & 0x80) == 0)
+            Call(ctx, base, squad_wake_up, squad);
         return 1;
     }
     // Going to sleep: note when, and end what it was doing
     uint32_t task = Load32(data + 1452);
     Store8(data + 9, 0);
-    Store32(data + 76, Load32(objects::TlsSlot(ctx, 188) + 12));
+    Store32(data + 76, Load32(objects::TlsSlot(ctx, tls::kGameTimeGlobals) + 12));
     if (task != kNone)
-        Call(ctx, base, sub_82559FA0, actor);
+        Call(ctx, base, actor_leave_moving_cover, actor);
     // One fewer is awake
-    uint32_t counts = objects::TlsSlot(ctx, 112);
+    uint32_t counts = objects::TlsSlot(ctx, tls::kAiGlobals);
     Store16(counts + 1010, Load16(counts + 1010) - 1);
     return 1;
 })
@@ -460,19 +468,19 @@ H3_REPLACE_INT(82572418, behavior_stealth_stalk_check, {
     GuestFrame frame(ctx, base, 32);
     // Set r7 by hand: the original sets it before this call, and returns what is left in it
     ctx.r7.u64 = kNone;
-    Call(ctx, base, sub_825722D0);
+    Call(ctx, base, actor_perceived_target_priority_get);
     // It can't sneak any more
     if (int16_t(ctx.r3.u32) == 0)
         return ctx.r7.u32;
-    uint32_t data = TlsElement(ctx, 92, actor, 2700);
+    uint32_t data = TlsElement(ctx, tls::kActors, actor, 2700);
     // What the character's tag says about changing form, and what the actor knows about its target
-    uint32_t role = Call(ctx, base, sub_82518ED8, Load32(data + 92));
-    uint32_t entry = Load32(objects::TlsSlot(ctx, 104) + 68) + (Load32(data + 1196) & 0xFFFF) * 60;
+    uint32_t role = Call(ctx, base, character_get_morph_properties, Load32(data + 92));
+    uint32_t entry = Load32(objects::TlsSlot(ctx, tls::kPropReferences) + 68) + (Load32(data + 1196) & 0xFFFF) * 60;
     // What the actor itself remembers about the target (256 bytes each; what we need starts at +116)
     uint32_t target = 0, handle = Load32(entry + 20);
     if (handle != kNone)
     {
-        uint32_t element = Load32(objects::TlsSlot(ctx, 360) + 68) + ((handle & 0xFFFF) << 8);
+        uint32_t element = Load32(objects::TlsSlot(ctx, tls::kTrackings) + 68) + ((handle & 0xFFFF) << 8);
         if (element != 0)
             target = element + 116;
     }
@@ -481,9 +489,9 @@ H3_REPLACE_INT(82572418, behavior_stealth_stalk_check, {
     bool nearEnough = kindOf >= 1 && kindOf <= 2 && Load8(data + 822) != 0 && Real(entry + 52) < Real(role + 188) &&
                 Short(target + 2) >= 6 && int8_t(Load8(target + 52)) >= 3 && Real(target + 64) < Real(0x82022510);  // 0.8
     // And would it hit the enemy now (behavior_melee_charge_wants)? Then let it
-    if (nearEnough && int16_t(Call(ctx, base, sub_820C49E0, actor, 0u, 0u)) > 0)
-        return kNone;
-    return 0xFFFFFFFE;
+    if (nearEnough && int16_t(Call(ctx, base, behavior_melee_charge_wants, actor)) > 0)
+        return behaviors::kIsOver;
+    return behaviors::kGoOn;
 })
 
 // Has a flood creature that shoots change its form when its enemy comes nearer than its character's limit (+200).
@@ -494,13 +502,13 @@ H3_REPLACE_INT(82572418, behavior_stealth_stalk_check, {
 H3_REPLACE_INT(82573278, impulse_ranged_proximity_morph, {
     uint32_t actor = ctx.r3.u32;
     GuestFrame frame(ctx, base, 48);
-    uint32_t data = TlsElement(ctx, 92, actor, 2700), character = Load32(data + 92);
+    uint32_t data = TlsElement(ctx, tls::kActors, actor, 2700), character = Load32(data + 92);
     // What the character's tag says about changing form; most characters can't
-    uint32_t forms = Call(ctx, base, sub_82518ED8, character);
+    uint32_t forms = Call(ctx, base, character_get_morph_properties, character);
     if (forms == 0)
         return kNone;
     // It is in the middle of something
-    if (True(Call(ctx, base, sub_823559C8, Load32(data + 20))))
+    if (True(Call(ctx, base, unit_has_active_stimulus, Load32(data + 20))))
         return kNone;
     // Without a target there is no distance
     uint32_t handle = Load32(data + 1196);
@@ -508,37 +516,39 @@ H3_REPLACE_INT(82573278, impulse_ranged_proximity_morph, {
         return kNone;
     // The limit from the tag, or 2 when that isn't filled in
     double limit = Real(forms + 200);
-    uint32_t entry = Load32(objects::TlsSlot(ctx, 104) + 68) + (handle & 0xFFFF) * 60;
+    uint32_t entry = Load32(objects::TlsSlot(ctx, tls::kPropReferences) + 68) + (handle & 0xFFFF) * 60;
     constexpr uint32_t kBase = 0x820242D8;  // 2.0
     if (!(limit > Real(kBase - 7612)))
         limit = Real(kBase);
     // Too far away
-    if (Real(entry + 52) >= limit)
+    if (!(Real(entry + 52) < limit))
         return kNone;
     // May it take form 1? Or else form 2?
     uint32_t form;
-    if (True(Call(ctx, base, sub_8250B6E8, actor, 0u, 1u)))
+    if (True(Call(ctx, base, actor_may_change_form, actor, 0u, 1u)))
         form = 1;
-    else if (True(Call(ctx, base, sub_8250B6E8, actor, 0u, 2u)))
-        form = 2;
     else
-        return kNone;
+    {
+        if (!True(Call(ctx, base, actor_may_change_form, actor, 0u, 2u)))
+            return kNone;
+        form = 2;
+    }
     // It has that form already
     if (Load32(forms + form * 16 + 12) == character)
         return kNone;
     // Start the change
-    if (!True(Call(ctx, base, sub_8250B490, actor, form, form == 1 ? 1u : 0u, 0u)))
+    if (!True(Call(ctx, base, actor_change_form, actor, form, form == 1 ? 1u : 0u, 0u)))
         return kNone;
     if (form == 1)
         return kNone;
-    if (True(Call(ctx, base, sub_8250B640, actor, 1u)))
+    if (True(Call(ctx, base, actor_task_has_setting, actor, 1u)))
         return kNone;
     // sub_8250B430 also uses r4, so set the other registers by hand and leave that one alone
     ctx.r3.u64 = actor;  // r4 as sub_8250B640 left it, as in the original
     ctx.r5.u64 = 1;
     ctx.r6.u64 = 0;
     ctx.r7.u64 = 0;
-    Call(ctx, base, sub_8250B430);
+    Call(ctx, base, actor_request_morph);
     return kNone;
 })
 
@@ -550,9 +560,9 @@ H3_REPLACE_INT(82573278, impulse_ranged_proximity_morph, {
 H3_REPLACE_INT(8250C148, impulse_group_morph, {
     uint32_t actor = ctx.r3.u32;
     GuestFrame frame(ctx, base, 96);
-    uint32_t actors = Load32(objects::TlsSlot(ctx, 92) + 68), data = actors + (actor & 0xFFFF) * 2700;
+    uint32_t actors = Load32(objects::TlsSlot(ctx, tls::kActors) + 68), data = actors + (actor & 0xFFFF) * 2700;
     // What the character's tag says about changing form; most characters can't
-    uint32_t vehicle = Call(ctx, base, sub_82518ED8, Load32(data + 92));
+    uint32_t vehicle = Call(ctx, base, character_get_morph_properties, Load32(data + 92));
     if (vehicle == 0)
         return kNone;
     // Its clump (group of actors)
@@ -560,8 +570,8 @@ H3_REPLACE_INT(8250C148, impulse_group_morph, {
     if (position == kNone)
         return kNone;
     // The form it has now
-    int32_t own = int16_t(Call(ctx, base, sub_820C8898, actor));
-    uint32_t entry = Load32(objects::TlsSlot(ctx, 160) + 68) + (position & 0xFFFF) * 264;
+    int32_t own = int16_t(Call(ctx, base, actor_get_morph_form, actor));
+    uint32_t entry = Load32(objects::TlsSlot(ctx, tls::kClumps) + 68) + (position & 0xFFFF) * 264;
     int32_t chosen = -1;
     // Go through the actors of the clump
     for (uint32_t next = Load32(entry + 32); next != kNone;)
@@ -577,13 +587,13 @@ H3_REPLACE_INT(8250C148, impulse_group_morph, {
             double sum = Single(dy * dy + Single(dx * dx + Single(dz * dz)));
             distance = Single(std::sqrt(sum));
         }
-        if (distance >= Real(vehicle + 224))
+        if (!(distance < Real(vehicle + 224)))  // so that "not a number" counts as too far, as on the console
             continue;
         // Ask for its forms; the answers go to the stack
         Store32(frame.Address(8), kNone);
         Store32(frame.Address(4), kNone);
         Store8(frame.Address(0), 0);
-        if (!True(Call(ctx, base, sub_8250B800, current, frame.Address(8), frame.Address(4), frame.Address(0))))
+        if (!True(Call(ctx, base, actor_get_morph_forms, current, frame.Address(8), frame.Address(4), frame.Address(0))))
             continue;
         if (Load8(frame.Address(0)) == 0)
             continue;
@@ -592,7 +602,7 @@ H3_REPLACE_INT(8250C148, impulse_group_morph, {
         if (seat == kNone || int32_t(seat) == own || seat == 2)
             continue;
         // And only if we may
-        if (!True(Call(ctx, base, sub_8250B6E8, actor, 0u, seat)))
+        if (!True(Call(ctx, base, actor_may_change_form, actor, 0u, seat)))
             continue;
         chosen = int16_t(seat);
         break;
@@ -600,7 +610,7 @@ H3_REPLACE_INT(8250C148, impulse_group_morph, {
     if (chosen == -1)
         return kNone;
     // Start the change
-    Call(ctx, base, sub_8250B490, actor, uint32_t(chosen), 1u, 0u);
+    Call(ctx, base, actor_change_form, actor, uint32_t(chosen), 1u, 0u);
     return kNone;
 })
 
@@ -615,7 +625,7 @@ H3_REPLACE_INT(82553698, actor_prop_acknowledge, {
         return actor;
     GuestFrame frame(ctx, base, 16);
     // Find what the actor knows about it
-    uint32_t entry = Call(ctx, base, sub_820AFAF0, seat);
+    uint32_t entry = Call(ctx, base, prop_reference_get_visibility_record, seat);
     if (entry == 0)
         return 0;
     // Turn on flag 16, and 32 as well for kind 3
@@ -626,7 +636,7 @@ H3_REPLACE_INT(82553698, actor_prop_acknowledge, {
     // Each kind of reaction has a number for what caused it
     uint32_t mode = kind == 1 ? 25u : kind == 2 ? 24u : kind == 3 ? 27u : kNone;
     ctx.f1.f64 = Real(0x820221FC);  // 1.0
-    return Call(ctx, base, sub_82564B68, actor, seat, 4u, mode);
+    return Call(ctx, base, actor_prop_raise_awareness, actor, seat, 4u, mode);
 })
 
 // Finds every cluster (a small area of the level) from which sound can reach one cluster.
@@ -636,19 +646,19 @@ H3_REPLACE_INT(82553698, actor_prop_acknowledge, {
 // (name unconfirmed)
 H3_REPLACE_INT(8251B9D8, clusters_in_earshot_get, {
     uint32_t team = ctx.r3.u32;
-    uint32_t table = objects::TlsSlot(ctx, 112);
+    uint32_t table = objects::TlsSlot(ctx, tls::kAiGlobals);
     // The same cluster as last time: the answer is still there
     if (int16_t(team) == Short(table + 1148))
         return table + 1152;
     // Set up a lookup on the stack
     GuestFrame frame(ctx, base, 256);
     uint32_t key = frame.Address(0), state = frame.Address(16);
-    Call(ctx, base, sub_820FB3F8, state, Load32(0x8274B794), Load32(0x8274B79C));
+    Call(ctx, base, game_audibility_lookup_new, state, Load32(kScenarioTagNumber), Load32(kZoneSet));
     // Which parts (BSPs) of the map are loaded: one bit each
-    uint32_t active = Load32(0x828A1ECC);  // which parts of the level are loaded: a bit for each
-    uint32_t types = Load32(0x827CFF08);  // the level's definition (the "scenario")
+    uint32_t active = Load32(kActiveParts);  // which parts of the level are loaded: a bit for each
+    uint32_t types = Load32(kScenario);  // the level's definition (the "scenario")
     // Start with an empty set
-    Call(ctx, base, sub_8258E5C0, table + 1152, 0u, 512u);
+    Call(ctx, base, memory_fill, table + 1152, 0u, 512u);
     double limit = Real(0x8202A318);  // 40.0
     // Go through all parts that are loaded
     for (int32_t i = 0; i < int32_t(Load32(types + 20)); ++i)
@@ -665,11 +675,11 @@ H3_REPLACE_INT(8251B9D8, clusters_in_earshot_get, {
         for (uint32_t marker = 0;;)
         {
             // Is there a closed door in between?
-            if (!True(Call(ctx, base, sub_820FB4D0, state, team, uint32_t(Load16(key)))))
+            if (!True(Call(ctx, base, game_audibility_rooms_door_bit, state, team, uint32_t(Load16(key)))))
             {
                 // How far does the sound have to go? (r4 and r5 are still right from the call before)
                 ctx.r3.u64 = state;  // r4 and r5 as sub_820FB4D0 left them
-                Call(ctx, base, sub_820FB5B0);
+                Call(ctx, base, game_audibility_get_room_distance);
                 bool near;
                 {
                     ppc::FlushModeOff flushModeOff(ctx);
@@ -716,7 +726,7 @@ H3_REPLACE_INT(8251B830, ai_surface_reached_get, {
         StoreFloat(offset + 4, y);
     }
     // Make its length 1. The old length comes back in f1
-    Call(ctx, base, sub_8209B308, offset);
+    Call(ctx, base, vector3d_normalize, offset);
     // We are there already
     if (!(ctx.f1.f64 > zero))
     {
@@ -726,12 +736,12 @@ H3_REPLACE_INT(8251B830, ai_surface_reached_get, {
     // Set the registers by hand for the function that follows a ray along the ground
     ctx.r3.u64 = from;
     ctx.r4.u64 = id;
-    ctx.r5.u64 = Load32(0x8272FAFC);
+    ctx.r5.u64 = Load32(kUsualPathSettings);
     ctx.r6.u64 = offset;
     ctx.r7.u64 = seventh;
     ctx.r8.u64 = 0;
     ctx.r9.u64 = hit;
-    Call(ctx, base, sub_820C9B58);
+    Call(ctx, base, ai_sector_path_test);
     // Something is in the way
     if ((ctx.r3.u32 & 0xFF) != 0)
         return 0;

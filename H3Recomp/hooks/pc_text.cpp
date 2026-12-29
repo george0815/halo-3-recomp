@@ -429,9 +429,9 @@ namespace h3::hooks
 // menu uses a language pack the game just loaded. (Checked after each
 // presented frame instead, a menu built in the frames between showed the
 // 360's button icons for a moment.)
-PPC_FUNC_IMPL(__imp__sub_82088FA0);
+PPC_EXTERN_FUNC(h3_game_sub_82088FA0);  // the native behind this hook
 PPC_FUNC(sub_82088FA0)
 {
     h3::hooks::UpdatePcText();
-    __imp__sub_82088FA0(ctx, base);
+    h3_game_sub_82088FA0(ctx, base);
 }

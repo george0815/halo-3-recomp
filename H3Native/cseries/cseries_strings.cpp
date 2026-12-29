@@ -4,152 +4,69 @@
 // "wide" in their name have 16-bit ones, 2 bytes each. Some are the game's own functions, others belong to the
 // C library that was built into it (strncmp, wcschr...); those have their real names.
 //
-// Copies go through a StoreOverlay, which remembers what was written, because the two texts may overlap. Loops
-// stop at kMaxLength, a length no real text has, and leave the call to the original.
 // H3Native/README.md explains how to read these functions; the other names are guesses.
 
-#include "cseries/store_overlay.h"
-#include "objects/object_reads.h"
+#include "objects/call_helpers.h"
 #include "replace.h"
+#include "types/variables_levels.h"
+#include "types/variables_program.h"
 
+#include <algorithm>
 #include <cstdint>
-#include <optional>
+
+H3_GAME_FUNCTION(82081FF0, csstrstr);
+H3_GAME_FUNCTION(82082070, csstrncpy);
+H3_GAME_FUNCTION(820822A8, csstrnlwr_256);
+H3_GAME_FUNCTION(82590998, game_strcspn);  // strcspn
 
 namespace
 {
-    namespace objects = h3::native::objects;
-    using h3::native::GuestStores;
-    using h3::native::Run;
-    using h3::native::cseries::StoreOverlay;
+    using namespace h3::native;
+    using namespace h3::native::objects::call_helpers;
+    using namespace h3::native::vars;
     using objects::Load16;
     using objects::Load32;
     using objects::Load8;
-
-    // Longest string (characters) or copy the replacements walk.
-    constexpr uint32_t kMaxLength = 1u << 20;
-
-    constexpr uint32_t kLocale = 0x82721220;  // which language the C library uses; +200 is its table of kinds of letters
-
-    // csstrncpy's body (sub_82082070): strncpy through memory.
-    void StringCopy(StoreOverlay& memory, uint32_t dest, uint32_t source, uint32_t size)
-    {
-        uint32_t i = 0;
-        // Copy character by character, up to and including the 0 at the end
-        for (; i < size; i++)
-        {
-            uint8_t c = memory.Load8(source + i);
-            memory.Store8(dest + i, c);
-            if (c == 0)
-            {
-                i++;
-                break;
-            }
-        }
-        // Fill what is left with zeros
-        for (; i < size; i++)
-            memory.Store8(dest + i, 0);
-    }
-
-    // Finds a text in another one, like the C function strstr. No value when they are too long
-    std::optional<uint32_t> StringFind(uint32_t string, uint32_t sub)
-    {
-        // Looking for nothing: found right at the start
-        if (Load8(sub) == 0)
-            return string;
-        // Try every place in the text
-        for (uint32_t at = string, n = 0; Load8(at) != 0; at++, n++)
-        {
-            if (n > kMaxLength)
-                return std::nullopt;
-            // Compare from here until something differs, or one of the two ends
-            uint32_t i = 0;
-            for (;; i++)
-            {
-                if (i > kMaxLength)
-                    return std::nullopt;
-                uint8_t s = Load8(sub + i);
-                if (s == 0 || Load8(at + i) != s)
-                    break;
-                // The text ends after this character: stop here, one further
-                if (Load8(at + i + 1) == 0)
-                {
-                    i++;
-                    break;
-                }
-            }
-            // We got to the end of what we look for, so all of it was the same
-            if (Load8(sub + i) == 0)
-                return at;
-        }
-        return 0u;
-    }
-
-    // How many letters at the beginning aren't in a set of letters, like the C function strcspn. No value when
-    // they are too long
-    std::optional<uint32_t> StringSpanExcluding(uint32_t string, uint32_t set)
-    {
-        // A table with one yes or no per possible byte: is it in the set? The 0 at the end of a text always is
-        bool in[256] = {};
-        in[0] = true;
-        for (uint32_t n = 0; Load8(set + n) != 0; n++)
-        {
-            if (n > kMaxLength)
-                return std::nullopt;
-            in[Load8(set + n)] = true;
-        }
-        // Count characters until one is in the set
-        uint32_t i = 0;
-        for (; !in[Load8(string + i)]; i++)
-            if (i > kMaxLength)
-                return std::nullopt;
-        return i;
-    }
 }
 
 // Copies a text of at most a given size, and fills the rest of the space with zeros (C's strncpy).
 //   In:  r3 where to; r4 the text; r5 the size of the space
-//   Out: r3 unchanged. A text that is too long is cut off and gets no 0 at its end
+//   Out: r3 as it came. A text that is too long is cut off and gets no 0 at its end
 // (name unconfirmed)
-H3_REPLACE_STORES(82082070, csstrncpy, {
-    uint32_t dest = ctx.r3.u32, source = ctx.r4.u32, size = ctx.r5.u32;
-    // No text is this long: let the original function handle it
-    if (size > kMaxLength)
-        return std::nullopt;
-    // Only for the replay check: also compare the whole space with what the original leaves there
-    if (run == Run::Check && dest >= 0x10000 && size != 0)
-        stores.Watch(dest, size);
-    StoreOverlay memory(stores);
-    // All the work is in StringCopy above
-    StringCopy(memory, dest, source, size);
-    return dest;
+H3_REPLACE_INT(82082070, csstrncpy, {
+    const uint32_t to = ctx.r3.u32, text = ctx.r4.u32, size = ctx.r5.u32;
+    // Copy letter by letter, up to and including the 0 at the end
+    uint32_t i = 0;
+    for (bool isOver = false; i < size && !isOver; i++)
+    {
+        const uint32_t letter = Load8(text + i);
+        Store8(to + i, letter);
+        isOver = letter == 0;
+    }
+    // Fill what is left with zeros
+    for (; i < size; i++)
+        Store8(to + i, 0);
+    return to;
 })
 
 // Copies a text of 16-bit characters. Unlike csstrncpy, the copy always ends with a 0.
 //   In:  r3 where to; r4 the text; r5 the size of the space, in characters
-//   Out: r3 unchanged
+//   Out: r3 as it came
 // (name unconfirmed)
-H3_REPLACE_STORES(8208A3C0, ustrncpy, {
-    uint32_t dest = ctx.r3.u32, source = ctx.r4.u32, count = ctx.r5.u32;
-    // The last place in the space. No text is this long: let the original function handle it
-    int32_t last = int32_t(count) - 1;
-    if (last >= int32_t(kMaxLength))
-        return std::nullopt;
-    // Only for the replay check: also compare the whole space with what the original leaves there
-    if (run == Run::Check && dest >= 0x10000 && last >= 0)
-        stores.Watch(dest, uint32_t(last + 1) * 2);
-    StoreOverlay memory(stores);
+H3_REPLACE_INT(8208A3C0, ustrncpy, {
+    const uint32_t to = ctx.r3.u32, text = ctx.r4.u32, size = ctx.r5.u32;
     // Copy character by character (2 bytes each), up to and including the 0 at the end
-    for (int32_t i = 0; i <= last; i++)
+    for (int32_t i = 0; i < int32_t(size); i++)
     {
-        uint16_t c = memory.Load16(source + uint32_t(i) * 2);
-        memory.Store16(dest + uint32_t(i) * 2, c);
-        if (c == 0)
+        const uint32_t character = Load16(text + uint32_t(i) * 2);
+        Store16(to + uint32_t(i) * 2, character);
+        if (character == 0)
             break;
     }
-    // Always put a 0 in the last place, in case the text was too long. With a size of 0 this writes just before the
-    // space, a mistake that the original makes too
-    memory.Store16(dest + ((count << 1) & 0xFFFFFFFEu) - 2, 0);
-    return dest;
+    // Always put a 0 in the last place, in case the text was too long. With a size of 0 this writes just before the space, a mistake that the
+    // original makes too
+    Store16(to + size * 2 - 2, 0);
+    return to;
 })
 
 // Finds a text inside another (C's strstr).
@@ -157,7 +74,20 @@ H3_REPLACE_STORES(8208A3C0, ustrncpy, {
 //   Out: r3 = where it starts, or 0. An empty r4 is found at once
 // (name unconfirmed)
 H3_REPLACE_INT(82081FF0, csstrstr, {
-    return StringFind(ctx.r3.u32, ctx.r4.u32);
+    const uint32_t text = ctx.r3.u32, wanted = ctx.r4.u32;
+    if (Load8(wanted) == 0)
+        return text;
+    // Try every place in the text
+    for (uint32_t at = text; Load8(at) != 0; at++)
+    {
+        // Compare from here until something differs, or what we look for ends: then all of it was the same
+        uint32_t same = 0;
+        while (Load8(wanted + same) != 0 && Load8(at + same) == Load8(wanted + same))
+            same++;
+        if (Load8(wanted + same) == 0)
+            return at;
+    }
+    return 0;
 })
 
 // Gives the length of a text of 16-bit characters.
@@ -165,14 +95,12 @@ H3_REPLACE_INT(82081FF0, csstrstr, {
 //   Out: r3 = how many characters, without the 0 at the end
 // (name unconfirmed)
 H3_REPLACE_INT(8208A410, ustrlen, {
-    uint32_t string = ctx.r3.u32, at = string;
+    const uint32_t text = ctx.r3.u32;
     // Walk to the 0 at the end, 2 bytes at a time
-    for (uint32_t n = 0; Load16(at) != 0; n++, at += 2)
-        if (n > kMaxLength)
-            return std::nullopt;
-    // The original walks one past it and takes 1 off again. >> 1 turns bytes into characters
-    at += 2;
-    return uint32_t((int32_t(at - string) >> 1) - 1);
+    uint32_t end = text;
+    while (Load16(end) != 0)
+        end += 2;
+    return (end - text) / 2;
 })
 
 // Turns A to Z into a to z, and leaves every other 16-bit character alone (C's towlower).
@@ -194,7 +122,7 @@ H3_REPLACE_INT(8258EE38, towlower, {
 //   Out: r3 = 0 or not 0
 H3_REPLACE_INT(8258F820, isleadbyte, {
     // The C library has a table with one 16-bit number of flags per byte value
-    uint32_t table = Load32(Load32(kLocale) + 200);
+    const uint32_t table = Load32(Load32(kLibraryLanguage) + 200);
     // << 1 is times 2, the size of each; the top flag (0x8000) is the one we want
     return uint32_t(Load16(table + (ctx.r3.u32 << 1 & 0x1FE))) & 0xFFFF8000u;
 })
@@ -209,11 +137,9 @@ H3_REPLACE_INT(8258F280, strncmp, {
         return 0;
     for (uint32_t i = 0;; i++)
     {
-        if (i > kMaxLength)
-            return std::nullopt;
         // Compare one character of each
-        uint8_t x = Load8(a + i), y = Load8(b + i);
-        uint32_t difference = uint32_t(int32_t(x) - int32_t(y));
+        const uint8_t x = Load8(a + i), y = Load8(b + i);
+        const uint32_t difference = uint32_t(int32_t(x) - int32_t(y));
         // Stop at the last one allowed, at the end of the text, or where they differ
         if (--counter == 0 || x == 0 || difference != 0)
             return difference;
@@ -225,13 +151,11 @@ H3_REPLACE_INT(8258F280, strncmp, {
 //   Out: r3 = -1 when the first comes earlier, 0 when they are the same, 1 when it comes later
 H3_REPLACE_INT(8258F528, wcscmp, {
     uint32_t a = ctx.r3.u32, b = ctx.r4.u32;
-    for (uint32_t i = 0;; i++, a += 2, b += 2)
+    for (;; a += 2, b += 2)
     {
-        if (i > kMaxLength)
-            return std::nullopt;
         // Compare one character of each (2 bytes)
-        uint16_t x = Load16(a), y = Load16(b);
-        int32_t difference = int32_t(x) - int32_t(y);
+        const uint16_t x = Load16(a), y = Load16(b);
+        const int32_t difference = int32_t(x) - int32_t(y);
         // The first difference decides
         if (difference != 0)
             return difference < 0 ? 0xFFFFFFFFu : 1u;
@@ -245,14 +169,13 @@ H3_REPLACE_INT(8258F528, wcscmp, {
 //   In:  r3 the text; r4 the character; 0 finds the text's end
 //   Out: r3 = where it is, or 0
 H3_REPLACE_INT(8258F570, wcschr, {
-    uint32_t at = ctx.r3.u32;
-    uint16_t c = uint16_t(ctx.r4.u32);
+    const uint32_t text = ctx.r3.u32, wanted = ctx.r4.u32;
     // Walk until the character or the end
-    for (uint32_t n = 0; Load16(at) != 0 && Load16(at) != c; n++, at += 2)
-        if (n > kMaxLength)
-            // Which of the two was it?
-            return std::nullopt;
-    return Load16(at) == c ? at : 0;
+    const uint32_t character = wanted & 0xFFFF;
+    uint32_t at = text;
+    while (Load16(at) != 0 && Load16(at) != character)
+        at += 2;
+    return Load16(at) == character ? at : 0;
 })
 
 // Compares the first characters of two texts of 16-bit characters (C's wcsncmp).
@@ -264,12 +187,10 @@ H3_REPLACE_INT(8258F5B0, wcsncmp, {
         return 0;
     // Leave the last character for the end of this function, which compares wherever we stopped
     left--;
-    for (uint32_t n = 0; left != 0; n++)
+    while (left != 0)
     {
-        if (n > kMaxLength)
-            return std::nullopt;
         // Stop at the end of the text, or where they differ
-        uint16_t x = Load16(a);
+        const uint16_t x = Load16(a);
         if (x == 0 || x != Load16(b))
             break;
         left--;
@@ -283,26 +204,14 @@ H3_REPLACE_INT(8258F5B0, wcsncmp, {
 //   In:  r3 the text; r4 the character; 0 finds the text's end
 //   Out: r3 = where it is, or 0
 H3_REPLACE_INT(825901D0, strrchr, {
-    uint32_t at = ctx.r3.u32;
-    int32_t c = ctx.r4.s32;
-    // Looking for 0 means looking for the text's end
-    if (c == 0)
-    {
-        for (uint32_t n = 0; Load8(at) != 0; n++, at++)
-            if (n > kMaxLength)
-                return std::nullopt;
-        return at;
-    }
-    // Go through the whole text, and remember the newest place we saw it
+    const uint32_t text = ctx.r3.u32, character = ctx.r4.u32;
+    // Go through the whole text with the 0 at its end, and remember the newest place where it was
     uint32_t last = 0;
-    for (uint32_t n = 0;; n++, at++)
+    for (uint32_t at = text;; at++)
     {
-        if (n > kMaxLength)
-            return std::nullopt;
-        uint8_t ch = Load8(at);
-        if (int32_t(ch) == c)
+        if (Load8(at) == character)
             last = at;
-        else if (ch == 0)
+        if (Load8(at) == 0)
             return last;
     }
 })
@@ -311,37 +220,45 @@ H3_REPLACE_INT(825901D0, strrchr, {
 //   In:  r3 the text; r4 the set, as a text
 //   Out: r3 = the count; the whole length when none is in it
 H3_REPLACE_INT(82590998, strcspn, {
-    return StringSpanExcluding(ctx.r3.u32, ctx.r4.u32);
+    const uint32_t text = ctx.r3.u32, set = ctx.r4.u32;
+    // The original keeps a list on the stack: one bit for each of the 256 letters, on when it is in the set. The 0 at the end of a text always is
+    const uint32_t list = ctx.r1.u32 - 32;
+    FillWords(list, 0, 8);
+    for (uint32_t at = set; Load8(at) != 0; at++)
+        Store8(list + Load8(at) / 8, Load8(list + Load8(at) / 8) | 1u << Load8(at) % 8);
+    Store8(list, Load8(list) | 1);
+    // Count characters until one is in the set
+    uint32_t count = 0;
+    while ((Load8(list + Load8(text + count) / 8) & 1u << Load8(text + count) % 8) == 0)
+        count++;
+    return count;
 })
 
 // Copies a text of 16-bit characters into a space for 1024 of them.
 //   In:  r3 where to; r4 the text
-//   Out: r3 unchanged. The copy always ends with a 0
+//   Out: r3 as it came. The copy always ends with a 0
 // (name unconfirmed)
-H3_REPLACE_STORES(821BFEB8, wchar_string_copy_1024, {
-    uint32_t dest = ctx.r3.u32, source = ctx.r4.u32;
-    // Only for the replay check: also compare the whole space with what the original leaves there
-    if (run == Run::Check && dest >= 0x10000)
-        stores.Watch(dest, 2048);
-    StoreOverlay memory(stores);
-    for (uint32_t i = 0; i < 1024; i++)
+H3_REPLACE_INT(821BFEB8, wchar_string_copy_1024, {
+    const uint32_t to = ctx.r3.u32, text = ctx.r4.u32;
+    constexpr uint32_t kRoom = 1024;
+    for (uint32_t i = 0; i < kRoom; i++)
     {
         // Copy character by character (2 bytes each), up to and including the 0 at the end
-        uint16_t c = memory.Load16(source + i * 2);
-        memory.Store16(dest + i * 2, c);
-        if (c == 0)
+        const uint32_t character = Load16(text + i * 2);
+        Store16(to + i * 2, character);
+        if (character == 0)
             break;
     }
-    // Always put a 0 in the last place (1023 * 2), in case the text was too long
-    memory.Store16(dest + 2046, 0);
-    return dest;
+    // Always put a 0 in the last place, in case the text was too long
+    Store16(to + (kRoom - 1) * 2, 0);
+    return to;
 })
 
 namespace
 {
     constexpr uint32_t kWideCtypeTable = 0x82721A78;  // where the C library's table of kinds of letters is
 
-    // iswctype for the first 256 characters: WEOF (0xFFFF) and anything above 255 test false.
+    // Which of the asked kinds a character is
     uint32_t WideCtype(uint32_t c, uint32_t mask)
     {
         c &= 0xFFFF;
@@ -358,7 +275,7 @@ namespace
 //   Out: r3 = how many characters
 // (name unconfirmed)
 H3_REPLACE_INT(821981E8, ustrnlen_256, {
-    uint32_t s = ctx.r3.u32;
+    const uint32_t s = ctx.r3.u32;
     for (uint32_t n = 0; n < 256; n++)
         if (Load16(s + n * 2) == 0)
             return n;
@@ -388,53 +305,27 @@ H3_REPLACE_INT(8258F840, iswalpha, {
     return WideCtype(ctx.r3.u32, 0x103);
 })
 
-namespace
-{
-    // csstrnlwr_256's loop (sub_820822A8, after its first-character test):
-    // A-Z lowered in place, every character up to the terminator or the
-    // 256th stored back.
-    void StringLowercase256(StoreOverlay& memory, uint32_t string)
-    {
-        uint32_t at = string;
-        for (uint32_t left = 256; left != 0; left--)
-        {
-            // 65 to 90 are A to Z; the small letters are 32 higher
-            int32_t character = int8_t(memory.Load8(at));
-            if (character >= 65 && character <= 90)
-                character += 32;
-            // Written back even when nothing changed, as the original does
-            memory.Store8(at, uint8_t(character));
-            at++;
-            if (memory.Load8(at) == 0)
-                break;
-        }
-    }
-}
-
 // Turns A to Z into a to z in a text, in place, for 256 characters at most.
 //   In:  r3 the text; r4 is only left on the caller's stack
-//   Out: r3 unchanged
+//   Out: r3 as it came
 // (name unconfirmed)
-H3_REPLACE_STORES(820822A8, csstrnlwr_256, {
-    uint32_t string = ctx.r3.u32;
-    StoreOverlay memory(stores);
-    uint8_t c = memory.Load8(string);
-    // The original leaves r4 in its caller's part of the stack, so we do too
-    memory.Store32(ctx.r1.u32 + 28, ctx.r4.u32);
-    // An empty text: done
-    if (c == 0)
-        return string;
-    // Only for the replay check: also compare the text with what the original leaves there
-    if (run == Run::Check && string >= 0x10000)
-        stores.Watch(string, 256);
-    StringLowercase256(memory, string);
-    return string;
+H3_REPLACE_INT(820822A8, csstrnlwr_256, {
+    const uint32_t text = ctx.r3.u32, unused = ctx.r4.u32;
+    constexpr uint32_t kMost = 256;
+    Store32(ctx.r1.u32 + 28, unused);
+    for (uint32_t at = text; at != text + kMost && Load8(at) != 0; at++)
+    {
+        // The small letters are 32 higher
+        const uint32_t letter = Load8(at);
+        if (letter >= 'A' && letter <= 'Z')
+            Store8(at, letter + 32);
+    }
+    return text;
 })
 
 namespace
 {
-    // towlower (sub_8258EE38) of a narrow character as the callers pass it: sign-extended, then the low 16 bits (bytes
-    // >= 0x80 become 0xFF80..).
+    // A letter as csstricmp compares it: A to Z become a to z
     uint32_t LowerNarrow(uint8_t c)
     {
         // A byte above 127 counts as negative here, and ends up as 0xFF80 or higher
@@ -447,8 +338,7 @@ namespace
 
     constexpr uint32_t kDriveSeparator = 0x82000AE4;  // the text ":\"
     constexpr uint32_t kMapsDirectory = 0x82000E18;  // the text "d:\maps\"
-    constexpr uint32_t kExtensionDot = 0x82000AF0;  // 2.910383e-11
-    constexpr uint32_t kMapsDirectoryPrefix = 0x8319A3E0;  // where the text with the folder of the levels is
+    constexpr uint32_t kDot = 0x82000AF0;  // the text "."
 }
 
 // Compares two texts without caring about capital letters.
@@ -456,13 +346,11 @@ namespace
 //   Out: r3 = -1 when the first comes earlier, 0 when they are the same, 1 when it comes later
 // (name unconfirmed)
 H3_REPLACE_INT(8219A540, csstricmp, {
-    uint32_t a = ctx.r3.u32, b = ctx.r4.u32;
+    const uint32_t a = ctx.r3.u32, b = ctx.r4.u32;
     // Take the first character of each, as a small letter
     uint32_t x = LowerNarrow(Load8(a)), y = LowerNarrow(Load8(b));
     for (uint32_t i = 0; x != 0; i++)
     {
-        if (i > kMaxLength)
-            return std::nullopt;
         // The second text ended first, so the first comes later
         if (y == 0)
             return 1;
@@ -481,46 +369,28 @@ H3_REPLACE_INT(8219A540, csstricmp, {
 //   In:  r3 the path
 //   Out: r3 = 1 or 0; for a path with a drive, 0x8319A3E0 now points at the text "d:\maps\"
 // (name unconfirmed)
-H3_REPLACE_STORES(82081F88, path_is_absolute_outside_maps, {
-    uint32_t path = ctx.r3.u32;
-    // Look for ":\"
-    std::optional<uint32_t> drive = StringFind(path, kDriveSeparator);
-    if (!drive)
-        return std::nullopt;
+H3_REPLACE_INT(82081F88, path_is_absolute_outside_maps, {
+    const uint32_t path = ctx.r3.u32;
+    GuestFrame frame(ctx, base, 16);
     // No drive in it: a normal path inside the game
-    if (*drive == 0)
+    if (Call(ctx, base, csstrstr, path, kDriveSeparator) == 0)
         return 0;
-    // Look for "d:\maps\"
-    std::optional<uint32_t> maps = StringFind(path, kMapsDirectory);
-    if (!maps)
-        return std::nullopt;
     // The original sets this pointer to that text along the way
-    if (run == Run::Check)
-        stores.Watch(kMapsDirectoryPrefix, 4);
-    stores.Store32(kMapsDirectoryPrefix, kMapsDirectory);
-    return *maps == 0 ? 1u : 0u;
+    Store32(kMapsFolder, kMapsDirectory);
+    return Call(ctx, base, csstrstr, path, kMapsDirectory) == 0;
 })
 
 // Copies a file name without its extension, in small letters.
 //   In:  r3 the name; r4 where to; 256 characters at most
 //   Out: r3 = r4
 // (name unconfirmed)
-H3_REPLACE_STORES(821F5C40, string_copy_base_name_lowercase, {
-    uint32_t source = ctx.r3.u32, dest = ctx.r4.u32;
-    // How many characters come before the first dot
-    std::optional<uint32_t> length = StringSpanExcluding(source, kExtensionDot);
-    if (!length)
-        return std::nullopt;
-    // Plus one for the 0 at the end, and 256 at most
-    uint32_t size = *length + 1 < 256 ? *length + 1 : 256;
-    if (run == Run::Check && dest >= 0x10000)
-        stores.Watch(dest, size);
-    StoreOverlay memory(stores);
-    // Copy that much, and make sure it ends with a 0 (what was copied last is the dot)
-    StringCopy(memory, dest, source, size);
-    memory.Store8(dest + size - 1, 0);
-    // Not empty: turn it into small letters
-    if (memory.Load8(dest) != 0)
-        StringLowercase256(memory, dest);
-    return dest;
+H3_REPLACE_INT(821F5C40, string_copy_base_name_lowercase, {
+    const uint32_t name = ctx.r3.u32, to = ctx.r4.u32;
+    constexpr uint32_t kMost = 256;
+    GuestFrame frame(ctx, base, 32);
+    // Copy what comes before the first dot, and one more for the 0 at the end. What was copied last is the dot, so write that 0
+    const uint32_t size = std::min(Call(ctx, base, game_strcspn, name, kDot) + 1, kMost);
+    Call(ctx, base, csstrncpy, to, name, size);
+    Store8(to + size - 1, 0);
+    return Call(ctx, base, csstrnlwr_256, to, kMost);
 })

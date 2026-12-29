@@ -3,193 +3,119 @@
 // Such a camera moves on a "track": a curve from "looking up" to "looking down", given by a few points, each with the
 // direction there.
 //
-// These versions keep what they want to change in "stores", and it is written at the end. "stores.Watch" is for the check
-// against the original function: it compares these bytes as well.
 // H3Native/README.md explains how to read these functions; names are guesses.
 
 #ifdef H3_HAVE_TAG_LAYOUTS
 
-#include "guest_call.h"
-#include "objects/object_reads.h"
+#include "cseries/ppc_float.h"
+#include "objects/call_helpers.h"
 #include "replace.h"
+#include "types/variables_levels.h"
 
+#include <algorithm>
 #include <cstdint>
-#include <optional>
 
-PPC_EXTERN_FUNC(sub_8219D018);  // quaternion_transform_vector: quaternion_rotate_vector (r3 quaternion, r4 vector, r5 out)
-PPC_EXTERN_FUNC(sub_822962D0);  // points_interpolate_cubic: spline_interpolate (r3 out, r4-r7 points, f1-f3)
+H3_GAME_FUNCTION(8219D018, quaternion_transform_vector);
+H3_GAME_FUNCTION(822962D0, points_interpolate_cubic);
 
 namespace
 {
-    namespace objects = h3::native::objects;
-    using h3::native::GuestStores;
-    using h3::native::Run;
-    using objects::Single;
+    using namespace h3::native;
+    using namespace h3::native::objects::call_helpers;
+    using h3::native::objects::Load32;
+    using h3::native::objects::Single;
+    using h3::native::objects::TruncateToInt32;
+    namespace ppc = cseries::ppc;
+    using namespace h3::native::vars;
+    using h3::native::Call;
+    using h3::native::GuestFrame;
 
-    constexpr uint32_t kGlobalGameGlobals = 0x827CF604;  // the game's globals: values that count for the whole game
-    constexpr uint32_t kGlobalScenario = 0x827CFF08;  // the level's definition (the "scenario")
-    constexpr uint32_t kRealZero = 0x8202251C;  // 0.0
-    constexpr uint32_t kRealOne = 0x820221FC;  // 1.0
-    constexpr uint32_t kDefaultPosition = 0x8203AA90;  // (0, 0, 0)
     constexpr uint32_t kDefaultForward = 0x8203AACC;  // (1, 0, 0): forward
-    constexpr uint32_t kControlPointBytes = 28;  // camera_track_control_point_block: point, quaternion
-
-    // The track the original picks: the r3 tag's +24 block of tag references (16 bytes, datum +12), element 1 when
-    // r7's byte is set (clamped to the last), else matg Camera[0] +12 (default unit camera track).
-    uint32_t TrackDatum(uint32_t self, uint32_t select)
-    {
-        int32_t count = int32_t(objects::Load32(self + 24));
-        if (count != 0)
-        {
-            // The second track is for a special case; if there is only one, take that
-            int32_t index = (select & 0xFF) != 0 ? 1 : 0;
-            if (index > count - 1)
-                index = count - 1;
-            uint32_t element = objects::Load32(self + 28) + uint32_t(index) * 16;
-            if (element != 0)
-            {
-                uint32_t datum = objects::Load32(element + 12);
-                if (datum != objects::kNone)
-                    return datum;
-            }
-        }
-        // It has none of its own: the one that is for all units
-        return objects::Load32(objects::Load32(objects::Load32(kGlobalGameGlobals) + 252) + 12);
-    }
-
-    void StoreWords(GuestStores& stores, uint32_t out, uint32_t from)
-    {
-        for (uint32_t i = 0; i < 12; i += 4)
-            stores.Store32(out + i, objects::Load32(from + i));
-    }
 }
 
 // Gives where a camera is on its track, and in which direction it looks.
-//   In:  r3 definition of the camera {+24 tracks}; f1 where on the track, 0 to 1; r5 and r6 where to put direction
-//        and place, or 0; r7 1 the second track
-//   Out: r3 is what the original leaves there
+//   In:  r3 definition of the camera {+24 how many tracks, +28 those}; f1 where on the track, 0 to 1; r5 and r6 where to put the direction and
+//          the place, or 0; r7 1 the second track (for a special case)
+//   Out: r3 is a leftover
 // (name unconfirmed)
-H3_REPLACE_STORES(82295D08, camera_track_evaluate, {
-    uint32_t self = ctx.r3.u32, outForward = ctx.r5.u32, outPosition = ctx.r6.u32;
-    double t = ctx.f1.f64;
-    if (run == Run::Check)
+H3_REPLACE_INT(82295D08, camera_track_evaluate, {
+    const uint32_t camera = ctx.r3.u32, directionOut = ctx.r5.u32, placeOut = ctx.r6.u32, isSecond = ctx.r7.u32;
+    const double where = ctx.f1.f64;
+    ppc::FlushModeOff flushModeOff(ctx);
+    GuestFrame frame(ctx, base, 160);
+    // Which track is it? If there is only one, take that; if the camera has none, the one that is for all units
+    constexpr uint32_t kPointBytes = 28;
+    const int32_t tracks = int32_t(Load32(camera + 24));
+    uint32_t trackTag = kNone;
+    if (tracks != 0)
     {
-        if (outForward >= 0x10000)
-            stores.Watch(outForward, 12);
-        if (outPosition >= 0x10000)
-            stores.Watch(outPosition, 12);
+        const uint32_t named = Load32(camera + 28) + uint32_t(std::min((isSecond & 0xFF) != 0 ? 1 : 0, tracks - 1)) * 16;
+        trackTag = named != 0 ? Load32(named + 12) : kNone;
     }
-    // Which track is it, and how many points does it have?
-    uint32_t tag = objects::RawTagAddress(TrackDatum(self, ctx.r7.u32));
-    int32_t count = tag != 0 ? int32_t(objects::Load32(tag + 4)) : 0;
-    // A curve needs four points. Else: straight ahead, no distance
-    if (tag == 0 || count < 4)
+    if (trackTag == kNone)
+        trackTag = Load32(Load32(Load32(kGameGlobalsTag) + 252) + 12);
+    // {+4 how many points, +8 those: 28 bytes each: place, and which way it is turned as a quaternion}
+    const uint32_t track = TagData(trackTag);
+    const int32_t count = track != 0 ? int32_t(Load32(track + 4)) : 0;
+    if (count < 4)
     {
-        if (outForward != 0)
-            StoreWords(stores, outForward, kDefaultForward);
-        if (outPosition != 0)
-            StoreWords(stores, outPosition, kDefaultPosition);
-        return self;
+        // A curve needs four points. Else: straight ahead, no distance
+        if (directionOut != 0)
+            Copy(directionOut, kDefaultForward, 12);
+        if (placeOut != 0)
+            Copy(placeOut, kZeroVector, 12);
+        return ctx.r3.u32;
     }
-    // Between which points is it?
-    double span = Single(double(int64_t(count - 1)));
-    double step = Single(double(objects::LoadFloat(kRealOne)) / span);
-    int32_t first = int16_t(uint16_t(objects::TruncateToInt32(Single(span * t))));
-    int32_t segment = first;
-    // We need this one and the three after it; near the end go back a bit
-    if (first > 0)
-    {
-        int32_t i = first;
-        do
-        {
-            if (i + 4 <= count && i <= first - 1)
-                break;
-            i--;
-        } while (i > 0);
-        segment = int16_t(uint16_t(i));
-    }
-    uint32_t points = objects::Load32(tag + 8);
-    uint32_t point = points + uint32_t(segment * int32_t(kControlPointBytes));
-    // The outputs must not be control points the second spline reads.
-    // If they lie on each other, the order matters: let the original function handle it
-    auto inPoints = [&](uint32_t out) {
-        return out != 0 && out + 12 > point && out < point + 4 * kControlPointBytes;
+    // Between which points is it? The curve goes from the second to the third of four, so begin one before; near the end go back a bit more
+    const double spaces = Single(double(count - 1)), space = Single(Real(kOne) / spaces);
+    const int32_t before = int16_t(TruncateToInt32(Single(spaces * where))), first = before > 0 ? std::min(before - 1, count - 4) : before;
+    const auto Point = [&](uint32_t i) { return Load32(track + 8) + (uint32_t(first) + i) * kPointBytes; };
+    // Puts the curve through four values. It wants to know: when is the first, how long from one to the next, and which moment is wanted
+    const auto Between = [&](uint32_t out, uint32_t one, uint32_t two, uint32_t three, uint32_t four) {
+        ctx.f1.f64 = Single(Single(double(first)) * space);
+        ctx.f2.f64 = space;
+        ctx.f3.f64 = where;
+        Call(ctx, base, points_interpolate_cubic, out, one, two, three, four);
     };
-    if (inPoints(outForward))
-        return std::nullopt;
-    // The curve needs three times: of the first point, between two points, and the moment that is wanted
-    double u = Single(double(float(double(int64_t(segment)))) * step);
-    auto interpolate = [&](uint32_t out, uint32_t p0, uint32_t p1, uint32_t p2, uint32_t p3) {
-        ctx.f1.f64 = u;
-        ctx.f2.f64 = step;
-        ctx.f3.f64 = t;
-        h3::native::Call(ctx, base, sub_822962D0, out, p0, p1, p2, p3);
-    };
-    uint32_t result = self;
-    if (outForward != 0)
+    if (directionOut != 0)
     {
-        // Room for a direction, a quaternion, and what the function that is called gives us
-        h3::native::GuestFrame frame(ctx, base, 112);
-        // The direction: turn "forward" by what each of the four points says, and put the curve through these
-        uint32_t axis = frame.Address(0), quaternion = frame.Address(16), rotated = frame.Address(32),
-                 out = frame.Address(80);
-        uint32_t zero = objects::FloatRegisterBits(objects::Load32(kRealZero));
-        // "Forward" is the x axis: (1, 0, 0)
-        h3::GuestRef<uint32_t>(axis) = objects::FloatRegisterBits(objects::Load32(kRealOne));
-        h3::GuestRef<uint32_t>(axis + 4) = zero;
-        h3::GuestRef<uint32_t>(axis + 8) = zero;
-        for (uint32_t k = 0; k < 4; k++)
+        // The directions: "forward" (1, 0, 0), turned by what each of the four points says
+        const uint32_t forward = frame.Address(0), turn = frame.Address(16), directions = frame.Address(32);
+        StoreFloat(forward, Real(kOne));
+        StoreFloat(forward + 4, Real(kZero));
+        StoreFloat(forward + 8, Real(kZero));
+        for (uint32_t i = 0; i < 4; i++)
         {
-            // The turn at this point: four numbers (a quaternion)
-            uint32_t from = point + k * kControlPointBytes + 12;
-            for (uint32_t i = 0; i < 16; i += 4)
-                h3::GuestRef<uint32_t>(quaternion + i) = objects::Load32(from + i);
-            h3::native::Call(ctx, base, sub_8219D018, quaternion, axis, rotated + k * 12);
+            Copy(turn, Point(i) + 12, 16);
+            Call(ctx, base, quaternion_transform_vector, turn, forward, directions + i * 12);
         }
-        // Now the curve through all four
-        interpolate(out, rotated, rotated + 12, rotated + 24, rotated + 36);
-        StoreWords(stores, outForward, out);
-        result = outForward;
+        Between(directionOut, directions, directions + 12, directions + 24, directions + 36);
     }
-    if (outPosition != 0)
-    {
-        h3::native::GuestFrame frame(ctx, base, 16);
-        // The place: a curve through the four points
-        uint32_t out = frame.Address(0);
-        interpolate(out, point, point + kControlPointBytes, point + 2 * kControlPointBytes,
-            point + 3 * kControlPointBytes);
-        StoreWords(stores, outPosition, out);
-        result = outPosition;
-    }
-    return result;
+    if (placeOut != 0)
+        Between(placeOut, Point(0), Point(1), Point(2), Point(3));
+    return ctx.r3.u32;
 })
 
 // Gives the character that a level's builder wants at a starting place. The place can say it itself, or its group.
 //   In:  r3 squad; r4 its part (cell); r5 starting place; r6 where to put the character, NONE when there is none
 //   Out: r3 as it came
 // (name unconfirmed)
-H3_REPLACE_STORES(8254D098, scenario_lookup_nested_datum, {
-    uint32_t out = ctx.r6.u32;
-    if (run == Run::Check && out >= 0x10000)
-        stores.Watch(out, 4);
-    stores.Store32(out, objects::kNone);
-    int32_t a = int16_t(uint16_t(ctx.r3.u32)), b = int16_t(uint16_t(ctx.r4.u32)), c = int16_t(uint16_t(ctx.r5.u32));
-    // One of them is missing
-    if (a == -1 || b == -1 || c == -1)
-        return ctx.r3.u32;
-    uint32_t scenario = objects::Load32(kGlobalScenario);
-    // From one to the next
-    uint32_t first = objects::Load32(scenario + 912) + ((ctx.r3.u32 << 6) & 0x003FFFC0);
-    uint32_t second = objects::Load32(first + 52) + uint32_t(b * 96);
-    uint32_t third = objects::Load32(second + 88) + uint32_t(c * 136);
-    int32_t index = objects::LoadS16(third + 40);
+H3_REPLACE_INT(8254D098, scenario_lookup_nested_datum, {
+    const uint32_t squad = ctx.r3.u32, cell = Signed16(ctx.r4.u32), place = Signed16(ctx.r5.u32), characterOut = ctx.r6.u32;
+    constexpr uint32_t kSquadBytes = 64, kCellBytes = 96, kPlaceBytes = 136;
+    Store32(characterOut, kNone);
+    if (Signed16(squad) == kNone || cell == kNone || place == kNone)
+        return squad;
+    // From one to the next: each has a list of the smaller ones
+    const uint32_t level = Load32(kScenario), itsSquad = Load32(level + 912) + (squad & 0xFFFF) * kSquadBytes;
+    const uint32_t itsCell = Load32(itsSquad + 52) + cell * kCellBytes, itsPlace = Load32(itsCell + 88) + place * kPlaceBytes;
     // The place doesn't say: ask the group
-    if (index == -1)
-        index = objects::LoadS16(second + 8);
-    if (index < 0 || index >= int32_t(objects::Load32(scenario + 944)))
-        return ctx.r3.u32;
-    stores.Store32(out, objects::Load32(objects::Load32(scenario + 948) + uint32_t(index) * 16 + 12));
-    return ctx.r3.u32;
+    int32_t character = Short(itsPlace + 40);
+    if (character == -1)
+        character = Short(itsCell + 8);
+    if (character >= 0 && character < int32_t(Load32(level + 944)))
+        Store32(characterOut, Load32(Load32(level + 948) + uint32_t(character) * 16 + 12));
+    return squad;
 })
 
 #endif

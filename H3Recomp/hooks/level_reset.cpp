@@ -56,7 +56,7 @@ uint32_t h3::hooks::LevelLoads()
 }
 
 // initialize_for_new_map of every game system (r3 = the game options).
-PPC_FUNC_IMPL(__imp__sub_821B7160);
+PPC_EXTERN_FUNC(h3_game_sub_821B7160);  // the native behind this hook
 PPC_FUNC(sub_821B7160)
 {
     static const bool off = h3::EnvFlag("H3_NO_STATE_RESET");
@@ -90,5 +90,5 @@ PPC_FUNC(sub_821B7160)
             fprintf(stderr, "[level reset] boot state put back: %u words had changed\n", changed);
         }
     }
-    __imp__sub_821B7160(ctx, base);
+    h3_game_sub_821B7160(ctx, base);
 }

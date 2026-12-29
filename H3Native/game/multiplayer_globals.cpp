@@ -148,10 +148,9 @@ H3_REPLACE_INT(822BC0E8, multiplayer_globals_get_game_engine_settings, {
 //   Out: r3 = the entry's address, or 0
 // (name unconfirmed)
 H3_REPLACE_INT(82354D48, multiplayer_universal_get_customized_character, {
-    constexpr uint32_t kSpartanName = names::kMasterchief, kEliteName = names::kDervish;  // string ids
     constexpr uint32_t kCustomizedCharacterBytes = 16;
     // The entries have names: "spartan" and "elite"
-    uint32_t name = ctx.r3.u32 >= 1 ? kEliteName : kSpartanName;
+    uint32_t name = ctx.r3.u32 >= 1 ? names::kDervish : names::kMasterchief;
     // The way to the settings of multiplayer, as above
     const host::globals_tag* globals = h3::native::tags::GlobalGameGlobals();
     if (!globals)

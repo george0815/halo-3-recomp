@@ -33,7 +33,7 @@ namespace
     constexpr uint32_t kActorBurstTicks = 2316;  // s16 (MCC: actor + 0x910)
 }
 
-PPC_FUNC_IMPL(__imp__sub_820C51D0);
+PPC_EXTERN_FUNC(h3_game_sub_820C51D0);  // the native behind this hook
 // Runs at the call after the burst length is picked (return address
 // kAfterBurstCall): raises the actor's burst ticks to one 30 Hz tick.
 PPC_FUNC(sub_820C51D0)
@@ -55,6 +55,6 @@ PPC_FUNC(sub_820C51D0)
         if (log && bursts % 20 == 0)
             fprintf(stderr, "[ai] bursts %u, raised to one 30 Hz tick %u\n", bursts, raised);
     }
-    __imp__sub_820C51D0(ctx, base);
+    h3_game_sub_820C51D0(ctx, base);
 }
 

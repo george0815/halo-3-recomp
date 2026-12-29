@@ -7,11 +7,13 @@ nav_order: 9
 
 How much of the game has been rewritten as native C++ (the [native
 port](NATIVE_PORT_STATUS.html), roadmap phase 6). The recompiled game has
-about 22,400 functions; each one is replaced by a hand-written version at
+about 22,400 functions; they are replaced by hand-written versions one at
 a time, and the rest keep running as recompiled code. A function counts as
-**verified** once replaying calls recorded from Theater films through both
-versions gives the same result on every call; the others still have no
-recorded calls that reach them.
+**verified** once both versions gave the same results in a comparison: with
+calls that were recorded from Theater films, or with thousands of made-up
+inputs ([how](testing.html#the-native-port)). Halo 3's own code is complete.
+The rest are libraries that Bungie didn't write, such as the physics engine
+Havok and the console's own libraries.
 
 <div class="progress-page" id="progress-page">
   <div class="pp-tiles" id="pp-tiles"></div>

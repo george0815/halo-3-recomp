@@ -1,784 +1,473 @@
-// Small functions of the simulation that call no others: memory for the physics library and for objects, a cache, and how
-// things move that something else moves.
+// Small functions of the simulation: memory for the physics library and for objects, a cache, how things move that something
+// else moves, and a few that work with lists of numbers.
 //
 // Two ways to manage memory are found here. The first (pool_...) has blocks of a few fixed sizes: free ones of the same
 // size form a list, so that getting one and giving it back is very fast. The second (offset_list_...) has blocks of any
 // size, one after the other; they point to each other by their distance from the beginning, not by address.
 //
-// These versions keep what they want to change in "stores", and it is written at the end.
 // H3Native/README.md explains how to read these functions; names are guesses.
 
-#include "cseries/data_array.h"
 #include "cseries/ppc_float.h"
-#include "cseries/store_overlay.h"
-#include "objects/object_reads.h"
+#include "cseries/whole_numbers.h"
+#include "game/game_state_layout.h"
+#include "objects/call_helpers.h"
 #include "replace.h"
+#include "types/variables_menus.h"
+#include "types/variables_network.h"
+#include "types/variables_objects.h"
 
 #include <cmath>
 #include <cstdint>
-#include <optional>
-#include <vector>
+#include <initializer_list>
+
+H3_GAME_FUNCTION(82080608, system_milliseconds);
+H3_GAME_FUNCTION(82085528, datum_delete);
+H3_GAME_FUNCTION(82260350, hashed_cache_insert);
+H3_GAME_FUNCTION(82286040, offset_list_unlink);
+H3_GAME_FUNCTION(822DFB90, motion_record_update_flags);
 
 namespace
 {
-    namespace objects = h3::native::objects;
-    namespace cseries = h3::native::cseries;
-    namespace ppc = h3::native::cseries::ppc;
-    using h3::native::cseries::StoreOverlay;
+    using namespace h3::native;
+    using namespace h3::native::objects::call_helpers;
+    using namespace h3::native::cseries::whole_numbers;
+    using objects::Load16;
+    using objects::Load32;
+    using objects::Load8;
     using objects::Single;
-    using objects::SingleBits;
+    using objects::TlsSlot;
+    namespace ppc = cseries::ppc;
+    using namespace h3::native::vars;
+    namespace tls = h3::native::game::tls;  // the list of each thread: where the parts of the game's state are
 
-    // More than this can't be right: then the original function handles it
-    constexpr int32_t kMaxCount = 0x100000;
+    // The memory of the physics library: blocks of a few fixed sizes. All free ones of one size form a list, their first word is the next one.
+    // It has 450 pages of 8 KB: small blocks (512 bytes at most) are cut from pages at its beginning, each large one from a page at its end
+    constexpr uint32_t kPageBytes = 8192, kPages = 450, kFirstPage = 3408, kLastPage = 0x384D50, kUsablePageBytes = 8128, kLargestSmall = 512;
+    constexpr uint32_t kFirstFree = 2620, kBlockBytes = 2688, kInUse = 3328, kCut = 0x384D88, kFree = 0x384DCC;  // one word for each size
+    constexpr uint32_t kSmallSizes = 2756, kLargeSizes = 3272;  // which size to take: a byte for each length, or a word for each KB
+    constexpr uint32_t kCutPage = 2608, kCutEnd = 2612, kCutAt = 2616, kPagesTaken = 3304, kSmallPages = 0x384D80, kLargePages = 0x384D84;
 
-    double Real(const StoreOverlay& memory, uint32_t address) { return double(memory.LoadFloat(address)); }
-
-    // The result, unless a number isn't one (NaN): then the bits could be others than on the console, and there
-    // is no value
-    std::optional<double> Exact(double a, double b, double result)
+    // Where the numbers of the size start that a block of so many bytes gets. 4 bytes for each size
+    uint32_t SizeOf(uint32_t pool, uint32_t bytes)
     {
-        // The usual case. The others are about "not a number", of which there are several kinds: ours could be
-        // another one
-        if (!std::isnan(result))
-            return result;
-        if (std::isnan(a) != std::isnan(b))
-            return result;
-        return std::nullopt;
+        if (int32_t(bytes) <= int32_t(kLargestSmall))
+            return pool + Signed8(Load8(pool + kSmallSizes + bytes)) * 4;
+        return pool + Load32(pool + kLargeSizes + uint32_t(int32_t(bytes - 1) >> 10) * 4) * 4;
+    }
+
+    // Counts by one more or less
+    void Count(uint32_t address, int32_t by)
+    {
+        Store32(address, Load32(address) + uint32_t(by));
+    }
+
+    // Puts a block that was just cut from a page to the front of the list of free ones
+    void AddCutBlock(uint32_t size, uint32_t block)
+    {
+        Count(size + kInUse, -1);
+        Count(size + kCut, 1);
+        Count(size + kFree, 1);
+        Store32(block, Load32(size + kFirstFree));
+        Store32(size + kFirstFree, block);
+    }
+
+    // A cache of the physics library: 4096 lists (their first entry, 16 bits), 512 entries {+0 key, +4 kind, +6 which list, +8 next, +10 previous},
+    // and 176 bytes of data for each entry
+    constexpr uint32_t kLists = 4096, kEntries = 512, kEntryBytes = 12, kEntriesAt = 8192, kDataAt = 14336, kDataBytes = 176;
+    constexpr uint32_t kEntriesUsed = 0x19800, kNextEntry = 0x19804;
+
+    uint32_t CacheEntry(uint32_t which)
+    {
+        return kPhysicsBlocks + kEntriesAt + which * kEntryBytes;
+    }
+    uint32_t CacheData(uint32_t which)
+    {
+        return kPhysicsBlocks + kDataAt + which * kDataBytes;
+    }
+
+    // Which list something is in: the key, turned by three different distances, and mixed so that similar keys land in different ones
+    uint32_t CacheList(uint32_t kind, uint32_t key)
+    {
+        const uint32_t a = ShiftRight(key, kind + 12) | ShiftLeft(key, kind + 20), b = ShiftRight(key, kind + 24) | ShiftLeft(key, kind + 8);
+        const uint32_t c = ShiftLeft(key, kind + 36) | ShiftLeft(key, kind - 4);
+        return (a + b + c + key) % kLists;
     }
 }
 
-// Gives a number about one of the game's threads or devices. While the game is being closed it is taken from a
-// copy.
-//   In:  r3 record
-//   Out: r3 = the number
+// Tells whether the account of a user may use the online service. While the console's own menu is open, the last answer counts.
+//   In:  r3 the user's record (2,512 bytes each)
+//   Out: r3 = 1 or 0
 // (name unconfirmed)
-H3_REPLACE_STORES(8208B050, record_cached_byte_get, {
-    constexpr uint32_t kRecords = 0x831401E8;  // the players at this console, 2512 bytes each
-    constexpr uint32_t kCachedFlag = 0x83142B34;  // whether the copy can be used
-    constexpr uint32_t kCache = 0x8319AE98;  // a copy, for looking it up faster
-    constexpr uint32_t kRows = 0x82806461;  // a byte for each player, 72 bytes apart
-    uint32_t record = ctx.r3.u32;
-    StoreOverlay memory(stores);
-    int32_t kind = int16_t(memory.Load16(record + 2));
-    if (kind < 0 || kind >= 4)
-        return 0u;
-    // Which record is it? Its distance from the first, divided by 2512. The compiler has made a multiplication of
-    // it, which is faster
-    int32_t offset = int32_t(record - kRecords);
-    int32_t high = int32_t((int64_t(offset) * int64_t(int32_t(0x342DA7F3))) >> 32);
-    int32_t index = high >> 9;
-    index += int32_t(uint32_t(index) >> 31);
-    if (memory.Load8(kCachedFlag) != 0)
-        return uint32_t(memory.Load8(kCache + uint32_t(index)));
-    // Remember it for later
-    uint8_t value = memory.Load8(kRows + uint32_t(index) * 72);
-    memory.Store8(kCache + uint32_t(index), value);
-    return uint32_t(value);
+H3_REPLACE_INT(8208B050, user_account_can_go_online, {
+    const uint32_t user = ctx.r3.u32;
+    constexpr uint32_t kLastAnswers = 0x8319AE98, kUserBytes = 2512, kSignedInBytes = 72;
+    constexpr int32_t kControllers = 4;
+    // Nobody has a controller with another number
+    const int32_t controller = int16_t(Load16(user + 2));
+    if (controller < 0 || controller >= kControllers)
+        return 0;
+    // While the console shows a page of its own, the last answer counts
+    const uint32_t which = Divide(user - kConsoleUsers, kUserBytes);
+    if (Load8(kGuideIsOpen) != 0)
+        return Load8(kLastAnswers + which);
+    const uint32_t answer = Load8(kSignedInCanGoOnline + which * kSignedInBytes);
+    Store8(kLastAnswers + which, answer);
+    return answer;
 })
 
 // Gives a block of memory back to the physics library's memory.
-//   In:  r3 memory; r4 block; r5 size
+//   In:  r3 memory; r4 block; r5 how many bytes it has
 //   Out: r3 as it came
 // (name unconfirmed)
-H3_REPLACE_STORES(822E0608, pool_free_block_push, {
-    uint32_t pool = ctx.r3.u32, block = ctx.r4.u32;
-    int32_t size = ctx.r5.s32;
-    StoreOverlay memory(stores);
-    // Which size? Small ones have a table by the byte, large ones by the kilobyte
-    uint32_t sizeClass;
-    if (size <= 512)
-        sizeClass = uint32_t(int32_t(int8_t(memory.Load8(uint32_t(size) + pool + 2756))));
-    else
-        sizeClass = memory.Load32(((uint32_t((size - 1) >> 10) + 818) << 2) + pool);
-    uint32_t used = (sizeClass + 832) << 2;
-    uint32_t freed = (sizeClass + 0xE1373) << 2;
-    uint32_t head = (sizeClass + 655) << 2;
-    // One less is in use, one more is free
-    uint32_t usedCount = memory.Load32(used + pool) - 1;
-    uint32_t freedCount = memory.Load32(freed + pool) + 1;
-    uint32_t first = memory.Load32(head + pool);
-    memory.Store32(used + pool, usedCount);
-    memory.Store32(freed + pool, freedCount);
-    // The block goes to the head of the list of free ones
-    memory.Store32(block, first);
-    memory.Store32(head + pool, block);
+H3_REPLACE_INT(822E0608, pool_free_block_push, {
+    const uint32_t pool = ctx.r3.u32, block = ctx.r4.u32, bytes = ctx.r5.u32;
+    const uint32_t size = SizeOf(pool, bytes), first = Load32(size + kFirstFree);
+    Count(size + kInUse, -1);
+    Count(size + kFree, 1);
+    // It becomes the first one in the list of free blocks
+    Store32(block, first);
+    Store32(size + kFirstFree, block);
     return pool;
 })
 
-namespace
-{
-    // Takes something out of a list in which the entries know their neighbors by how far away they are in memory.
-    // (The code of offset_list_unlink)
-    std::optional<uint32_t> OffsetListUnlink(StoreOverlay& memory, uint32_t owner, uint32_t r4)
-    {
-        // Before each block there are 16 bytes about it
-        uint32_t offset = r4 - 16;
-        uint32_t node = offset == 0 ? 0 : offset + owner;
-        // So much more memory is free
-        memory.Store32(owner + 44, memory.Load32(node + 0) + memory.Load32(owner + 44));
-        uint32_t next = memory.Load32(node + 12);
-        // The next one gets the previous one as its previous; if there is none, it is the end of the list that moves
-        uint32_t first = next != 0 ? next + owner + 8 : owner + 52;
-        memory.Store32(first, memory.Load32(node + 8));
-        uint32_t previous = memory.Load32(node + 8);
-        next = memory.Load32(node + 12);
-        // And the other way round
-        uint32_t second = previous != 0 ? previous + owner + 12 : owner + 56;
-        memory.Store32(second, next);
-        // Can't be right: let the original function handle it. (The check compares stores by address, so words
-        // that partly overlap don't work either)
-        const uint32_t at[3] = { owner + 44, first, second };
-        for (uint32_t i = 0; i < 3; i++)
-            for (uint32_t j = i + 1; j < 3; j++)
-                if (at[i] != at[j] && (at[i] - at[j] < 4 || at[j] - at[i] < 4))
-                    return std::nullopt;
-        return owner;
-    }
-}
-
 // Takes a block of memory out of the list of those in use: it is free now.
-//   In:  r3 the memory; r4 the block's place in it
+//   In:  r3 memory {+44 how much is free, +52 the last block, +56 the first}; r4 where the block is in it. 16 bytes before the block are about
+//          it: {+0 its bytes, +8 the previous one, +12 the next}. All of these are distances from the start of the memory; 0 is none
 //   Out: r3 as it came
 // (name unconfirmed)
-H3_REPLACE_STORES(82286040, offset_list_unlink, {
-    StoreOverlay memory(stores);
-    return OffsetListUnlink(memory, ctx.r3.u32, ctx.r4.u32);
+H3_REPLACE_INT(82286040, offset_list_unlink, {
+    const uint32_t memory = ctx.r3.u32, place = ctx.r4.u32;
+    constexpr uint32_t kHeadBytes = 16;
+    const uint32_t entry = place == kHeadBytes ? 0 : memory + place - kHeadBytes;
+    Store32(memory + 44, Load32(entry) + Load32(memory + 44));
+    // The next one gets the previous one as its neighbor; with no next one, the end of the list moves
+    const uint32_t next = Load32(entry + 12);
+    Store32(next != 0 ? memory + next + 8 : memory + 52, Load32(entry + 8));
+    // And the other way round
+    const uint32_t previous = Load32(entry + 8), after = Load32(entry + 12);
+    Store32(previous != 0 ? memory + previous + 12 : memory + 56, after);
+    return memory;
 })
 
 // Deletes an object: gives its memory back, then its place in the list.
 //   In:  r3 object
-//   Out: r3 is what the original leaves there
+//   Out: r3 is a leftover
 // (name unconfirmed)
-H3_REPLACE_STORES(8231CF08, object_delete_with_offset_entry, {
-    constexpr uint32_t kTlsPool = 8;
-    constexpr uint32_t kTlsObjects = 168;
-    uint32_t handle = ctx.r3.u32, sp = ctx.r1.u32, frame = sp - 96;
-    StoreOverlay memory(stores);
-    memory.Store32(sp - 8, uint32_t(ctx.lr));
-    memory.Store32(frame, sp);
-    uint32_t tls = memory.Load32(ctx.r13.u32);
-    uint32_t header = memory.Load32(memory.Load32(tls + kTlsObjects) + 68) + ((handle << 4) & 0x000FFFF0);
-    uint32_t data = memory.Load32(header + 12);
-    // Its memory
+H3_REPLACE_INT(8231CF08, object_delete_with_offset_entry, {
+    const uint32_t object = ctx.r3.u32;
+    GuestFrame frame(ctx, base, 16);
+    const uint32_t entry = ObjectEntry(ctx, object), data = Load32(entry + 12);
     if (data != 0)
     {
-        uint32_t pool = memory.Load32(tls + kTlsPool);
-        if (!OffsetListUnlink(memory, pool, data - pool))
-            return std::nullopt;
-        memory.Store32(header + 12, 0);
+        const uint32_t pool = TlsSlot(ctx, tls::kObjectPool);
+        // The memory of its data, given as the distance from the start of the pool
+        Call(ctx, base, offset_list_unlink, pool, data - pool);
+        Store32(entry + 12, 0);
     }
-    // Its place in the list
-    uint32_t array = memory.Load32(tls + kTlsObjects);
-    if (!cseries::DatumDeleteCall(memory, frame, 0x8231CF60, ctx.r29.u64, ctx.r30.u64, ctx.r31.u64, array, handle))
-        return std::nullopt;
-    return array;
+    return Call(ctx, base, datum_delete, TlsSlot(ctx, tls::kObjects), object);
 })
 
 namespace
 {
-    // Works out the flags of a movement. (The code of motion_record_update_flags)
-    std::optional<uint32_t> MotionRecordUpdateFlags(StoreOverlay& memory, uint32_t source, uint32_t out, uint32_t motion)
+    // Is it another thing than in the last tick that moves it? {two numbers with 16 bits}
+    bool IsNewMover(uint32_t known, uint32_t motion)
     {
-        constexpr uint32_t kRealHundredth = 0x82058714;  // 0.01
-        // Is it still the same thing that moves it?
-        bool changed = memory.Load16(source + 36) != memory.Load16(motion + 80) || memory.Load16(source + 38) != memory.Load16(motion + 82);
-        if (!changed)
-        {
-            // By Pythagoras, but without the root: has it moved by more than 10 cm since then?
-            double d0 = Single(Real(memory, motion + 44) - Real(memory, motion + 56));
-            double d1 = Single(Real(memory, motion + 52) - Real(memory, motion + 64));
-            double d2 = Single(Real(memory, motion + 48) - Real(memory, motion + 60));
-            double squared = Single(d1 * d1 + Single(d0 * d0));
-            squared = Single(d2 * d2 + squared);
-            if (squared > double(objects::LoadFloat(kRealHundredth)))
-                memory.Store32(out + 0, memory.Load32(out + 0) | 4);
-        }
-        if (memory.Load8(source + 41) == 0)
-            return source;
-        // A push that was asked for from outside: add it, once
-        for (uint32_t o = 0; o < 12; o += 4)
-        {
-            double a = Real(memory, motion + 248 + o), b = Real(memory, source + 12 + o);
-            std::optional<double> sum = Exact(a, b, Single(a + b));
-            if (!sum)
-                return std::nullopt;
-            memory.Store32(out + 88 + o, SingleBits(*sum));
-        }
-        memory.Store8(out + 84, 1);
-        memory.Store8(source + 41, 0);
-        return source;
+        return Load16(motion + 80) != Load16(known + 36) || Load16(motion + 82) != Load16(known + 38);
     }
 }
 
 // Notes for the physics whether something that moves a body has jumped, and adds a push that was asked for.
-//   In:  r3 what is known from the last tick; r4 result; r5 how it moves now
+//   In:  r3 what is known from the last tick {+12 the push, +36 and +38 what moves it, +41 whether there is a push}; r4 result {+0 flags, +84
+//          whether there is a push, +88 the push}; r5 how it moves now {+44 where it is, +56 where it was, +80 and +82 what moves it, +248 its own
+//          push}
 //   Out: r3 as it came
 // (name unconfirmed)
-H3_REPLACE_STORES(822DFB90, motion_record_update_flags, {
-    if (ppc::FlushModeOn())
-        return std::nullopt;
-    StoreOverlay memory(stores);
-    return MotionRecordUpdateFlags(memory, ctx.r3.u32, ctx.r4.u32, ctx.r5.u32);
+H3_REPLACE_INT(822DFB90, motion_record_update_flags, {
+    ppc::FlushModeOff flushModeOff(ctx);
+    const uint32_t known = ctx.r3.u32, result = ctx.r4.u32, motion = ctx.r5.u32;
+    constexpr uint32_t kHasJumped = 4, kFarSquared = 0x82058714;  // 0.01: 10 cm, squared
+    if (!IsNewMover(known, motion))
+    {
+        // By Pythagoras, but without the root: has it moved by more than that since the last tick?
+        const double x = Single(Real(motion + 44) - Real(motion + 56)), z = Single(Real(motion + 52) - Real(motion + 64)),
+                     y = Single(Real(motion + 48) - Real(motion + 60));
+        const double squared = Single(y * y + Single(z * z + Single(x * x)));
+        if (squared > Real(kFarSquared))
+            Store32(result, Load32(result) | kHasJumped);
+    }
+    if (Load8(known + 41) == 0)
+        return known;
+    // The push from outside counts once
+    for (uint32_t i = 0; i < 12; i += 4)
+        StoreFloat(result + 88 + i, Single(Real(motion + 248 + i) + Real(known + 12 + i)));
+    Store8(result + 84, 1);
+    Store8(known + 41, 0);
+    return known;
 })
 
-// Works out how fast something moves that others stand on (a lift), so that they move with it without lagging
-// behind.
-//   In:  r3 what is known from the last tick; r4 result {+12 speed}; r5 how it moves now {+44 where, +56 where
-//        before, +68 how fast}
+// Works out how fast something moves that others stand on (a lift), so that they move with it without lagging behind.
+//   In:  r3 what is known from the last tick {+24 speed, +36 what moves it}; r4 result {+12 speed}; r5 how it moves now {+44 where it is, +56
+//          where it was, +68 speed, +80 what moves it}
 //   Out: r3 as it came
 // (name unconfirmed)
-H3_REPLACE_STORES(822DF9E0, motion_record_extrapolate, {
-    constexpr uint32_t kRealHalf = 0x82022DC0;  // 0.5
-    constexpr uint32_t kTlsGameTime = 188;
-    if (ppc::FlushModeOn())
-        return std::nullopt;
-    uint32_t source = ctx.r3.u32, out = ctx.r4.u32, motion = ctx.r5.u32, sp = ctx.r1.u32, frame = sp - 128;
-    StoreOverlay memory(stores);
-    // The original leaves its registers on the stack; so do we
-    memory.Store32(sp - 8, uint32_t(ctx.lr));
-    cseries::StoreRegister(memory, sp - 24, ctx.f30.u64);
-    cseries::StoreRegister(memory, sp - 16, ctx.f31.u64);
-    memory.Store32(frame, sp);
-    std::optional<uint32_t> result = MotionRecordUpdateFlags(memory, source, out, motion);
-    if (!result)
-        return std::nullopt;
-    bool nan = false;
-    // When a number is "not a number", let the original function handle it
-    auto check = [&](double value) {
-        if (std::isnan(value))
-            nan = true;
-        return value;
-    };
-    auto load = [&](uint32_t address) { return check(Real(memory, address)); };
-    uint32_t time = objects::TlsSlot(ctx, kTlsGameTime);
-    // Seconds per tick and ticks per second
-    double dt = load(time + 8);
-    int64_t tickCount = int16_t(memory.Load16(time + 4));
-    cseries::StoreRegister(memory, frame + 80, uint64_t(tickCount));
-    double ticks = Single(double(tickCount));
-    double vx = load(motion + 68), vy = load(motion + 72), vz = load(motion + 76);
-    // Where it would be by its speed, less where it is: that is what is missing, for each second
-    double y = check(Single(vy * dt + load(motion + 60)));
-    double z = check(Single(vz * dt + load(motion + 64)));
-    double x = check(Single(vx * dt + load(motion + 56)));
-    y = check(Single(y - load(motion + 48)));
-    z = check(Single(z - load(motion + 52)));
-    // Half a tick, squared: a difference in speed below this doesn't count (see below)
-    double halfStep = check(Single(dt * double(objects::LoadFloat(kRealHalf))));
-    x = check(Single(x - load(motion + 44)));
-    double limit = check(Single(halfStep * halfStep));
-    // A second has this many ticks
-    y = check(Single(y * ticks));
-    z = check(Single(z * ticks));
-    x = check(Single(x * ticks));
-    // How much does this differ from its own speed?
-    double ey = check(Single(y - vy)), ez = check(Single(z - vz)), ex = check(Single(x - vx));
-    // Compare the squares: that saves a square root
-    double squared = check(Single(ey * ey));
-    squared = check(Single(ez * ez + squared));
-    squared = check(Single(ex * ex + squared));
-    if (nan)
-        return std::nullopt;
-    memory.Store32(frame + 84, SingleBits(y));
-    memory.Store32(frame + 88, SingleBits(z));
-    memory.Store32(frame + 80, SingleBits(x));
-    // Nearly the same, or another kind of movement: then just copy it
-    bool copy = squared < limit;
-    if (!copy)
-        copy = memory.Load16(motion + 80) != memory.Load16(source + 36) || memory.Load16(motion + 82) != memory.Load16(source + 38);
-    // Only a little, or it is something new: take it as it is
-    if (copy)
+H3_REPLACE_INT(822DF9E0, motion_record_extrapolate, {
+    ppc::FlushModeOff flushModeOff(ctx);
+    const uint32_t known = ctx.r3.u32, result = ctx.r4.u32, motion = ctx.r5.u32;
+    GuestFrame frame(ctx, base, 48);
+    Call(ctx, base, motion_record_update_flags, known, result, motion);
+    const uint32_t clock = TlsSlot(ctx, tls::kGameTimeGlobals);
+    const double secondsPerTick = Real(clock + 8), ticksPerSecond = Single(double(int16_t(Load16(clock + 4))));
+    // By its speed it would be a bit further now than where it was. How far is that from where it is, for each second? And how much does this differ
+    // from its speed?
+    double wanted[3], difference[3];
+    for (uint32_t i = 0; i < 3; i++)
     {
-        uint32_t a = memory.Load32(frame + 80), b = memory.Load32(frame + 84), c = memory.Load32(frame + 88);
-        memory.Store32(out + 12, a);
-        memory.Store32(out + 16, b);
-        memory.Store32(out + 20, c);
+        const double speed = Real(motion + 68 + i * 4), expected = Single(speed * secondsPerTick + Real(motion + 56 + i * 4));
+        wanted[i] = Single(Single(expected - Real(motion + 44 + i * 4)) * ticksPerSecond);
+        difference[i] = Single(wanted[i] - speed);
     }
+    for (uint32_t i = 0; i < 3; i++)
+        StoreFloat(frame.Address(0) + i * 4, wanted[i]);
+    // Compare the squares: that saves a square root
+    const double most = Single(secondsPerTick * Real(kHalf));
+    const double squared = Single(difference[0] * difference[0] + Single(difference[2] * difference[2] + Single(difference[1] * difference[1])));
+    if (squared < Single(most * most) || IsNewMover(known, motion))
+        // Only a little, or something new moves it: take it as it is
+        Copy(result + 12, frame.Address(0), 12);
     else
     {
-        // Too much: go only a part of the way. The scale turns the whole way into just the part that is allowed in this
-        // tick
-        double length = check(Single(std::sqrt(squared)));
-        double scale = check(Single(halfStep / check(Single(length * dt))));
-        double px = check(Single(scale * ex)), py = check(Single(ey * scale)), pz = check(Single(ez * scale));
-        // New place = old place + that part, for x, y and z. A number that isn't valid is left to the original
-        double ox = check(Single(load(motion + 68) + px));
-        if (nan)
-            return std::nullopt;
-        memory.Store32(out + 12, SingleBits(ox));
-        // The same for y
-        double oy = check(Single(load(motion + 72) + py));
-        if (nan)
-            return std::nullopt;
-        memory.Store32(out + 16, SingleBits(oy));
-        // And for z
-        double oz = check(Single(load(motion + 76) + pz));
-        if (nan)
-            return std::nullopt;
-        memory.Store32(out + 20, SingleBits(oz));
+        // Too much: go only a part of the way, so that the speed changes by no more than is allowed in a tick
+        const double part = Single(most / Single(Single(std::sqrt(squared)) * secondsPerTick));
+        for (uint32_t i = 0; i < 3; i++)
+            StoreFloat(result + 12 + i * 4, Single(Real(motion + 68 + i * 4) + Single(difference[i] * part)));
     }
     // Remember it for the next tick
-    for (uint32_t o = 0; o < 12; o += 4)
-        memory.Store32(source + 24 + o, memory.Load32(motion + 68 + o));
-    memory.Store16(source + 36, memory.Load16(motion + 80));
-    memory.Store16(source + 38, memory.Load16(motion + 82));
-    return *result;
+    Copy(known + 24, motion + 68, 12);
+    Store16(known + 36, Load16(motion + 80));
+    Store16(known + 38, Load16(motion + 82));
+    return known;
 })
 
 // Gives how far a number is between two others, 0 to 1, on something that repeats like a clock ("from 11 to 2").
 //   In:  f1 number; f2 from; f3 to; f4 after how much it repeats; r7 where to put it
-//   Out: r3 = 1, or 0 when it isn't between them
+//   Out: r3 = 1, or 0 when it isn't between them. (Then what was at r7 is still brought between 0 and 1)
 // (name unconfirmed)
-H3_REPLACE_STORES(8228FA80, range_fraction_wrapped, {
-    if (ppc::FlushModeOn())
-        return std::nullopt;
-    constexpr uint32_t kRealOne = 0x820221FC;  // 1.0
-    constexpr uint32_t kRealZero = 0x8202251C;  // 0.0
-    uint32_t out = ctx.r7.u32;
-    double x = ctx.f1.f64, low = ctx.f2.f64, high = ctx.f3.f64, period = ctx.f4.f64;
-    StoreOverlay memory(stores);
-    double zero = double(objects::LoadFloat(kRealZero));
-    uint32_t oneBits = objects::FloatRegisterBits(objects::Load32(kRealOne));
-    uint32_t zeroBits = objects::FloatRegisterBits(objects::Load32(kRealZero));
-    uint32_t result = 0;
-    bool clamp = true;
-    // Past the end and on from the beginning, like "from 11 to 2"
-    if (low > high)
+H3_REPLACE_INT(8228FA80, range_fraction_wrapped, {
+    ppc::FlushModeOff flushModeOff(ctx);
+    const double number = ctx.f1.f64, from = ctx.f2.f64, to = ctx.f3.f64, period = ctx.f4.f64;
+    const uint32_t out = ctx.r7.u32;
+    uint32_t isBetween = 0;
+    if (from > to)
     {
-        // The range goes over the end: its length is the part up to the end plus the part after the beginning
-        double span = Single(period - low);
-        double total = Single(span + high);
-        std::optional<double> numerator;
-        // In which of the two parts is x? In neither: it is outside the range
-        if (!(x < low))
-            numerator = Single(x - low);
-        else if (!(x > high))
-            numerator = Single(span + x);
-        if (numerator)
+        // Over the end and on from the beginning: as long as both parts together. In which of them is the number?
+        const double toEnd = Single(period - from), length = Single(toEnd + to);
+        if (!(number < from))
         {
-            // How far through the range x is, from 0 to 1
-            double fraction = Single(*numerator / total);
-            memory.Store32(out, SingleBits(fraction));
-            result = 1;
+            StoreFloat(out, Single(Single(number - from) / length));
+            isBetween = 1;
+        }
+        else if (!(number > to))
+        {
+            StoreFloat(out, Single(Single(toEnd + number) / length));
+            isBetween = 1;
         }
     }
-    else if (!(x < low) && !(x > high))
+    else if (!(number < from) && !(number > to))
     {
-        double span = Single(high - low);
-        result = 1;
-        // From and to are the same
-        if (!(span > zero))
-        {
-            memory.Store32(out, oneBits);
-            memory.Store32(out, oneBits);
-            clamp = false;
-        }
-        else
-            memory.Store32(out, SingleBits(Single(Single(x - low) / span)));
+        // When both ends are the same, it is at the end
+        const double length = Single(to - from);
+        StoreFloat(out, length > Real(kZero) ? Single(Single(number - from) / length) : Real(kOne));
+        isBetween = 1;
     }
-    if (!clamp)
-        return result;
-    // Between 0 and 1
-    double value = Real(memory, out);
-    if (!(value > zero))
-        memory.Store32(out, zeroBits);
-    else if (!(value < double(objects::LoadFloat(kRealOne))))
-        memory.Store32(out, oneBits);
-    else
-        memory.Store32(out, objects::FloatRegisterBits(memory.Load32(out)));
-    return result;
+    StoreFloat(out, ClampToUnit(Real(out)));
+    return isBetween;
 })
-
-namespace
-{
-    // A stored number, times a factor. False when a number isn't one (NaN)
-    bool ScaleReal(StoreOverlay& memory, uint32_t address, double scale)
-    {
-        double value = Real(memory, address);
-        // Read, multiply, write back
-        std::optional<double> product = Exact(value, scale, Single(value * scale));
-        if (!product)
-            return false;
-        memory.Store32(address, SingleBits(*product));
-        return true;
-    }
-}
 
 // Multiplies certain numbers of a list, for the physics.
-//   In:  r3 numbers; r4 which ones {how many, address of their places}; f1 by what
+//   In:  r3 numbers; r4 which ones: how many in its upper half, and in its lower half the address of their places; f1 by what
 //   Out: r3 as it came
 // (name unconfirmed)
-H3_REPLACE_STORES(82289B90, reals_scale_indexed, {
-    // In this mode the console makes very small numbers 0, and we don't: let the original function handle it
-    if (ppc::FlushModeOn())
-        return std::nullopt;
-    uint32_t reals = ctx.r3.u32;
-    double scale = ctx.f1.f64;
-    StoreOverlay memory(stores);
-    // The list comes in a register: its upper half says how many, its lower half where they are. The original stores
-    // it on the stack and reads both from there
-    cseries::StoreRegister(memory, ctx.r1.u32 + 24, ctx.r4.u64);
-    int32_t count = int32_t(memory.Load32(ctx.r1.u32 + 24));
-    uint32_t indices = memory.Load32(ctx.r1.u32 + 28);
-    // So many can't be right
-    if (count > kMaxCount)
-        return std::nullopt;
-    // Multiply each of them. An address has 4 bytes per number
+H3_REPLACE_INT(82289B90, reals_scale_indexed, {
+    ppc::FlushModeOff flushModeOff(ctx);
+    const uint32_t numbers = ctx.r3.u32;
+    const double factor = ctx.f1.f64;
+    // Both halves go over the stack
+    const uint32_t which = ctx.r1.u32 + 24;
+    Store64(which, ctx.r4.u64);
+    const int32_t count = int32_t(Load32(which));
+    const uint32_t places = Load32(which + 4);
     for (int32_t i = 0; i < count; i++)
-        if (!ScaleReal(memory, reals + (memory.Load32(indices + 4 * uint32_t(i)) << 2), scale))
-            return std::nullopt;
-    return reals;
+    {
+        const uint32_t number = numbers + Load32(places + uint32_t(i) * 4) * 4;
+        StoreFloat(number, Single(Real(number) * factor));
+    }
+    return numbers;
 })
 
-// Puts six numbers of a symmetric matrix into a larger one, each a certain distance after the other, and multiplies
-// them.
-//   In:  r3 six numbers; r4 where to; r5 the first place; r6 distance; f1 for the 2nd, 3rd and 6th; f2 for the
-//        others
+// Puts the six numbers of a symmetric matrix into a larger list, each a certain distance after the other, and multiplies them.
+//   In:  r3 six numbers; r4 where to; r5 the first place; r6 distance; f1 for the 2nd, 3rd and 6th; f2 for the others
 //   Out: r3 as it came
 // (name unconfirmed)
-H3_REPLACE_STORES(82289C58, reals_scatter_scaled, {
-    // In this mode the console makes very small numbers 0, and we don't: let the original function handle it
-    if (ppc::FlushModeOn())
-        return std::nullopt;
-    uint32_t reals = ctx.r3.u32, out = ctx.r4.u32, start = ctx.r5.u32, stride = ctx.r6.u32;
-    StoreOverlay memory(stores);
-    cseries::StoreRegister(memory, ctx.r1.u32 - 8, ctx.r31.u64);
-    // Where the k-th number goes
-    auto slot = [&](uint32_t k) { return out + ((k * stride + start) << 2); };
-    // First copy all six
-    for (uint32_t k = 0; k < 6; k++)
-        memory.Store32(slot(k), objects::FloatRegisterBits(memory.Load32(reals + 4 * k)));
-    // Then multiply them: three by one number, and three by the other, in the original's order
-    for (uint32_t k : { 1u, 5u, 2u })
-        if (!ScaleReal(memory, slot(k), ctx.f1.f64))
-            return std::nullopt;
-    for (uint32_t k : { 0u, 4u, 3u })
-        if (!ScaleReal(memory, slot(k), ctx.f2.f64))
-            return std::nullopt;
-    return reals;
+H3_REPLACE_INT(82289C58, reals_scatter_scaled, {
+    ppc::FlushModeOff flushModeOff(ctx);
+    const uint32_t numbers = ctx.r3.u32, out = ctx.r4.u32, first = ctx.r5.u32, distance = ctx.r6.u32;
+    const double factor = ctx.f1.f64, factorOfOthers = ctx.f2.f64;
+    const auto Place = [&](uint32_t which) { return out + (first + which * distance) * 4; };
+    for (uint32_t i = 0; i < 6; i++)
+        StoreFloat(Place(i), Real(numbers + i * 4));
+    // All six are copied before the first one is multiplied: with a distance of 0 they all go to the same place
+    for (uint32_t i : {1u, 5u, 2u})
+        StoreFloat(Place(i), Single(Real(Place(i)) * factor));
+    for (uint32_t i : {0u, 4u, 3u})
+        StoreFloat(Place(i), Single(Real(Place(i)) * factorOfOthers));
+    return numbers;
 })
 
 // Gets a block of memory from the physics library's memory.
-//   In:  r3 memory; r4 size, 8192 at most
+//   In:  r3 memory; r4 how many bytes, 8192 at most
 //   Out: r3 = block, or 0 when there is none
 // (name unconfirmed)
-H3_REPLACE_STORES(82103AE8, pool_block_allocate, {
-    uint32_t pool = ctx.r3.u32, sp = ctx.r1.u32;
-    int32_t size = ctx.r4.s32;
-    StoreOverlay memory(stores);
-    // The original leaves its registers on the stack; so do we
-    const PPCRegister* saved[] = { &ctx.r24, &ctx.r25, &ctx.r26, &ctx.r27, &ctx.r28, &ctx.r29, &ctx.r30, &ctx.r31 };
-    for (int n = 24; n <= 31; n++)
-        cseries::StoreRegister(memory, sp - 8 * uint32_t(33 - n), saved[n - 24]->u64);
-    memory.Store32(sp - 8, uint32_t(ctx.lr));
-    if (size > 8192)
-        return 0u;
-    // Which size? Small ones have a table by the byte, large ones by the kilobyte
-    uint32_t sizeClass;
-    if (size <= 512)
-        sizeClass = uint32_t(int32_t(int8_t(memory.Load8(uint32_t(size) + pool + 2756))));
-    else
-        sizeClass = memory.Load32(((uint32_t((size - 1) >> 10) + 818) << 2) + pool);
-    // Each size has its counts and its list of free blocks in the pool. Here is where this size keeps them
-    uint32_t used = ((sizeClass + 832) << 2) + pool;
-    uint32_t head = ((sizeClass + 655) << 2) + pool;
-    uint32_t freed = ((sizeClass + 0xE1373) << 2) + pool;
-    uint32_t carved = ((sizeClass + 0xE1362) << 2) + pool;
-    // One more block of this size is in use
-    memory.Store32(used, memory.Load32(used) + 1);
+H3_REPLACE_INT(82103AE8, pool_block_allocate, {
+    const uint32_t pool = ctx.r3.u32, bytes = ctx.r4.u32;
+    constexpr uint32_t kCutAtOnce = 512;
+    if (int32_t(bytes) > int32_t(kPageBytes))
+        return 0;
+    const uint32_t size = SizeOf(pool, bytes), free = Load32(size + kFirstFree);
+    Count(size + kInUse, 1);
     // Is there a free one of this size? Take the first
-    uint32_t block = memory.Load32(head);
-    if (block != 0)
+    if (free != 0)
     {
-        memory.Store32(head, memory.Load32(block));
-        memory.Store32(freed, memory.Load32(freed) - 1);
-        return block;
+        Store32(size + kFirstFree, Load32(free));
+        Count(size + kFree, -1);
+        return free;
     }
-    constexpr uint32_t kPagesLow = 0x384D80, kPagesHigh = 0x384D84;
-    uint32_t blockSize = memory.Load32(((sizeClass + 672) << 2) + pool);
-    uint32_t usedAfter;
-    // Small ones are cut from a page of 8 KB
-    if (size <= 512)
+    // All pages are taken: there is no memory left. (Small blocks ask this only when their present page is full)
+    const uint32_t blockBytes = Load32(size + kBlockBytes);
+    const bool isSmall = int32_t(bytes) <= int32_t(kLargestSmall),
+               needsPage = !isSmall || Load32(pool + kCutAt) + blockBytes > Load32(pool + kCutEnd);
+    if (needsPage && int32_t(Load32(pool + kSmallPages) + Load32(pool + kLargePages)) >= int32_t(kPages))
+        return 0;
+    uint32_t block, inUse;
+    if (isSmall)
     {
-        uint32_t cursor = memory.Load32(pool + 2616) + blockSize;
-        // The page is full: begin a new one, if there is any left (450 in all)
-        if (cursor > memory.Load32(pool + 2612))
+        if (needsPage)
         {
-            // Two counters share the pages of the pool; together they can't pass 450
-            uint32_t pages = memory.Load32(pool + kPagesLow);
-            if (int32_t(memory.Load32(pool + kPagesHigh) + pages) >= 450)
-                return 0u;
-            // Each page is 8,192 bytes; the last 64 aren't used for blocks
-            uint32_t page = ((pages << 13) & 0xFFFFE000u) + pool + 3408;
-            uint32_t total = memory.Load32(pool + 3304) + 1;
-            memory.Store32(pool + kPagesLow, pages + 1);
-            memory.Store32(pool + 3304, total);
-            memory.Store32(pool + 2608, page);
-            memory.Store32(pool + 2616, page);
-            memory.Store32(pool + 2612, page + 8128);
+            // Begin a new page. Its last 64 bytes aren't used
+            const uint32_t page = pool + kFirstPage + Load32(pool + kSmallPages) * kPageBytes;
+            Count(pool + kSmallPages, 1);
+            Count(pool + kPagesTaken, 1);
+            Store32(pool + kCutPage, page);
+            Store32(pool + kCutAt, page);
+            Store32(pool + kCutEnd, page + kUsablePageBytes);
         }
         // Cut the block from the page: the next one begins right after it
-        block = memory.Load32(pool + 2616);
-        cursor = block + blockSize;
-        memory.Store32(pool + 2616, cursor);
-        usedAfter = memory.Load32(used);
-        // Cut a few more at once, and put them into the list of free ones. How much has been cut in this round
-        uint32_t running = blockSize;
-        for (uint32_t steps = 0;; steps++)
+        block = Load32(pool + kCutAt);
+        Store32(pool + kCutAt, block + blockBytes);
+        inUse = Load32(size + kInUse);
+        // Cut a few more at once for the list of free ones: until it is 512 bytes or more and a multiple of 256, or until the page is full
+        for (uint32_t cut = blockBytes; int32_t(cut) < int32_t(kCutAtOnce) || cut % 256 != 0; cut += blockBytes)
         {
-            // Stop after 512 bytes or more, when a multiple of 256 is reached...
-            if (int32_t(running) >= 512 && (running & 0xFF) == 0)
+            const uint32_t next = Load32(pool + kCutAt);
+            if (next + blockBytes >= Load32(pool + kCutEnd))
                 break;
-            // ...or when the room for new blocks is used up
-            if (!(cursor + blockSize < memory.Load32(pool + 2612)))
-                break;
-            // This many can't be right: let the original function handle it
-            if (steps > 0x10000)
-                return std::nullopt;
-            // The new block goes to the front of the list of free ones: its first word points at the one that was the
-            // first. The counts of blocks in use, cut and free change with it. Reads and writes are in the original's
-            // order, because the counts can lie next to each other
-            uint32_t usedNow = memory.Load32(used) - 1;
-            uint32_t first = memory.Load32(head);
-            uint32_t carvedNow = memory.Load32(carved) + 1;
-            // One less in use, one more that was cut off and is free
-            memory.Store32(used, usedNow);
-            uint32_t freedNow = memory.Load32(freed) + 1;
-            running += blockSize;
-            memory.Store32(carved, carvedNow);
-            memory.Store32(freed, freedNow);
-            // It goes to the front of the list: its first word points to the one that was first before
-            memory.Store32(cursor, first);
-            memory.Store32(head, cursor);
-            // On to where the next block begins
-            cursor = memory.Load32(pool + 2616) + blockSize;
-            memory.Store32(pool + 2616, cursor);
+            AddCutBlock(size, next);
+            Store32(pool + kCutAt, Load32(pool + kCutAt) + blockBytes);
         }
     }
     else
     {
-        // Large ones have a page of their own, taken from the other end
-        uint32_t high = memory.Load32(pool + kPagesHigh);
-        // The small pages grow from one end and the large ones from the other. All 450 are taken:
-        // there is no memory left
-        if (int32_t(memory.Load32(pool + kPagesLow) + high) >= 450)
-            return 0u;
-        uint32_t total = memory.Load32(pool + 3304) + 1;
-        high += 1;
-        memory.Store32(pool + kPagesHigh, high);
-        memory.Store32(pool + 3304, total);
-        usedAfter = memory.Load32(used);
-        // A page has 8192 bytes
-        block = pool - ((high << 13) & 0xFFFFE000u) + 0x384D50;
-        uint32_t at = block + blockSize;
-        // Cut the rest of the page too, and put it into the list of free ones
-        if (int32_t(blockSize) < 8192)
-        {
-            // How much of the page (8192 bytes) has been cut
-            uint32_t offset = blockSize;
-            for (uint32_t steps = 0;; steps++)
-            {
-                if (steps > 0x10000)
-                    return std::nullopt;
-                uint32_t carvedNow = memory.Load32(carved) + 1;
-                uint32_t freedNow = memory.Load32(freed) + 1;
-                // The same as above: put it to the front of the list, and count it
-                offset += blockSize;
-                uint32_t usedNow = memory.Load32(used) - 1;
-                uint32_t first = memory.Load32(head);
-                memory.Store32(carved, carvedNow);
-                memory.Store32(freed, freedNow);
-                memory.Store32(used, usedNow);
-                // The first word of a free block points to the next free block
-                memory.Store32(at, first);
-                memory.Store32(head, at);
-                at += blockSize;
-                if (!(int32_t(offset) < 8192))
-                    break;
-            }
-        }
+        // A page of its own from the other end. What the block doesn't need of it goes to the list of free ones, too
+        Count(pool + kLargePages, 1);
+        Count(pool + kPagesTaken, 1);
+        inUse = Load32(size + kInUse);
+        block = pool + kLastPage - Load32(pool + kLargePages) * kPageBytes;
+        for (uint32_t cut = blockBytes; int32_t(cut) < int32_t(kPageBytes); cut += blockBytes)
+            AddCutBlock(size, block + cut);
     }
-    // The block that the caller gets counts as in use
-    memory.Store32(used, usedAfter);
-    memory.Store32(carved, memory.Load32(carved) + 1);
+    // Only the block that the caller gets is in use
+    Store32(size + kInUse, inUse);
+    Count(size + kCut, 1);
     return block;
 })
 
-namespace
-{
-    // Puts something into a table for looking it up faster. The original calls a function for this
-    // (hashed_cache_insert), which leaves some registers on the stack; so do we
-    uint32_t HashedCacheInsert(StoreOverlay& memory, uint32_t kind, uint32_t key, uint32_t sp, uint32_t lr, uint64_t r29, uint64_t r30,
-        uint64_t r31)
-    {
-        constexpr uint32_t kCache = 0x82EE94E0;  // a store of blocks to give out
-        constexpr uint32_t kCount = 0x19800, kCursor = 0x19804;
-        // The original leaves its registers on the stack; so do we
-        cseries::StoreRegister(memory, sp - 32, r29);
-        cseries::StoreRegister(memory, sp - 24, r30);
-        cseries::StoreRegister(memory, sp - 16, r31);
-        memory.Store32(sp - 8, lr);
-        // How the processor shifts: 32 places or more give 0
-        auto slw = [&](uint32_t shift) { return (shift & 0x20) ? 0u : key << (shift & 0x1F); };
-        auto srw = [&](uint32_t shift) { return (shift & 0x20) ? 0u : key >> (shift & 0x1F); };
-        uint32_t cursor = memory.Load32(kCache + kCursor);
-        int32_t count = int32_t(memory.Load32(kCache + kCount));
-        uint32_t a = srw(kind + 12) | slw(kind + 20);
-        uint32_t b = srw(kind + 24) | slw(kind + 8);
-        uint32_t c = slw(kind + 36) | slw(kind - 4);
-        // From the key to one of 4096 lists: mixed so that similar keys land in different ones
-        uint32_t bucket = (a + b + c + key) & 0xFFF;
-        uint32_t entry = cursor * 12 + kCache + 8192;
-        auto entryAt = [](int32_t index, uint32_t offset) { return uint32_t(index) * 12 + kCache + offset; };
-        // All 512 places are taken: the oldest has to go
-        bool evicted = count == 512;
-        if (evicted)
-        {
-            // Take it out of its list The one before now points to the one after. With none before, the list itself
-            // begins with the one after
-            int32_t previous = int16_t(memory.Load16(entry + 10));
-            if (previous != -1)
-                memory.Store16(entryAt(previous, 8200), memory.Load16(entry + 8));
-            else
-                memory.Store16((uint32_t(int32_t(int16_t(memory.Load16(entry + 6)))) << 1) + kCache, memory.Load16(entry + 8));
-            // The other way round too: the one after now points back to the one before
-            int32_t next = int16_t(memory.Load16(entry + 8));
-            if (next != -1)
-                memory.Store16(entryAt(next, 8202), memory.Load16(entry + 10));
-            // The entry itself is empty now
-            memory.Store32(entry + 0, 0xFFFFFFFF);
-            memory.Store32(entry + 4, 0xFFFFFFFF);
-            memory.Store32(entry + 8, 0xFFFFFFFF);
-        }
-        else
-            memory.Store32(kCache + kCount, uint32_t(count + 1));
-        uint16_t self = uint16_t(cursor);
-        // The new one goes to the head of its list
-        int32_t head = int16_t(memory.Load16((bucket << 1) + kCache));
-        // What it is found by, its kind, which list it is in, and nothing before it
-        memory.Store32(entry + 0, key);
-        memory.Store16(entry + 4, uint16_t(kind));
-        memory.Store16(entry + 6, uint16_t(bucket));
-        memory.Store16(entry + 10, 0xFFFF);
-        memory.Store16(entry + 8, uint16_t(head));
-        memory.Store16((bucket << 1) + kCache, self);
-        // The one that was first comes after it now
-        if (head != -1)
-            memory.Store16(entryAt(head, 8202), self);
-        uint32_t result = cursor * 176 + kCache + 14336;
-        // Next time the next place; after 511 comes 0
-        int32_t next = int32_t(memory.Load32(kCache + kCursor)) + 1;
-        int32_t quotient = next >> 9;
-        if (next < 0 && (next & 0x1FF) != 0)
-            quotient += 1;
-        memory.Store32(kCache + kCursor, uint32_t(next - (quotient << 9)));
-        if (evicted)
-        {
-            memory.Store32(entry + 4, memory.Load32(entry + 4));
-            memory.Store32(entry + 8, memory.Load32(entry + 8));
-        }
-        return result;
-    }
-}
-
 // Makes a place in a cache for something that was worked out, so that it needn't be done again.
-//   In:  r3 and r4 the key: what it is about
+//   In:  r3 kind and r4 key: what it is about
 //   Out: r3 = the place (176 bytes)
 // (name unconfirmed)
-H3_REPLACE_STORES(82260350, hashed_cache_insert, {
-    StoreOverlay memory(stores);
-    return HashedCacheInsert(memory, ctx.r3.u32, ctx.r4.u32, ctx.r1.u32, uint32_t(ctx.lr), ctx.r29.u64, ctx.r30.u64, ctx.r31.u64);
+H3_REPLACE_INT(82260350, hashed_cache_insert, {
+    const uint32_t kind = ctx.r3.u32, key = ctx.r4.u32;
+    const uint32_t which = Load32(kPhysicsBlocks + kNextEntry), entry = CacheEntry(which), list = CacheList(kind, key);
+    if (Load32(kPhysicsBlocks + kEntriesUsed) == kEntries)
+    {
+        // All places are taken: the oldest has to go. The one before it in its list, or the list itself, now goes on with the one after it
+        const uint32_t previous = SignedShort(entry + 10);
+        Store16(previous != kNone ? CacheEntry(previous) + 8 : kPhysicsBlocks + SignedShort(entry + 6) * 2, Load16(entry + 8));
+        const uint32_t next = SignedShort(entry + 8);
+        if (next != kNone)
+            Store16(CacheEntry(next) + 10, Load16(entry + 10));
+        for (uint32_t i = 0; i < kEntryBytes; i += 4)
+            Store32(entry + i, kNone);
+    }
+    else
+        Store32(kPhysicsBlocks + kEntriesUsed, Load32(kPhysicsBlocks + kEntriesUsed) + 1);
+    // The new one becomes the first in its list
+    const uint32_t listAt = kPhysicsBlocks + list * 2, first = SignedShort(listAt);
+    Store32(entry, key);
+    Store16(entry + 4, kind);
+    Store16(entry + 6, list);
+    Store16(entry + 10, 0xFFFF);
+    Store16(entry + 8, first);
+    Store16(listAt, which);
+    if (first != kNone)
+        Store16(CacheEntry(first) + 10, which);
+    // Next time it is the next place; after the last one comes the first
+    Store32(kPhysicsBlocks + kNextEntry, Remainder(Load32(kPhysicsBlocks + kNextEntry) + 1, kEntries));
+    return CacheData(which);
 })
 
 // Looks for something in a cache, and makes a place for it when it isn't there.
-//   In:  r3 and r4 the key: what it is about; r5 where to put the place
-//   Out: r3 = 1 found, 0 new
+//   In:  r3 kind and r4 key: what it is about; r5 where to put the address of its place
+//   Out: r3 = 1 when it was there, 0 when the place is new
 // (name unconfirmed)
-H3_REPLACE_STORES(821042E0, hashed_cache_find_or_insert, {
-    constexpr uint32_t kCache = 0x82EE94E0;  // a store of blocks to give out
-    constexpr uint32_t kMaxChain = 4096;
-    uint32_t kind = ctx.r3.u32, key = ctx.r4.u32, out = ctx.r5.u32, sp = ctx.r1.u32, frame = sp - 112;
-    StoreOverlay memory(stores);
-    cseries::StoreRegister(memory, sp - 32, ctx.r29.u64);
-    cseries::StoreRegister(memory, sp - 24, ctx.r30.u64);
-    cseries::StoreRegister(memory, sp - 16, ctx.r31.u64);
-    memory.Store32(sp - 8, uint32_t(ctx.lr));
-    memory.Store32(frame, sp);
-    // How the processor shifts: 32 places or more give 0
-    auto slw = [&](uint32_t shift) { return (shift & 0x20) ? 0u : key << (shift & 0x1F); };
-    auto srw = [&](uint32_t shift) { return (shift & 0x20) ? 0u : key >> (shift & 0x1F); };
-    uint32_t a = srw(kind + 12) | slw(kind + 20);
-    uint32_t b = srw(kind + 24) | slw(kind + 8);
-    uint32_t c = slw(kind + 36) | slw(kind - 4);
-    // From the key to one of 4096 lists, as above
-    uint32_t bucket = (a + b + c + key) & 0xFFF;
-    int32_t index = int16_t(memory.Load16((bucket << 1) + kCache));
-    // Go through that list
-    for (uint32_t steps = 0; index != -1; steps++)
-    {
-        if (steps > kMaxChain)
-            return std::nullopt;
-        uint32_t entry = uint32_t(index) * 12 + kCache + 8192;
-        // This is the one: give out where its data is (176 bytes each)
-        if (memory.Load32(entry + 0) == key && int32_t(int16_t(memory.Load16(entry + 4))) == int32_t(kind))
+H3_REPLACE_INT(821042E0, hashed_cache_find_or_insert, {
+    const uint32_t kind = ctx.r3.u32, key = ctx.r4.u32, out = ctx.r5.u32;
+    GuestFrame frame(ctx, base, 32);
+    // Go through its list
+    for (uint32_t which = SignedShort(kPhysicsBlocks + CacheList(kind, key) * 2); which != kNone; which = SignedShort(CacheEntry(which) + 8))
+        if (Load32(CacheEntry(which)) == key && SignedShort(CacheEntry(which) + 4) == kind)
         {
-            memory.Store32(out, uint32_t(index) * 176 + kCache + 14336);
-            return 1u;
+            Store32(out, CacheData(which));
+            return 1;
         }
-        index = int16_t(memory.Load16(entry + 8));
-    }
-    // It isn't in there yet: put it in
-    uint32_t result = HashedCacheInsert(memory, kind, key, frame, 0x821043C0, ctx.r3.u64 - 4, ctx.r5.u64, 0);
-    memory.Store32(out, result);
-    return 0u;
+    Store32(out, Call(ctx, base, hashed_cache_insert, kind, key));
+    return 0;
 })
 
 // Puts a block of memory into the list of those in use, between two others.
-//   In:  r3 the memory; r4 block; r5 size; r8 the one before it, or 0; r9 the one after it, or 0
-//   Out: r3 = the record about it
+//   In:  r3 memory {+52 the last block, +56 the first, +63 whether there are notes for finding mistakes}; r4 block; r5 its bytes; r8 the one
+//          before it, or 0; r9 the one after it, or 0
+//   Out: r3 = the 16 bytes about it (see offset_list_unlink)
 // (name unconfirmed)
-H3_REPLACE_STORES(822861E8, offset_list_insert, {
-    constexpr uint32_t kTimeStampBundleImport = 0x82000630;  // where the system keeps its clock: at +16 of it, the time in milliseconds
-    constexpr uint32_t kTickCount = 16;
-    uint32_t owner = ctx.r3.u32, block = ctx.r4.u32, previous = ctx.r8.u32, next = ctx.r9.u32, sp = ctx.r1.u32;
-    StoreOverlay memory(stores);
-    // The original leaves its registers on the stack; so do we
-    const PPCRegister* saved[] = { &ctx.r25, &ctx.r26, &ctx.r27, &ctx.r28, &ctx.r29, &ctx.r30, &ctx.r31 };
-    for (uint32_t i = 0; i < 7; i++)
-        cseries::StoreRegister(memory, sp - 64 + 8 * i, saved[i]->u64);
-    memory.Store32(sp - 8, uint32_t(ctx.lr));
-    memory.Store32(sp - 144, sp);
-    // For finding mistakes there can be another record before it: with "head" and the time
-    bool debug = memory.Load8(owner + 63) != 0;
-    uint32_t node = debug ? block + 16 : block;
-    if (debug && block != 0)
+H3_REPLACE_INT(822861E8, offset_list_insert, {
+    const uint32_t memory = ctx.r3.u32, block = ctx.r4.u32, bytes = ctx.r5.u32, previous = ctx.r8.u32, next = ctx.r9.u32;
+    constexpr uint32_t kHead = 0x68656164, kNoteBytes = 16;  // the letters "head"
+    GuestFrame frame(ctx, base, 64);
+    const bool hasNote = Load8(memory + 63) != 0;
+    const uint32_t entry = hasNote ? block + kNoteBytes : block;
+    if (hasNote && block != 0)
     {
-        memory.Store32(block + 4, 0);
-        memory.Store32(block + 8, 0);
-        memory.Store32(block + 0, 0x68656164);
-        memory.Store32(block + 12, memory.Load32(memory.Load32(kTimeStampBundleImport) + kTickCount));
+        // For finding mistakes: "head" and the time before it
+        Store32(block + 4, 0);
+        Store32(block + 8, 0);
+        Store32(block, kHead);
+        Store32(block + 12, Call(ctx, base, system_milliseconds));
     }
-    // Its size, and the distances of its neighbours from the beginning
-    memory.Store32(node + 0, ctx.r5.u32);
-    memory.Store32(node + 8, previous != 0 ? previous - owner : 0);
-    memory.Store32(node + 12, next != 0 ? next - owner : 0);
-    // Its neighbours point to it. If there is none, it is the first or the last
-    uint32_t offset = node - owner;
-    if (next == 0)
-        memory.Store32(owner + 52, offset);
-    else
-        memory.Store32(next + 8, offset);
-    if (previous == 0)
-        memory.Store32(owner + 56, offset);
-    else
-        memory.Store32(previous + 12, offset);
-    // Can't be right: let the original function handle it. (Words that partly overlap)
-    std::vector<uint32_t> at = { node + 0, node + 8, node + 12, next == 0 ? owner + 52 : next + 8, previous == 0 ? owner + 56 : previous + 12 };
-    if (debug && block != 0)
-        at.insert(at.end(), { block + 0, block + 4, block + 8, block + 12 });
-    for (size_t i = 0; i < at.size(); i++)
-        for (size_t j = i + 1; j < at.size(); j++)
-            if (at[i] != at[j] && (at[i] - at[j] < 4 || at[j] - at[i] < 4))
-                return std::nullopt;
-    return node;
+    // Its size, and its neighbors as distances from the start of the memory
+    Store32(entry, bytes);
+    Store32(entry + 8, previous != 0 ? previous - memory : 0);
+    Store32(entry + 12, next != 0 ? next - memory : 0);
+    // The neighbors point to it. Without one, it is the last or the first
+    Store32(next != 0 ? next + 8 : memory + 52, entry - memory);
+    Store32(previous != 0 ? previous + 12 : memory + 56, entry - memory);
+    return entry;
 })

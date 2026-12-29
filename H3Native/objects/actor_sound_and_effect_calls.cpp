@@ -10,80 +10,86 @@
 #include "hooks/random_seed.h"
 #include "objects/object_reads.h"
 #include "replace.h"
+#include "types/variables_drawing.h"
+#include "types/variables_films.h"
+#include "types/variables_levels.h"
+#include "types/variables_menus.h"
+#include "types/variables_sound.h"
 
 #include <cmath>
 #include <cstdint>
 #include <optional>
 
-PPC_EXTERN_FUNC(sub_82084740);  // data_iterator_next
-PPC_EXTERN_FUNC(sub_82085528);  // datum_delete
-PPC_EXTERN_FUNC(sub_82089550);  // user_interface_shared_globals_get
-PPC_EXTERN_FUNC(sub_8208C7E8);  // session_is_inactive
-PPC_EXTERN_FUNC(sub_8209A080);  // object_get_origin
-PPC_EXTERN_FUNC(sub_8209B308);  // vector3d_normalize
-PPC_EXTERN_FUNC(sub_820A1CB8);  // vehicle_passenger_iterator_new
-PPC_EXTERN_FUNC(sub_820A1D78);  // object_passenger_iterator_next
-PPC_EXTERN_FUNC(sub_820A9D08);
-PPC_EXTERN_FUNC(sub_820AAE70);  // datum_new
-PPC_EXTERN_FUNC(sub_820ADE58);  // matrix4x3_transform_point
-PPC_EXTERN_FUNC(sub_820AE150);  // character_get_movement_properties
-PPC_EXTERN_FUNC(sub_820AE5E0);  // actor_find_behavior_depth
-PPC_EXTERN_FUNC(sub_820AE678);  // vector2d_normalize
-PPC_EXTERN_FUNC(sub_820AF9F0);  // prop_reference_position
-PPC_EXTERN_FUNC(sub_820AFB40);  // actor_get_current_weapon_properties
-PPC_EXTERN_FUNC(sub_820B0178);  // objective_task_reference_valid
-PPC_EXTERN_FUNC(sub_820B4560);  // actor_weapon_lacks_flag_24
-PPC_EXTERN_FUNC(sub_820B4630);  // actor_get_charge_properties
-PPC_EXTERN_FUNC(sub_820B47C8);
-PPC_EXTERN_FUNC(sub_820B4F70);  // actor_key_slot_set
-PPC_EXTERN_FUNC(sub_820B57F0);  // objective_task_get
-PPC_EXTERN_FUNC(sub_820C0430);  // character_get_weapon_properties
-PPC_EXTERN_FUNC(sub_820C16F8);  // actor_get_weapon_ranges
-PPC_EXTERN_FUNC(sub_820C4370);  // tick_part_of_second
-PPC_EXTERN_FUNC(sub_820C80F0);
-PPC_EXTERN_FUNC(sub_820C9180);  // object_get_world_matrix
-PPC_EXTERN_FUNC(sub_820CB738);  // actor_get_squad_leader_relation
-PPC_EXTERN_FUNC(sub_820D07B8);
-PPC_EXTERN_FUNC(sub_820D1230);  // point_segment_distance_squared
-PPC_EXTERN_FUNC(sub_820E3EC8);
-PPC_EXTERN_FUNC(sub_820EA4F8);  // function_evaluate
-PPC_EXTERN_FUNC(sub_820ED598);  // matrix4x3_transform_vector
-PPC_EXTERN_FUNC(sub_820F7D68);
-PPC_EXTERN_FUNC(sub_820F9528);  // gain_to_decibels
-PPC_EXTERN_FUNC(sub_820FCF30);  // object_markers_get
-PPC_EXTERN_FUNC(sub_82103118);  // object_iterator_next
-PPC_EXTERN_FUNC(sub_8210FF20);  // object_get_attachment_marker
-PPC_EXTERN_FUNC(sub_82129F90);  // sound_cache_entry_lock
-PPC_EXTERN_FUNC(sub_821432E0);
-PPC_EXTERN_FUNC(sub_82143DF0);
-PPC_EXTERN_FUNC(sub_8218B848);
-PPC_EXTERN_FUNC(sub_8219D018);  // quaternion_transform_vector
-PPC_EXTERN_FUNC(sub_821BE940);
-PPC_EXTERN_FUNC(sub_821ED030);
-PPC_EXTERN_FUNC(sub_821F5280);  // loading_progress_get
-PPC_EXTERN_FUNC(sub_821FAE50);  // sound_class_is_valid
-PPC_EXTERN_FUNC(sub_821FB1F0);  // sound_gain_set
-PPC_EXTERN_FUNC(sub_822202A0);
-PPC_EXTERN_FUNC(sub_8223BD20);
-PPC_EXTERN_FUNC(sub_822B42B0);  // effect_inputs_refresh
-PPC_EXTERN_FUNC(sub_822B6018);
-PPC_EXTERN_FUNC(sub_822FAA68);
-PPC_EXTERN_FUNC(sub_82320120);
-PPC_EXTERN_FUNC(sub_823348F0);  // vector3d_orthonormalize_against
-PPC_EXTERN_FUNC(sub_82347268);  // unit_get_weapon_in_use
-PPC_EXTERN_FUNC(sub_82348ED0);
-PPC_EXTERN_FUNC(sub_823559C8);  // unit_has_active_stimulus
-PPC_EXTERN_FUNC(sub_82450BC0);  // loading_is_recent
-PPC_EXTERN_FUNC(sub_82463A38);  // rasterizer_chain_delete
-PPC_EXTERN_FUNC(sub_82464A28);  // rasterizer_chain_delete2
-PPC_EXTERN_FUNC(sub_8246DAD8);
-PPC_EXTERN_FUNC(sub_82510E20);
-PPC_EXTERN_FUNC(sub_82529F10);
-PPC_EXTERN_FUNC(sub_82552D78);
-PPC_EXTERN_FUNC(sub_8258E090);  // memcpy
+H3_GAME_FUNCTION(82084740, data_iterator_next);
+H3_GAME_FUNCTION(82085528, datum_delete);
+H3_GAME_FUNCTION(82089550, user_interface_shared_globals_get);
+H3_GAME_FUNCTION(8208C7E8, session_is_active);
+H3_GAME_FUNCTION(8209A080, object_get_origin);
+H3_GAME_FUNCTION(8209B308, vector3d_normalize);
+H3_GAME_FUNCTION(820A1CB8, vehicle_passenger_iterator_new);
+H3_GAME_FUNCTION(820A1D78, object_passenger_iterator_next);
+H3_GAME_FUNCTION(820A9D08, team_get_allegiance_kind);
+H3_GAME_FUNCTION(820AAE70, datum_new);
+H3_GAME_FUNCTION(820ADE58, matrix4x3_transform_point);
+H3_GAME_FUNCTION(820AE150, character_get_movement_properties);
+H3_GAME_FUNCTION(820AE5E0, actor_find_behavior_depth);
+H3_GAME_FUNCTION(820AE678, vector2d_normalize);
+H3_GAME_FUNCTION(820AF9F0, prop_reference_position);
+H3_GAME_FUNCTION(820AFB40, actor_get_current_weapon_properties);
+H3_GAME_FUNCTION(820B0178, objective_task_reference_valid);
+H3_GAME_FUNCTION(820B4560, actor_has_weapon_that_shoots);
+H3_GAME_FUNCTION(820B4630, actor_get_charge_properties);
+H3_GAME_FUNCTION(820B47C8, prop_is_attached);
+H3_GAME_FUNCTION(820B4F70, actor_key_slot_set);
+H3_GAME_FUNCTION(820B57F0, objective_task_get);
+H3_GAME_FUNCTION(820C0430, character_get_weapon_properties);
+H3_GAME_FUNCTION(820C16F8, actor_get_weapon_ranges);
+H3_GAME_FUNCTION(820C4370, tick_part_of_second);
+H3_GAME_FUNCTION(820C80F0, actor_prop_set_next_look);
+H3_GAME_FUNCTION(820C9180, object_get_world_matrix);
+H3_GAME_FUNCTION(820CB738, actor_get_squad_leader_relation);
+H3_GAME_FUNCTION(820D07B8, object_get_hoist_markers);
+H3_GAME_FUNCTION(820D1230, point_segment_distance_squared);
+H3_GAME_FUNCTION(820E3EC8, object_set_active);
+H3_GAME_FUNCTION(820EA4F8, function_evaluate);
+H3_GAME_FUNCTION(820ED598, matrix4x3_transform_vector);
+H3_GAME_FUNCTION(820F7D68, vector3d_perpendicular);
+H3_GAME_FUNCTION(820F9528, gain_to_decibels);
+H3_GAME_FUNCTION(820FCF30, object_markers_get);
+H3_GAME_FUNCTION(82103118, object_iterator_next);
+H3_GAME_FUNCTION(8210FF20, object_get_attachment_marker);
+H3_GAME_FUNCTION(82129F90, sound_cache_entry_lock);
+H3_GAME_FUNCTION(821432E0, particle_emitter_and_row_new);
+H3_GAME_FUNCTION(82143DF0, effect_property_get);
+H3_GAME_FUNCTION(8218B848, camera_project_point);
+H3_GAME_FUNCTION(8219D018, quaternion_transform_vector);
+H3_GAME_FUNCTION(821BE940, objects_zone_entries_reset);
+H3_GAME_FUNCTION(821ED030, axes_are_valid);
+H3_GAME_FUNCTION(821F5280, loading_progress_get);
+H3_GAME_FUNCTION(821FAE50, sound_class_is_valid);
+H3_GAME_FUNCTION(821FB1F0, sound_gain_set);
+H3_GAME_FUNCTION(822202A0, polygon2d_contains_point);
+H3_GAME_FUNCTION(8223BD20, light_color_split);
+H3_GAME_FUNCTION(822B42B0, effect_inputs_refresh);
+H3_GAME_FUNCTION(822B6018, effect_property_evaluate);
+H3_GAME_FUNCTION(822FAA68, animation_state_pivot_get);
+H3_GAME_FUNCTION(82320120, object_ids_equal);
+H3_GAME_FUNCTION(823348F0, vector3d_orthonormalize_against);
+H3_GAME_FUNCTION(82347268, unit_get_weapon_in_use);
+H3_GAME_FUNCTION(82348ED0, machine_is_in_clusters);
+H3_GAME_FUNCTION(823559C8, unit_has_active_stimulus);
+H3_GAME_FUNCTION(82450BC0, loading_is_recent);
+H3_GAME_FUNCTION(82463A38, rasterizer_chain_delete);
+H3_GAME_FUNCTION(82464A28, rasterizer_chain_delete2);
+H3_GAME_FUNCTION(8246DAD8, life_cycle_game_is_running);
+H3_GAME_FUNCTION(82510E20, scenario_path_get_direction);
+H3_GAME_FUNCTION(82529F10, segment_point_nearest_inset);
+H3_GAME_FUNCTION(82552D78, prop_reference_clear_target);
+H3_GAME_FUNCTION(8258E090, memory_copy);  // memcpy
 
 namespace
 {
+    using namespace h3::native::vars;
     namespace objects = h3::native::objects;
     namespace ppc = h3::native::cseries::ppc;
     namespace tls = h3::native::game::tls;
@@ -96,11 +102,10 @@ namespace
 
     constexpr uint32_t kNone = 0xFFFFFFFF;
     // Slots of the thread's own storage that hold one of the game's tables or states each
-    constexpr uint32_t kActors = 92, kProps = 104, kGame = 128, kSquads = 132, kGameTime = 188, kTrackings = 360;
 
     // Numbers that the game keeps in its read-only memory
     constexpr uint32_t kZero = 0x8202251C, kOne = 0x820221FC, kHalf = 0x82022DC0;
-    constexpr uint32_t kRandomToUnit = 0x82000B34;    // makes 0..65535 to 0..1
+    constexpr uint32_t kRandomToUnit = 0x82000B34;  // 0.000015259022: makes 0..65535 to 0..1
     constexpr uint32_t kZeroVector = 0x8203AA90;      // three zeros
     constexpr uint32_t kIdentityMatrix = 0x8203AAC8;  // turns and moves nothing (52 bytes)
 
@@ -120,7 +125,7 @@ namespace
         return Element(objects::TlsSlot(ctx, slot), handle, size);
     }
     // An AI character's data
-    uint32_t Actor(const PPCContext& ctx, uint32_t handle) { return TlsElement(ctx, kActors, handle, 2700); }
+    uint32_t Actor(const PPCContext& ctx, uint32_t handle) { return TlsElement(ctx, tls::kActors, handle, 2700); }
 
     void Store8(uint32_t address, uint32_t value) { h3::GuestRef<uint8_t>(address) = uint8_t(value); }
     void Store16(uint32_t address, uint32_t value) { h3::GuestRef<uint16_t>(address) = uint16_t(value); }
@@ -168,7 +173,7 @@ namespace
         // Where we are, in ticks
         ctx.f1.f64 = input;
         ctx.f2.f64 = Real(kOne);
-        uint32_t result = Call(ctx, base, sub_820EA4F8, keys + 12);
+        uint32_t result = Call(ctx, base, function_evaluate, keys + 12);
         double position = Single(ctx.f1.f64 * range);
         // Look for the last point that has begun, from the last but one backwards
         const uint32_t points = Load32(keys + 4);
@@ -211,7 +216,7 @@ namespace
     uint32_t MakeChain(PPCContext& ctx, uint8_t* base, const ChainKind& kind)
     {
         const uint32_t view = ctx.r3.u32 & 0xFF, owner = ctx.r4.u32;
-        const uint32_t handle = Call(ctx, base, sub_820AAE70, objects::TlsSlot(ctx, kind.chains));
+        const uint32_t handle = Call(ctx, base, datum_new, objects::TlsSlot(ctx, kind.chains));
         const uint32_t chain = TlsElement(ctx, kind.chains, handle, 16);
         Store32(chain + 4, owner);
         // From the owner to the part of the model's tag that says how many entries it has
@@ -226,10 +231,10 @@ namespace
             entries = kind.most;
 
         bool room = true;
+        const uint32_t limits = Load32(kEffectLimits);
         for (uint32_t done = 0; done < entries; done += 16)
         {
-            constexpr uint32_t kSettings = 0x828C43A8;
-            const uint32_t limit = Load32(Load32(Load32(kSettings) + 4) + kind.limitOffset) + view * 16;
+            const uint32_t limit = Load32(Load32(limits + 4) + kind.limitOffset) + view * 16;
             uint32_t blocks = objects::TlsSlot(ctx, kind.blocks);
             const uint32_t before = Load32(chain + 8);
             // This view has used up its blocks
@@ -237,7 +242,7 @@ namespace
             if (!room)
                 break;
             // A new block: nothing after it, and the last one before it
-            const uint32_t block = Call(ctx, base, sub_820AAE70, blocks);
+            const uint32_t block = Call(ctx, base, datum_new, blocks);
             blocks = objects::TlsSlot(ctx, kind.blocks);
             const uint32_t entry = Element(blocks, block, 12);
             Store16(entry + 2, block);
@@ -257,6 +262,8 @@ namespace
             if (!room)
                 break;
             Store32(chain + 8, block);
+            if (kind.most == kNone)
+                entries = Load32(definition + kind.countOffset);
         }
         if (room)
         {
@@ -271,7 +278,7 @@ namespace
             Call(ctx, base, *kind.remove, Load32(failed + 8), 1u);
             Store32(failed + 8, kNone);
             Store16(failed + 12, 0);
-            Call(ctx, base, sub_82085528, objects::TlsSlot(ctx, kind.chains), handle);
+            Call(ctx, base, datum_delete, objects::TlsSlot(ctx, kind.chains), handle);
         }
         return kNone;
     }
@@ -304,14 +311,14 @@ namespace
 // (name unconfirmed)
 H3_REPLACE_INT(824A0958, player_view_aim_point_get, {
     const uint32_t player = ctx.r3.u32, out = ctx.r4.u32;
-    const uint32_t camera = Load32(0x828C46DC) + 4, full = camera + 48;
+    const uint32_t camera = Load32(kViewNow) + 4, full = camera + 48;
     ppc::FlushModeOff flushModeOff(ctx);
     GuestFrame frame(ctx, base, 80);  // +0 the point on the screen, +24 the direction
     // The direction as the camera sees it: how far up or down the player's own offset is, and forwards
     StoreFloat(frame.Address(24), Real(kZero));
-    StoreFloat(frame.Address(28), -Real(objects::TlsSlot(ctx, 716) + player * 968 + 372));
+    StoreFloat(frame.Address(28), -Real(objects::TlsSlot(ctx, tls::kObservers) + player * 968 + 372));
     StoreFloat(frame.Address(32), Real(0x82032938));
-    uint32_t result = Call(ctx, base, sub_8218B848, camera, camera + 136, full, frame.Address(24), frame.Address(0));
+    uint32_t result = Call(ctx, base, camera_project_point, camera, camera + 136, full, frame.Address(24), frame.Address(0));
     double x = Real(frame.Address(0)), y = Real(frame.Address(4));
     // The edges of the picture: top, left, bottom, right (16 bits each)
     const int32_t left = Short(camera + 50), top = Short(full), right = Short(camera + 54), bottom = Short(camera + 52);
@@ -339,14 +346,13 @@ H3_REPLACE_INT(824A0958, player_view_aim_point_get, {
 // (name unconfirmed)
 H3_REPLACE_INT(821BE9D8, level_named_objects_activate, {
     // The settings for this set of map parts: 36 bytes each in the level, and the 44 bytes that they point to
-    const uint32_t scenario = Load32(0x827CFF08), set = Load32(0x8274B79C);
+    const uint32_t scenario = Load32(kScenario), set = Load32(kZoneSet);
     const uint32_t zone = Load32(Load32(scenario + 88) + set * 36 + 4) * 44 + Load32(scenario + 64);
-    uint32_t result = Call(ctx, base, sub_821BE940);
-    constexpr uint32_t kLoadedParts = 0x828A1ECC;  // one bit for each part
+    uint32_t result = Call(ctx, base, objects_zone_entries_reset);
     GuestFrame frame(ctx, base, 192);  // +0 an answer, +16 the search
     for (uint32_t part = 0; part < 32; ++part)
     {
-        if ((Load32(kLoadedParts) >> part & 1) == 0)
+        if ((Load32(kActiveParts) >> part & 1) == 0)
             continue;
         // The names in this part, 12 bytes each: {which object, .., +8 and +10 where it belongs}
         const uint32_t list = Load32(zone + 36) + part * 24;
@@ -361,20 +367,20 @@ H3_REPLACE_INT(821BE9D8, level_named_objects_activate, {
             Store32(search + 16, 0);
             Store32(search + 20, kNone);
             Store32(search + 24, 0x86868686);
-            while (True(result = Call(ctx, base, sub_82103118, search)))
+            while (True(result = Call(ctx, base, object_iterator_next, search)))
             {
                 const uint32_t object = Load32(search + 20), data = Data(ctx, object);
                 // Is it the one with this name?
-                result = Call(ctx, base, sub_82320120, name, data + 148);
+                result = Call(ctx, base, object_ids_equal, name, data + 148);
                 if (!True(result))
                     continue;
                 // Note where it belongs, and let it start if it is allowed to
                 Store16(data + 562, Load16(name + 8));
                 Store16(data + 566, part);
                 Store16(data + 564, Load16(name + 10));
-                result = Call(ctx, base, sub_82348ED0, object, objects::TlsSlot(ctx, kGame) + 64568, frame.Address(0));
+                result = Call(ctx, base, machine_is_in_clusters, object, objects::TlsSlot(ctx, tls::kGameGlobals) + 64568, frame.Address(0));
                 if (True(result) && Load8(frame.Address(0)) != 0)
-                    result = Call(ctx, base, sub_820E3EC8, object);
+                    result = Call(ctx, base, object_set_active, object);
                 break;
             }
         }
@@ -394,7 +400,7 @@ H3_REPLACE_INT(82145358, particle_appearance_init, {
     // The size: work it out if there is none yet, or if it has to be made new each time
     if (Load32(state + 108) == kNone || (Load8(settings + 316) & 0x80) == 0)
     {
-        result = Call(ctx, base, sub_82143DF0, settings + 288, ctx.r4.u32);
+        result = Call(ctx, base, effect_property_get, settings + 288, ctx.r4.u32);
         StoreFloat(state + 108, ctx.f1.f64);
     }
     // Bit 2: turned by chance
@@ -408,7 +414,7 @@ H3_REPLACE_INT(82145358, particle_appearance_init, {
     {
         GuestFrame frame(ctx, base, 48);
         const uint32_t light = frame.Address(0);
-        result = Call(ctx, base, sub_8223BD20, light, source);
+        result = Call(ctx, base, light_color_split, light, source);
         Copy(light, result, 16);
         double brightness = Real(state + 76);
         double red = Single(Real(state + 80) * Real(light + 4)), green = Single(Real(state + 84) * Real(light + 8));
@@ -418,18 +424,17 @@ H3_REPLACE_INT(82145358, particle_appearance_init, {
         StoreFloat(state + 76, Single(brightness + Real(light)));
     }
     // Bit 4: and the color that the effect itself was given
-    if ((Load32(settings + 16) >> 4 & 1) != 0)
+    if ((Load32(settings + 16) >> 4 & 1) == 0)
+        return result;
+    uint32_t colors = kUsualLight;  // for "no effect"
+    if (source != kNone)
     {
-        uint32_t colors = 0x82744270;  // for "no effect"
-        if (source != kNone)
-        {
-            const uint32_t entry = objects::TlsSlot(ctx, 592) + (source & 0xFFFF) * 508;
-            if ((Load8(entry) & 1) != 0)
-                colors = entry + 4;
-        }
-        for (uint32_t i = 0; i < 12; i += 4)
-            StoreFloat(state + 80 + i, Single(Real(colors + 444 + i) * Real(state + 80 + i)));
+        const uint32_t entry = objects::TlsSlot(ctx, tls::kEffectLightprobes) + (source & 0xFFFF) * 508;
+        if ((Load8(entry) & 1) != 0)
+            colors = entry + 4;
     }
+    for (uint32_t i = 0; i < 12; i += 4)
+        StoreFloat(state + 80 + i, Single(Real(colors + 444 + i) * Real(state + 80 + i)));
     return result;
 })
 
@@ -442,12 +447,13 @@ H3_REPLACE_INT(82529D40, actor_find_nearest_marker, {
     const uint32_t object = ctx.r4.u32, out = ctx.r6.u32, point = ctx.r7.u32, actor = Actor(ctx, ctx.r3.u32);
     ppc::FlushModeOff flushModeOff(ctx);
     const double given = ctx.f1.f64;
-    const uint32_t properties = Call(ctx, base, sub_820AE150, Load32(actor + 92));
+    const uint32_t properties = Call(ctx, base, character_get_movement_properties, Load32(actor + 92));
     if (properties == 0)
         return 0;
     GuestFrame frame(ctx, base, 3680);  // +0 a direction, +16 the places, 112 bytes each
     const uint32_t places = frame.Address(16);
-    const int32_t count = int16_t(Call(ctx, base, sub_820D07B8, object, places, 32u, uint32_t(int32_t(int16_t(Load32(properties + 28))))));
+    const int32_t count = int16_t(Call(ctx, base, object_get_hoist_markers, object, places, 32u,
+        uint32_t(int32_t(int16_t(Load32(properties + 28))))));
     int32_t best = -1;
     double nearest = Real(0x82021694);  // the largest number there is
     for (int32_t i = 0; i < count; ++i)
@@ -461,7 +467,7 @@ H3_REPLACE_INT(82529D40, actor_find_nearest_marker, {
         double reach = Real(place + 108);
         for (uint32_t axis = 0; axis < 12; axis += 4)
             StoreFloat(frame.Address(axis), Single(Real(place + 84 + axis) * reach));
-        Call(ctx, base, sub_820D1230, actor + 856, place + 96, frame.Address(0));
+        Call(ctx, base, point_segment_distance_squared, actor + 856, place + 96, frame.Address(0));
         if (!(ctx.f1.f64 < nearest))
             continue;
         nearest = ctx.f1.f64;
@@ -469,14 +475,13 @@ H3_REPLACE_INT(82529D40, actor_find_nearest_marker, {
     }
     if (best == -1)
         return 0;
-    Call(ctx, base, sub_8258E090, out, places + uint32_t(best) * 112, 112u);
-    if (point != 0)
-    {
-        // The point to go to: worked out if possible, else the place itself
-        ctx.f1.f64 = given;
-        if (!True(Call(ctx, base, sub_82529F10, out, actor + 856, 112u, point)))
-            Copy(point, out + 96, 12);
-    }
+    Call(ctx, base, memory_copy, out, places + uint32_t(best) * 112, 112u);
+    if (point == 0)
+        return 1;
+    // The point to go to: worked out if possible, else the place itself
+    ctx.f1.f64 = given;
+    if (!True(Call(ctx, base, segment_point_nearest_inset, out, actor + 856, 112u, point)))
+        Copy(point, out + 96, 12);
     return 1;
 })
 
@@ -485,14 +490,14 @@ H3_REPLACE_INT(82529D40, actor_find_nearest_marker, {
 //   Out: r3 as it came when nothing happened, else what the last function left
 // (name unconfirmed)
 H3_REPLACE_INT(820B3958, actor_prop_note_position, {
-    const uint32_t actor = ctx.r3.u32, handle = ctx.r4.u32, prop = TlsElement(ctx, kProps, handle, 60);
+    const uint32_t actor = ctx.r3.u32, handle = ctx.r4.u32, prop = TlsElement(ctx, tls::kPropReferences, handle, 60);
     ppc::FlushModeOff flushModeOff(ctx);
     // Where the other one is now: in what the character follows, or else in the table of all targets
     const uint32_t tracking = Load32(prop + 20);
-    uint32_t now = TlsElement(ctx, 144, Load32(prop + 12), 196) + 84, memory = 0;
+    uint32_t now = TlsElement(ctx, tls::kProps, Load32(prop + 12), 196) + 84, memory = 0;
     if (tracking != kNone)
     {
-        const uint32_t entry = TlsElement(ctx, kTrackings, tracking, 256);
+        const uint32_t entry = TlsElement(ctx, tls::kTrackings, tracking, 256);
         now = entry + 4;
         memory = entry != 0 ? entry + 116 : 0;
     }
@@ -509,13 +514,13 @@ H3_REPLACE_INT(820B3958, actor_prop_note_position, {
         if (!(moved > Single(limit * limit)))
             return actor;
     }
-    Call(ctx, base, sub_82552D78, handle, 0u);
+    Call(ctx, base, prop_reference_clear_target, handle, 0u);
     if ((Load16(memory) & 0x80) != 0)
     {
         // The direction in which it went
         for (uint32_t i = 0; i < 12; i += 4)
             StoreFloat(memory + 108 + i, Single(Real(now + 4 + i) - Real(memory + 128 + i)));
-        Call(ctx, base, sub_8209B308, memory + 108);
+        Call(ctx, base, vector3d_normalize, memory + 108);
     }
     else
         Copy(memory + 108, kZeroVector, 12);
@@ -526,7 +531,7 @@ H3_REPLACE_INT(820B3958, actor_prop_note_position, {
     const uint32_t last = Load32(now + 12);
     Store16(memory, flags | 0x80);
     Store32(memory + 136, last);
-    return Call(ctx, base, sub_820C80F0, actor, handle, 0u, 1u);
+    return Call(ctx, base, actor_prop_set_next_look, actor, handle, 0u, 1u);
 })
 
 // Fades the game's sounds out while a level loads, and in again afterwards.
@@ -546,18 +551,17 @@ H3_REPLACE_INT(8208CCE8, loading_sound_fade_update, {
         StoreFloat(fade + 288, ClampToUnit(Single(Real(fade + 288) + passed)));
     }
     // Fading out, but nothing loads any more: turn around
-    if (Load8(fade + 292) != 0 && True(result = Call(ctx, base, sub_8208C7E8)) && Load8(fade + 293) == 0 &&
-        !True(result = Call(ctx, base, sub_8246DAD8)))
+    if (Load8(fade + 292) != 0 && True(result = Call(ctx, base, session_is_active)) && Load8(fade + 293) == 0 &&
+        !True(result = Call(ctx, base, life_cycle_game_is_running)))
         Store8(fade + 292, 0);
     // How loud: nothing at all while a saved film is being searched, else what the fade leaves
-    constexpr uint32_t kFilm = 0x829E7980;
-    bool silent = Load8(kFilm + 1) != 0 && Load8(kFilm) != 0 && Load32(objects::TlsSlot(ctx, kGame) + 16) == 3;
+    bool silent = Load8(kMovieRuns + 1) != 0 && Load8(kMovieRuns) != 0 && Load32(objects::TlsSlot(ctx, tls::kGameGlobals) + 16) == 3;
     double gain = silent ? Real(kZero) : Single(Real(kOne) - Real(fade + 288));
     // For each of the 54 kinds of sound
     for (uint32_t kind = 0; kind < 54; ++kind)
     {
-        const uint32_t globals = Load32(0x827CF604);
-        result = Call(ctx, base, sub_821FAE50, kind);
+        const uint32_t globals = Load32(kGameGlobalsTag);
+        result = Call(ctx, base, sound_class_is_valid, kind);
         if (!True(result))
             continue;
         const uint32_t shared = Load32(globals + 188) != 0 ? Load32(globals + 192) : 0;
@@ -566,9 +570,9 @@ H3_REPLACE_INT(8208CCE8, loading_sound_fade_update, {
         if ((Load16(classes + kind * 152 + 10) & 1) != 0)
             continue;
         ctx.f1.f64 = gain;
-        const uint32_t decibels = Call(ctx, base, sub_820F9528);
+        const uint32_t decibels = Call(ctx, base, gain_to_decibels);
         ctx.f1.f64 = Real(kZero);  // at once
-        result = Call(ctx, base, sub_821FB1F0, kind, decibels, ctx.r5.u32, 3u);
+        result = Call(ctx, base, sound_gain_set, kind, decibels, ctx.r5.u32, 3u);
     }
     return result;
 })
@@ -584,7 +588,7 @@ H3_REPLACE_INT(82536908, behavior_guard_act, {
     bool direct = false;
     if (Short(actor + 770) > 1 && Load32(actor + 1196) != kNone)
     {
-        const uint32_t prop = TlsElement(ctx, kProps, Load32(actor + 1196), 60);
+        const uint32_t prop = TlsElement(ctx, tls::kPropReferences, Load32(actor + 1196), 60);
         const int32_t kind = int8_t(Load8(prop + 28));
         direct = kind >= 1 && kind <= 2 && Load8(prop + 2) == 1;
     }
@@ -609,11 +613,12 @@ H3_REPLACE_INT(82536908, behavior_guard_act, {
             // Which way does the task want it to look? Not every task says so
             if (Load32(actor + 48) != kNone && Load8(actor + 822) != 0)
             {
-                const uint32_t squad = TlsElement(ctx, kSquads, Load32(actor + 48), 176);
-                result = Call(ctx, base, sub_820B0178, squad);
+                const uint32_t squad = TlsElement(ctx, tls::kSquads, Load32(actor + 48), 176);
+                result = Call(ctx, base, objective_task_reference_valid, squad);
                 if (True(result))
                 {
-                    result = Call(ctx, base, sub_82510E20, uint32_t(Load16(squad + 96)), uint32_t(Load16(squad + 98)), frame.Address(0));
+                    result = Call(ctx, base, scenario_path_get_direction, uint32_t(Load16(squad + 96)), uint32_t(Load16(squad + 98)),
+                        frame.Address(0));
                     plain = !True(result);
                 }
             }
@@ -642,10 +647,10 @@ H3_REPLACE_INT(82536908, behavior_guard_act, {
     // For a squad's task: does the task want its characters to take part in it?
     if (Load16(reason + 42) == 1 && Load32(actor + 48) != kNone)
     {
-        const uint32_t task = result = Call(ctx, base, sub_820B57F0, TlsElement(ctx, kSquads, Load32(actor + 48), 176));
+        const uint32_t task = result = Call(ctx, base, objective_task_get, TlsElement(ctx, tls::kSquads, Load32(actor + 48), 176));
         if (task != 0)
         {
-            result = Call(ctx, base, sub_820A9D08, uint32_t(Load16(actor + 32)), task);
+            result = Call(ctx, base, team_get_allegiance_kind, uint32_t(Load16(actor + 32)), task);
             if (result == 3)
                 Store8(actor + 1629, 1);
         }
@@ -663,14 +668,15 @@ H3_REPLACE_INT(822B5630, particle_begin, {
     ppc::FlushModeOff flushModeOff(ctx);
     const double left = ctx.f1.f64;
     // From the emitter to its effect, and to the part of the tag that describes it
-    const uint32_t use = TlsElement(ctx, 496, Load32(emitter + 20), 96), effect = TlsElement(ctx, 392, Load32(use + 8), 48);
+    const uint32_t use = TlsElement(ctx, tls::kContrails, Load32(emitter + 20), 96), effect = TlsElement(ctx, tls::kContrailSystems, Load32(use + 8),
+        48);
     const uint32_t definition = Load32(objects::RawTagAddress(Load32(effect + 16)) + 4) + Load32(emitter + 16) * 620;
     // The values that depend on the particle have to be worked out again for this one
     const uint32_t known = Load32(inputs + 80) & ~0x3Du;
     Store32(inputs + 12, particle);
     Store32(inputs + 80, known);
-    Call(ctx, base, sub_822B42B0, inputs, 61u);
-    uint32_t result = Call(ctx, base, sub_822B6018, definition + 68, inputs);
+    Call(ctx, base, effect_inputs_refresh, inputs, 61u);
+    uint32_t result = Call(ctx, base, effect_property_evaluate, definition + 68, inputs);
     StoreFloat(emitter + 64, ctx.f1.f64);
     StoreFloat(particle + 16, ctx.f1.f64);
     // Where it is after the rest of the tick
@@ -685,7 +691,7 @@ H3_REPLACE_INT(822B5630, particle_begin, {
     if ((Load16(definition + 300) & 1) != 0)
     {
         GuestFrame frame(ctx, base, 80);
-        result = Call(ctx, base, sub_8223BD20, frame.Address(0), Load32(effect + 20));
+        result = Call(ctx, base, light_color_split, frame.Address(0), Load32(effect + 20));
         Copy(frame.Address(0), result, 16);
         Copy(particle + 56, frame.Address(0), 16);
     }
@@ -713,35 +719,33 @@ H3_REPLACE_INT(82186E58, key_curve_evaluate_pair, { return EvaluateKeys(ctx, bas
 // (name unconfirmed)
 H3_REPLACE_INT(8208DCF8, loading_wait_is_over, {
     // Only while a game runs that is of kind 3 (a saved film)
-    const uint32_t game = objects::TlsSlot(ctx, kGame);
+    const uint32_t game = objects::TlsSlot(ctx, tls::kGameGlobals);
     bool runs = game != 0 && Load8(game + 63520) != 0 && Load8(game) == 0 && Load8(game + 1) != 0;
     if (!runs || Load32(game + 16) != 3)
         return 0;
     // Nothing may load, and the session has to be there
-    if (True(Call(ctx, base, sub_821F5280, 0u)) || True(Call(ctx, base, sub_8208C7E8)))
+    if (True(Call(ctx, base, loading_progress_get, 0u)) || True(Call(ctx, base, session_is_active)))
         return 0;
-    constexpr uint32_t kFilm = 0x829E7980;
-    if ((Load8(kFilm + 1) != 0 && Load8(kFilm) != 0) || Load8(0x83142A68 + 204) != 0)
+    if ((Load8(kMovieRuns + 1) != 0 && Load8(kMovieRuns) != 0) || Load8(kMenuMessages + 204) != 0)
         return 0;
     // How long to wait: the menu's settings say it in seconds
-    uint32_t settings = Call(ctx, base, sub_82089550);
+    uint32_t settings = Call(ctx, base, user_interface_shared_globals_get);
     const uint32_t longest = (settings != 0 ? Load32(settings + 348) : 75u) * 1000;
     // How long is it since the last button was pressed, or since the wait began?
-    constexpr uint32_t kInput = 0x827BF87C;
-    const uint32_t now = Load32(kInput + 8), pressed = Load32(kInput + 12), began = Load32(0x828C4928);
+    const uint32_t now = Load32(kMenuState + 8), pressed = Load32(kMenuState + 12), began = Load32(kLastInputTime);
     const uint32_t waited = now - (began > pressed ? began : pressed);
     // Is the screen on top the one that waits?
-    constexpr uint32_t kScreens = 0x83142940, kWaitingScreen = 0x10080;
+    constexpr uint32_t kWaitingScreen = 0x10080;
     bool waiting = false;
-    if (int32_t(Load32(kScreens + 224)) > 0)
+    if (int32_t(Load32(kMenus + 224)) > 0)
     {
-        const uint32_t screen = Load32(kScreens + 164 + Load32(kScreens + 224) * 4);
+        const uint32_t screen = Load32(kMenus + 164 + Load32(kMenus + 224) * 4);
         waiting = screen != 0 && Load32(screen + 64) == kWaitingScreen;
     }
     // For the last part of the time a message is shown, unless that screen is there already
-    settings = Call(ctx, base, sub_82089550);
+    settings = Call(ctx, base, user_interface_shared_globals_get);
     uint32_t lastPart = settings != 0 ? Load32(settings + 64) : 0;
-    if (True(Call(ctx, base, sub_82450BC0)))
+    if (True(Call(ctx, base, loading_is_recent)))
         lastPart = 3000;
     Store8(0x8272C4E1, waited < longest - lastPart || !waiting);
     return waited >= longest && waiting;
@@ -758,16 +762,16 @@ H3_REPLACE_INT(8210F0D8, creature_get_eye_position, {
     const uint32_t matrix = frame.Address(16);
     // Its animations: the second one counts more than the first
     const uint32_t animations = data + uint32_t(Short(data + 336));
-    Call(ctx, base, sub_820C9180, object, matrix);
+    Call(ctx, base, object_get_world_matrix, object, matrix);
     auto plays = [](uint32_t animation) {
         return Load8(animation + 17) != 0 && Load32(animation) != kNone && Load16(animation + 10) < 0x8000;
     };
     uint32_t animation = plays(animations + 52) ? animations + 52 : plays(animations) ? animations : 0, result = 0;
     // Does the animation itself say where the eyes are? Then only turn that with the object
-    if (animation != 0 && True(result = Call(ctx, base, sub_822FAA68, animation, place, direction)))
+    if (animation != 0 && True(result = Call(ctx, base, animation_state_pivot_get, animation, place, direction)))
     {
-        Call(ctx, base, sub_820ADE58, matrix, place, place);
-        return Call(ctx, base, sub_820ED598, matrix, direction, direction);
+        Call(ctx, base, matrix4x3_transform_point, matrix, place, place);
+        return Call(ctx, base, matrix4x3_transform_vector, matrix, direction, direction);
     }
     // Else take the bone that the tag names, if the object has it, at the height of the object itself
     const int32_t bone = Short(objects::RawTagAddress(Load32(data)) + 872);
@@ -775,7 +779,7 @@ H3_REPLACE_INT(8210F0D8, creature_get_eye_position, {
     if (bone >= 0 && bone < int32_t(uint32_t(Short(objectData + 314)) / 52))
     {
         const uint32_t bones = objectData + uint32_t(Short(objectData + 316));
-        result = Call(ctx, base, sub_8209A080, object, frame.Address(0));
+        result = Call(ctx, base, object_get_origin, object, frame.Address(0));
         double height = Real(frame.Address(8));
         Copy(place, bones + uint32_t(bone) * 52 + 40, 12);
         StoreFloat(place + 8, height);
@@ -793,13 +797,13 @@ H3_REPLACE_INT(8210F0D8, creature_get_eye_position, {
 //   Out: r3 = the list, or -1 when there is no room
 // (name unconfirmed)
 H3_REPLACE_INT(821465D0, rasterizer_chain_new, {
-    return MakeChain(ctx, base, { 484, 532, 500, 44, 400, 380, 340, kNone, 564, 412, 0x8319A4FC, 0x8319A4F8, sub_82463A38 });
+    return MakeChain(ctx, base, { 484, 532, 500, 44, 400, 380, 340, kNone, 564, 412, 0x8319A4FC, 0x8319A4F8, rasterizer_chain_delete });
 })
 
 // The same for another kind, with 520-byte parts and at most 128 points.
 // (name unconfirmed)
 H3_REPLACE_INT(82464798, rasterizer_chain_new2, {
-    return MakeChain(ctx, base, { 488, 536, 504, 48, 404, 520, 480, 128, 568, 172, 0x8319A504, 0x8319A500, sub_82464A28 });
+    return MakeChain(ctx, base, { 488, 536, 504, 48, 404, 520, 480, 128, 568, 172, 0x8319A504, 0x8319A500, rasterizer_chain_delete2 });
 })
 
 // A character's behavior "jump out of the way": goes on with it.
@@ -826,7 +830,7 @@ H3_REPLACE_INT(825667C0, actor_evade_behavior_update, {
     if (started)
         wait = Short(state + 8) > 0;
     // Not yet: is there still time to wait, or is the character busy?
-    else if (Load16(state + 8) != 0 || Load8(actor + 896) != 0 || True(Call(ctx, base, sub_823559C8, Load32(actor + 20))))
+    else if (Load16(state + 8) != 0 || Load8(actor + 896) != 0 || True(Call(ctx, base, unit_has_active_stimulus, Load32(actor + 20))))
         wait = true;
     else
     {
@@ -834,7 +838,7 @@ H3_REPLACE_INT(825667C0, actor_evade_behavior_update, {
         GuestFrame frame(ctx, base, 64);
         const uint32_t direction = frame.Address(0);
         Copy(direction, actor + 940, 8);
-        Call(ctx, base, sub_820AE678, direction);
+        Call(ctx, base, vector2d_normalize, direction);
         // It looks straight up or down: take a fixed direction
         const uint32_t from = ctx.f1.f64 == Real(kZero) ? 0x8203AACC : direction;
         const uint32_t x = Load32(from), y = Load32(from + 4);
@@ -852,7 +856,7 @@ H3_REPLACE_INT(825667C0, actor_evade_behavior_update, {
         // Give it half a second, if it isn't for one tick only
         if ((flags & kOnce) == 0)
         {
-            double perSecond = Single(double(Short(objects::TlsSlot(ctx, kGameTime) + 4))), half = Real(kHalf);
+            double perSecond = Single(double(Short(objects::TlsSlot(ctx, tls::kGameTimeGlobals) + 4))), half = Real(kHalf);
             Store16(state + 8, uint32_t(objects::TruncateToInt32(Single(perSecond * half + half))));
         }
         wait = false;
@@ -896,7 +900,7 @@ H3_REPLACE_INT(821EC898, matrix4x3_from_vector_to_vector, {
     else if (same < zero)
     {
         // Opposite: turn half around, on any axis that stands on it
-        Call(ctx, base, sub_820F7D68, from, turn);
+        Call(ctx, base, vector3d_perpendicular, from, turn);
         StoreFloat(turn + 12, zero);
     }
     // The same: no turn
@@ -904,17 +908,17 @@ H3_REPLACE_INT(821EC898, matrix4x3_from_vector_to_vector, {
         Copy(turn, 0x8203AAA8, 16);
     // Begin with a matrix that does nothing, and turn its three directions
     const uint32_t forward = matrix + 4, left = matrix + 16, up = matrix + 28;
-    Call(ctx, base, sub_8258E090, matrix, kIdentityMatrix, 52u);
-    Call(ctx, base, sub_8219D018, turn, forward, forward);
-    Call(ctx, base, sub_8219D018, turn, up, up);
-    Call(ctx, base, sub_8219D018, turn, left, left);
-    uint32_t result = Call(ctx, base, sub_821ED030, forward, left, up);
+    Call(ctx, base, memory_copy, matrix, kIdentityMatrix, 52u);
+    Call(ctx, base, quaternion_transform_vector, turn, forward, forward);
+    Call(ctx, base, quaternion_transform_vector, turn, up, up);
+    Call(ctx, base, quaternion_transform_vector, turn, left, left);
+    uint32_t result = Call(ctx, base, axes_are_valid, forward, left, up);
     if (True(result))
         return result;
     // Rounding has bent it a little: make the three stand on each other again
-    Call(ctx, base, sub_8209B308, up);
+    Call(ctx, base, vector3d_normalize, up);
     Cross(up, forward, left);
-    result = Call(ctx, base, sub_8209B308, left);
+    result = Call(ctx, base, vector3d_normalize, left);
     Cross(left, up, forward);
     return result;
 })
@@ -931,9 +935,9 @@ H3_REPLACE_INT(82354668, players_find_nearby_vehicle, {
     // Note every player who has a body
     Store32(search + 12, kNone);
     Store32(search + 8, kNone);
-    Store32(search + 4, objects::TlsSlot(ctx, 96));
+    Store32(search + 4, objects::TlsSlot(ctx, tls::kPlayers));
     int32_t count = 0;
-    while (uint32_t player = Call(ctx, base, sub_82084740, search + 4))
+    while (uint32_t player = Call(ctx, base, data_iterator_next, search + 4))
     {
         const uint32_t object = Load32(player + 40);
         if (object == kNone)
@@ -952,7 +956,7 @@ H3_REPLACE_INT(82354668, players_find_nearby_vehicle, {
     Store32(search + 20, kNone);
     Store32(search + 24, 0x86868686);
     Store32(search + 4, 2);
-    while (True(Call(ctx, base, sub_82103118, search)))
+    while (True(Call(ctx, base, object_iterator_next, search)))
     {
         const uint32_t vehicle = Load32(search + 20), data = Load32(search);
         for (int32_t i = 0; i < count; ++i)
@@ -985,21 +989,21 @@ H3_REPLACE_INT(82354668, players_find_nearby_vehicle, {
 //   Out: r3 = the new one, or -1 when there is no room
 // (name unconfirmed)
 H3_REPLACE_INT(821430B0, particle_place_new, {
-    constexpr uint32_t kSettings = 0x828C43A8, kPlaces = 396, kEmitters = 428, kMadeFlags = 0x8319A444;
+    constexpr uint32_t kMadeFlags = 0x8319A444;
     const uint32_t view = ctx.r3.u32 & 0xFF, owner = ctx.r4.u32, setting = ctx.r5.u32;
-    const uint32_t limit = Load32(Load32(Load32(kSettings) + 4) + 452) + view * 16, places = objects::TlsSlot(ctx, kPlaces);
+    const uint32_t limit = Load32(Load32(Load32(kEffectLimits) + 4) + 452) + view * 16, places = objects::TlsSlot(ctx, tls::kParticleLocations);
     // This view has used up its places
     if (Load32(places + 60) + 1 > Load32(limit + 12))
     {
         Store8(kMadeFlags + view, 0);
         return kNone;
     }
-    const uint32_t handle = Call(ctx, base, sub_820AAE70, places), place = TlsElement(ctx, kPlaces, handle, 96);
+    const uint32_t handle = Call(ctx, base, datum_new, places), place = TlsElement(ctx, tls::kParticleLocations, handle, 96);
     // No emitters yet (+8 first, +12 last), not turned and not moved
     Store32(place + 8, kNone);
     Store32(place + 12, kNone);
     Store32(place + 16, kNone);
-    Call(ctx, base, sub_8258E090, place + 24, kIdentityMatrix, 52u);
+    Call(ctx, base, memory_copy, place + 24, kIdentityMatrix, 52u);
     Copy(place + 80, kZeroVector, 12);
     StoreFloat(place + 92, Real(kZero));
     Store8(place + 2, setting);
@@ -1007,22 +1011,22 @@ H3_REPLACE_INT(821430B0, particle_place_new, {
     Store32(place + 4, 0);
     Store32(place + 20, owner);
     // The part of the effect's tag that it is made from
-    const uint32_t from = TlsElement(ctx, 340, owner, 88);
+    const uint32_t from = TlsElement(ctx, tls::kParticleSystems, owner, 88);
     const uint32_t part = Load32(objects::RawTagAddress(Load32(from + 12)) + 48) + Load8(from + 16) * 68;
     const uint32_t definition = Load32(part + 60) + Load16(from + 10) * 92;
     for (int32_t i = 0; i < int32_t(Load32(definition + 76)); ++i)
     {
-        const uint32_t made = Call(ctx, base, sub_821432E0, uint32_t(Load8(from + 17)), handle, uint32_t(i));
+        const uint32_t made = Call(ctx, base, particle_emitter_and_row_new, uint32_t(Load8(from + 17)), handle, uint32_t(i));
         if (made == kNone)
             continue;
         // Its handle: the number that tells whether it still exists, and which one it is
-        const uint32_t emitter = TlsElement(ctx, kEmitters, made, 144), link = uint32_t(Load16(emitter)) << 16 | (made & 0xFFFF);
+        const uint32_t emitter = TlsElement(ctx, tls::kParticleEmitters, made, 144), link = uint32_t(Load16(emitter)) << 16 | (made & 0xFFFF);
         Store32(emitter + 12, kNone);
         // Put it at the end of the list
         if (Load32(place + 8) == kNone)
             Store32(place + 8, link);
         if (Load32(place + 12) != kNone)
-            Store32(TlsElement(ctx, kEmitters, Load32(place + 12), 144) + 12, link);
+            Store32(TlsElement(ctx, tls::kParticleEmitters, Load32(place + 12), 144) + 12, link);
         Store32(place + 12, link);
     }
     Store8(kMadeFlags + view, 1);
@@ -1036,19 +1040,20 @@ H3_REPLACE_INT(821430B0, particle_place_new, {
 H3_REPLACE_INT(8252D530, behavior_melee_leaping_charge_wants, {
     const uint32_t handle = ctx.r3.u32, actor = Actor(ctx, handle);
     ppc::FlushModeOff flushModeOff(ctx);
-    const uint32_t charge = Call(ctx, base, sub_820B4630, handle), object = Load32(actor + 20), target = Load32(actor + 1196);
+    const uint32_t charge = Call(ctx, base, actor_get_charge_properties, handle), object = Load32(actor + 20),
+        target = Load32(actor + 1196);
     // It has to be able to, to have a target, and to be free
     if ((Load8(Data(ctx, object) + 21) & 1) != 0 || charge == 0 || target == kNone)
         return 0;
     const double chance = Real(charge + 36);
-    if (chance < Real(kZero) || Load8(actor + 825) != 0 || True(Call(ctx, base, sub_823559C8, object)))
+    if (chance < Real(kZero) || Load8(actor + 825) != 0 || True(Call(ctx, base, unit_has_active_stimulus, object)))
         return 0;
     // Not again too soon, unless the target is special or the game's rules say otherwise
-    const bool special = True(Call(ctx, base, sub_820B47C8, target));
+    const bool special = True(Call(ctx, base, prop_is_attached, target));
     if (!special)
     {
-        const uint32_t game = objects::TlsSlot(ctx, kGame), rules = Load32(game + 16) == 1 ? Load32(game + 340) : 0;
-        const uint32_t last = Load32(actor + 724), time = objects::TlsSlot(ctx, kGameTime);
+        const uint32_t game = objects::TlsSlot(ctx, tls::kGameGlobals), rules = Load32(game + 16) == 1 ? Load32(game + 340) : 0;
+        const uint32_t last = Load32(actor + 724), time = objects::TlsSlot(ctx, tls::kGameTimeGlobals);
         if ((rules >> 2 & 1) == 0 && last != kNone)
         {
             double seconds = Single(Single(double(int32_t(Load32(time + 12) - last))) * Real(time + 8));
@@ -1056,7 +1061,7 @@ H3_REPLACE_INT(8252D530, behavior_melee_leaping_charge_wants, {
                 return 0;
         }
     }
-    const uint32_t prop = TlsElement(ctx, kProps, target, 60), known = Call(ctx, base, sub_820AF9F0, prop);
+    const uint32_t prop = TlsElement(ctx, tls::kPropReferences, target, 60), known = Call(ctx, base, prop_reference_position, prop);
     // It has to know well enough where the target is (the upper half of the byte, 1 to 7)
     if (int32_t((uint32_t(Load8(prop + 30)) << 24) & 0xF0000000) < 0x10000000)
         return 0;
@@ -1067,14 +1072,14 @@ H3_REPLACE_INT(8252D530, behavior_melee_leaping_charge_wants, {
         return 0;
     if (!(distance < Real(charge + 32)))
         return 0;
-    if (cornered != 0 && !True(Call(ctx, base, sub_820B4560, handle)))
+    if (cornered != 0 && !True(Call(ctx, base, actor_has_weapon_that_shoots, handle)))
         return 4;
     if (special)
         return 4;
     // By chance: from "how likely in a second" to "how likely in this tick"
     ctx.f1.f64 = chance;
-    Call(ctx, base, sub_820C4370);
-    double drawn = Single(Single(double(NextRandom(objects::TlsSlot(ctx, 700)) >> 16)) * Real(kRandomToUnit));
+    Call(ctx, base, tick_part_of_second);
+    double drawn = Single(Single(double(NextRandom(objects::TlsSlot(ctx, tls::kRandomState)) >> 16)) * Real(kRandomToUnit));
     return drawn < ctx.f1.f64 ? 3 : 0;
 })
 
@@ -1091,8 +1096,9 @@ H3_REPLACE_INT(823349B0, attached_frame_update, {
     {
         // Fixed to a marker of the object's model
         GuestFrame frame(ctx, base, 144);
-        const uint32_t object = Load32(state + 68), marker = Call(ctx, base, sub_8210FF20, object, uint32_t(Load16(state + 76)));
-        if (int16_t(Call(ctx, base, sub_820FCF30, object, marker, frame.Address(0), 1u, 0u)) <= 0)
+        const uint32_t object = Load32(state + 68), marker = Call(ctx, base, object_get_attachment_marker, object,
+            uint32_t(Load16(state + 76)));
+        if (int16_t(Call(ctx, base, object_markers_get, object, marker, frame.Address(0), 1u, 0u)) <= 0)
             found = 0;
         else
         {
@@ -1109,14 +1115,14 @@ H3_REPLACE_INT(823349B0, attached_frame_update, {
         if (object == kNone)
             return found;
         const uint32_t data = Data(ctx, object), bone = data + uint32_t(Short(data + 316) + Short(state + 84) * 52);
-        Call(ctx, base, sub_820ADE58, bone, state + 88, state + 124);
+        Call(ctx, base, matrix4x3_transform_point, bone, state + 88, state + 124);
         RotateVector(bone, state + 100, forward);
         RotateVector(bone, state + 112, up);
     }
     // A point straight ahead, and make sure that "up" stands on "forwards"
     for (uint32_t i = 0; i < 12; i += 4)
         StoreFloat(state + 136 + i, Single(Real(state + 124 + i) + Real(forward + i)));
-    Call(ctx, base, sub_823348F0, forward, up);
+    Call(ctx, base, vector3d_orthonormalize_against, forward, up);
     return found;
 })
 
@@ -1133,29 +1139,29 @@ H3_REPLACE_INT(8253AB30, impulse_coverme_investigate, {
         const uint32_t tracking = Load32(prop + 20);
         if (tracking == kNone)
             return false;
-        const uint32_t entry = TlsElement(ctx, kTrackings, tracking, 256);
+        const uint32_t entry = TlsElement(ctx, tls::kTrackings, tracking, 256);
         return entry != 0 && entry + 116 != 0 && Load16(entry + 116 + 76) == 0;
     };
-    const uint32_t target = TlsElement(ctx, kProps, Load32(actor + 1196), 60);
+    const uint32_t target = TlsElement(ctx, tls::kPropReferences, Load32(actor + 1196), 60);
     if (!free(target))
         return kNone;
     ppc::FlushModeOff flushModeOff(ctx);
     double bestScore = Real(kZero);
     uint32_t best = kNone, next = kNone;
     // Go through the characters of the same group (+32 the first, +112 the next)
-    for (uint32_t other = Load32(TlsElement(ctx, 160, Load32(actor + 108), 264) + 32); other != kNone; other = next)
+    for (uint32_t other = Load32(TlsElement(ctx, tls::kClumps, Load32(actor + 108), 264) + 32); other != kNone; other = next)
     {
         const uint32_t comrade = Actor(ctx, other);
         next = Load32(comrade + 112);
         if (comrade == actor || Load32(comrade + 1196) == kNone)
             continue;
         // The same target?
-        const uint32_t prop = TlsElement(ctx, kProps, Load32(comrade + 1196), 60);
+        const uint32_t prop = TlsElement(ctx, tls::kPropReferences, Load32(comrade + 1196), 60);
         if (Load32(prop + 12) != Load32(target + 12))
             continue;
         // It has to be fighting (behavior 56 or 46)
-        if (int16_t(Call(ctx, base, sub_820AE5E0, other, 56u)) == -1 && int16_t(Call(ctx, base, sub_820AE5E0, other, 46u)) == -1)
-            continue;
+        if (int16_t(Call(ctx, base, actor_find_behavior_depth, other, 56u)) == -1
+            && int16_t(Call(ctx, base, actor_find_behavior_depth, other, 46u)) == -1) continue;
         if (!free(prop))
             continue;
         double x = Single(Real(comrade + 856) - Real(actor + 856)), z = Single(Real(comrade + 864) - Real(actor + 864));
@@ -1164,7 +1170,7 @@ H3_REPLACE_INT(8253AB30, impulse_coverme_investigate, {
         if (!(distance < Real(0x8202A1A4)))
             continue;
         // Somebody helps already (behavior 11)
-        if (int16_t(Call(ctx, base, sub_820AE5E0, other, 11u)) != -1)
+        if (int16_t(Call(ctx, base, actor_find_behavior_depth, other, 11u)) != -1)
             return kNone;
         // The closer the better
         double score = Single(Real(kOne) / Single(distance + Real(kOne)));
@@ -1180,7 +1186,7 @@ H3_REPLACE_INT(8253AB30, impulse_coverme_investigate, {
     Store32(helper + 1336, asker);
     Store16(helper + 1340, 58);
     Store16(helper + 1342, 80);
-    Call(ctx, base, sub_820B4F70, best, 11u, uint32_t(Load16(objects::TlsSlot(ctx, kGameTime) + 4)), 3u);
+    Call(ctx, base, actor_key_slot_set, best, 11u, uint32_t(Load16(objects::TlsSlot(ctx, tls::kGameTimeGlobals) + 4)), 3u);
     return kNone;
 })
 
@@ -1189,21 +1195,20 @@ H3_REPLACE_INT(8253AB30, impulse_coverme_investigate, {
 //   Out: r3 = the new entry, or -1
 // (name unconfirmed)
 H3_REPLACE_INT(821F8378, looping_sound_new, {
-    constexpr uint32_t kSoundState = 0x827D1F10, kLoopingSounds = 0x827E3650, kSources = 0x827E364C, kNoSource = 0x828C29B8;
     const uint32_t tag = ctx.r3.u32, number = ctx.r4.u32, owner = ctx.r5.u32, source = ctx.r6.u32, other = ctx.r7.u32;
     // Is there any sound at all?
-    const uint32_t sound = Load32(kSoundState);
+    const uint32_t sound = Load32(kSoundSystem);
     if (Load8(sound + 152) == 0 || Load8(sound + 153) == 0 || Load8(sound + 154) == 0)
         return kNone;
-    const uint32_t handle = Call(ctx, base, sub_820AAE70, Load32(kLoopingSounds));
+    const uint32_t handle = Call(ctx, base, datum_new, Load32(kLoopingSoundTable));
     if (handle == kNone)
         return kNone;
-    const uint32_t entry = Element(Load32(kLoopingSounds), handle, 292);
+    const uint32_t entry = Element(Load32(kLoopingSoundTable), handle, 292);
     Store32(entry + 4, tag);
     Store16(entry + 2, number);
     Store32(entry + 8, owner);
     Store32(entry + 12, other);
-    Store32(entry + 96, Call(ctx, base, sub_82129F90, source));
+    Store32(entry + 96, Call(ctx, base, sound_cache_entry_lock, source));
     Store8(entry + 93, 0);
     Store8(entry + 92, 0);
     ppc::FlushModeOff flushModeOff(ctx);
@@ -1219,14 +1224,14 @@ H3_REPLACE_INT(821F8378, looping_sound_new, {
             double shortest = Real(detail + 20), range = Single(Real(detail + 24) - shortest);
             wait = Single(range * Single(Single(double(NextRandom(h3::hooks::LocalRandomSeedAddress()) >> 16)) * Real(kRandomToUnit)) + shortest);
         }
-        double now = Single(double(int32_t(Load32(Load32(kSoundState) + 168))));
+        double now = Single(double(int32_t(Load32(Load32(kSoundSystem) + 168))));
         Store32(entry + 100 + uint32_t(i) * 4, uint32_t(objects::TruncateToInt32(Single(wait * Real(0x820336F0) + now))));
     }
     // Bits 4 and 5: its tracks choose by chance, each with a seed of its own
     if ((Load32(definition) & 0x30) == 0)
         return handle;
     const uint32_t from = Load32(entry + 96);
-    const uint32_t chooser = from == kNone ? Load32(kNoSource) : Element(Load32(kSources), from, 28);
+    const uint32_t chooser = from == kNone ? Load32(kSoundCache) : Element(Load32(kSoundImpulses), from, 28);
     for (int32_t i = 0; i < int32_t(Load32(definition + 40)); ++i)
     {
         // A source that isn't fixed to anything gives a new number each time
@@ -1276,7 +1281,7 @@ H3_REPLACE_INT(822B13C0, plane_polygon_contains_point, {
         StoreFloat(flat + 4, Real(corner + second));
     }
     ctx.f1.f64 = Real(0x8202490C);
-    return True(Call(ctx, base, sub_822202A0, uint32_t(int32_t(int16_t(count))), frame.Address(32), frame.Address(16)));
+    return True(Call(ctx, base, polygon2d_contains_point, uint32_t(int32_t(int16_t(count))), frame.Address(32), frame.Address(16)));
 })
 
 // How far does a character's weapon reach? In a vehicle, that of the crew member who can shoot the furthest or at the closest.
@@ -1287,26 +1292,26 @@ H3_REPLACE_INT(8211D200, actor_get_combat_ranges, {
     const uint32_t handle = ctx.r3.u32, nearOut = ctx.r4.u32, middleOut = ctx.r5.u32, farOut = ctx.r6.u32;
     ppc::FlushModeOff flushModeOff(ctx);
     // The weapon in its own hands
-    uint32_t weapon = Call(ctx, base, sub_820AFB40, handle), result = 0;
+    uint32_t weapon = Call(ctx, base, actor_get_current_weapon_properties, handle), result = 0;
     const uint32_t vehicle = Load32(Actor(ctx, handle) + 904);
     if (weapon == 0 && vehicle != kNone)
     {
         // None: go through everybody in the vehicle
         GuestFrame frame(ctx, base, 128);  // +12 the vehicle of the seat, +16 who, +20 which seat
         bool haveGunner = false;
-        Call(ctx, base, sub_820A1CB8, frame.Address(0), vehicle);
-        while (True(Call(ctx, base, sub_820A1D78, frame.Address(0))))
+        Call(ctx, base, vehicle_passenger_iterator_new, frame.Address(0), vehicle);
+        while (True(Call(ctx, base, object_passenger_iterator_next, frame.Address(0))))
         {
             const uint32_t rider = Load32(frame.Address(16)), data = Data(ctx, rider);
             if (Load8(data + 154) != 0)
                 continue;
-            const uint32_t held = Call(ctx, base, sub_82347268, rider);
+            const uint32_t held = Call(ctx, base, unit_get_weapon_in_use, rider);
             if (held == kNone)
                 continue;
             // How that one uses this weapon; somebody without a mind of their own counts as we do
             const uint32_t mind = Load32(data + 364);
             const uint32_t character = Load32(Actor(ctx, mind != kNone ? mind : handle) + 92);
-            const uint32_t properties = Call(ctx, base, sub_820C0430, character, Load32(Data(ctx, held)));
+            const uint32_t properties = Call(ctx, base, character_get_weapon_properties, character, Load32(Data(ctx, held)));
             if (properties == 0)
                 continue;
             // Is it the seat of a gunner?
@@ -1325,11 +1330,11 @@ H3_REPLACE_INT(8211D200, actor_get_combat_ranges, {
         }
     }
     if (weapon != 0)
-        result = Call(ctx, base, sub_820C16F8, handle, weapon, nearOut, middleOut, farOut);
+        result = Call(ctx, base, actor_get_weapon_ranges, handle, weapon, nearOut, middleOut, farOut);
     if (True(result))
         return result;
     // No answer. Somebody who follows a player gets fixed distances
-    if (int16_t(Call(ctx, base, sub_820CB738, handle)) != 3)
+    if (int16_t(Call(ctx, base, actor_get_squad_leader_relation, handle)) != 3)
         return result;
     if (nearOut != 0)
         StoreFloat(nearOut, Real(0x820242D4));

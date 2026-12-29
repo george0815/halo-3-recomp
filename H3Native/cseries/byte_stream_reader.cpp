@@ -17,7 +17,7 @@
 #include <cstdint>
 #include <optional>
 
-PPC_EXTERN_FUNC(sub_8259FE40);  // SwitchToFiber
+H3_GAME_FUNCTION(8259FE40, SwitchToFiber);
 
 namespace
 {
@@ -63,7 +63,7 @@ H3_REPLACE_INT(82314990, bitstream_read_byte, {
             // again
             uint32_t event = Load32(reader + 6180);
             if (event != 0)
-                Call(ctx, base, sub_8259FE40, event);
+                Call(ctx, base, SwitchToFiber, event);
             count = int32_t(Load32(reader + 6152) - 1);
             Store32(reader + 6152, uint32_t(count));
         } while (count < 0);

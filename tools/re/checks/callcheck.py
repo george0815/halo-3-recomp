@@ -1,6 +1,7 @@
 """callcheck.py: compares which functions (sub_...) and which game state slots (TlsSlot numbers) a native uses with those the
 original uses, itself or in the functions it calls. What the original never uses is probably a typing mistake.
 Run it from the repository's root, after `H3RecompLib/ppc` was generated: `python3 tools/re/checks/callcheck.py`."""
+import os,sys; sys.path.insert(0,os.path.join(os.path.dirname(os.path.abspath(__file__)),'../naming')); from call_addresses import with_addresses
 import re,glob,bisect,sys
 A={}  # address -> [asm lines]
 for p in glob.glob('H3RecompLib/ppc/ppc_recomp.*.cpp'):
@@ -71,7 +72,7 @@ for f in glob.glob('H3Native/types/game_state_slots.h'):
 n=k=0
 for f in sorted(glob.glob('H3Native/**/*.cpp',recursive=True)):
     if 'generated' in f: continue
-    t=open(f).read(); con={m[1]:int(m[2]) for m in re.finditer(r'uint32_t (k\w+)\s*=\s*(\d+)\s*[;,]',t)}
+    t=with_addresses(open(f).read()); con={m[1]:int(m[2]) for m in re.finditer(r'uint32_t (k\w+)\s*=\s*(\d+)\s*[;,]',t)}
     parts=re.split(r'(?m)^(?=H3_REPLACE\w*\(8[0-9A-F]{7},)',t); pos=len(parts[0])
     for b in parts[1:]:
         m=re.match(r'H3_REPLACE\w*\((\w{8}),\s*(\w+)',b); e=b.find('\n})'); body=b[:e] if e>0 else b

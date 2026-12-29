@@ -39,12 +39,12 @@ PPC_FUNC(sub_826C8590)
 }
 
 // Locks (stops) the voice's contexts unless they're already stopping.
-PPC_FUNC_IMPL(__imp__sub_82138CA0);
+PPC_EXTERN_FUNC(h3_game_sub_82138CA0);  // the native behind this hook
 PPC_FUNC(sub_82138CA0)
 {
     uint32_t voice = ctx.r3.u32;
     bool locks = (uint32_t(GuestRef<uint32_t>(voice + 4)) & 0x30000) == 0;
-    __imp__sub_82138CA0(ctx, base);
+    h3_game_sub_82138CA0(ctx, base);
     if (locks)
         ForEachContext(voice, [](uint32_t id) { apu::DisableXmaContext(id); });
 }

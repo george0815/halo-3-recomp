@@ -5,110 +5,85 @@
 #include "cseries/data_array.h"
 #include "cseries/ppc_float.h"
 #include "game/game_state_layout.h"
-#include "guest_call.h"
-#include "objects/object_reads.h"
+#include "objects/call_helpers.h"
 #include "replace.h"
 #include "types/behavior_names.h"
+#include "types/variables_ai.h"
+#include "types/variables_films.h"
+#include "types/variables_levels.h"
 
 #include <cmath>
 #include <cstdint>
 #include <cstdlib>
-#include <cstring>
-#include <optional>
+#include <initializer_list>
 
-PPC_EXTERN_FUNC(sub_820807A0);  // game_is_playback
-PPC_EXTERN_FUNC(sub_8209A080);  // object_get_origin
-PPC_EXTERN_FUNC(sub_8209CB80);  // object_get_velocities
-PPC_EXTERN_FUNC(sub_820A1CB8);  // vehicle_passenger_iterator_new: a unit's riders: the iterator
-PPC_EXTERN_FUNC(sub_820A1D78);  // object_passenger_iterator_next: and its next
-PPC_EXTERN_FUNC(sub_820A4288);  // game_is_single_player_mode
-PPC_EXTERN_FUNC(sub_820A9548);  // vehicle_get_physics_type
-PPC_EXTERN_FUNC(sub_820AC748);  // object_try_and_get_and_verify_type
-PPC_EXTERN_FUNC(sub_820AFB40);  // actor_get_current_weapon_properties
-PPC_EXTERN_FUNC(sub_820B7EB8);  // actor_get_destination_radius
-PPC_EXTERN_FUNC(sub_820C0430);  // character_get_weapon_properties
-PPC_EXTERN_FUNC(sub_820C5078);  // firing_position_get
-PPC_EXTERN_FUNC(sub_820C51D0);
-PPC_EXTERN_FUNC(sub_8211BB78);  // actor_target_memory_get
-PPC_EXTERN_FUNC(sub_82120570);  // object_list_get_next: the next object of a list
-PPC_EXTERN_FUNC(sub_8212B898);  // vector3d_is_unit
-PPC_EXTERN_FUNC(sub_821E1E68);  // saved_film_handle_get
-PPC_EXTERN_FUNC(sub_8225A988);
-PPC_EXTERN_FUNC(sub_822A6000);  // bitmap_get_sequence_image
-PPC_EXTERN_FUNC(sub_82347268);  // unit_get_weapon_in_use
-PPC_EXTERN_FUNC(sub_82351268);  // weapon_get_age
-PPC_EXTERN_FUNC(sub_8253DC98);  // vehicle_is_manned
-PPC_EXTERN_FUNC(sub_825409A8);  // behavior_wander_wants
+H3_GAME_FUNCTION(820807A0, game_is_playback);
+H3_GAME_FUNCTION(8209A080, object_get_origin);
+H3_GAME_FUNCTION(8209CB80, object_get_velocities);
+H3_GAME_FUNCTION(820A1CB8, vehicle_passenger_iterator_new);
+H3_GAME_FUNCTION(820A1D78, object_passenger_iterator_next);
+H3_GAME_FUNCTION(820A4288, film_is_watched);
+H3_GAME_FUNCTION(820A9548, vehicle_get_physics_type);
+H3_GAME_FUNCTION(820AC748, object_try_and_get_and_verify_type);
+H3_GAME_FUNCTION(820AFB40, actor_get_current_weapon_properties);
+H3_GAME_FUNCTION(820B7EB8, actor_get_destination_radius);
+H3_GAME_FUNCTION(820C0430, character_get_weapon_properties);
+H3_GAME_FUNCTION(820C5078, firing_position_get);
+H3_GAME_FUNCTION(820C51D0, ai_point_get_world_position);
+H3_GAME_FUNCTION(8211BB78, actor_target_memory_get);
+H3_GAME_FUNCTION(82120570, object_list_get_next);
+H3_GAME_FUNCTION(8212B898, vector3d_is_unit);
+H3_GAME_FUNCTION(821E1E68, film_clip_get_state);
+H3_GAME_FUNCTION(8225A988, object_get_physics_layer);
+H3_GAME_FUNCTION(822A6000, bitmap_get_sequence_image);
+H3_GAME_FUNCTION(82347268, unit_get_weapon_in_use);
+H3_GAME_FUNCTION(82351268, weapon_get_age);
+H3_GAME_FUNCTION(8253DC98, vehicle_is_manned);
+H3_GAME_FUNCTION(825409A8, behavior_wander_wants);
 
 namespace
 {
+    using namespace h3::native;
+    using namespace h3::native::objects::call_helpers;
+    using h3::native::objects::Load16;
+    using h3::native::objects::Load32;
+    using h3::native::objects::Load8;
+    using h3::native::objects::LoadFloat;
+    using h3::native::objects::RawTagAddress;
+    using h3::native::objects::Single;
+    using h3::native::objects::TlsSlot;
+    namespace ppc = cseries::ppc;
+    using namespace h3::native::vars;
     namespace behaviors = h3::native::behaviors;  // the numbers of what AI characters do
-    namespace objects = h3::native::objects;
-    namespace ppc = h3::native::cseries::ppc;
     namespace tls = h3::native::game::tls;
     using h3::native::Call;
     using h3::native::GuestFrame;
-    using objects::Load16;
-    using objects::Load32;
-    using objects::Load8;
-    using objects::Single;
 
-    constexpr uint32_t kNone = 0xFFFFFFFF;
-
-    // Reads a float from the game's memory
-    double Real(uint32_t address) { return double(objects::LoadFloat(address)); }
-    // Reads a 16-bit number that can be below 0
-    int32_t Short(uint32_t address) { return int16_t(Load16(address)); }
     // An object's entry in the table of all objects: 16 bytes, with its type at +3 and the address of its data at +12
     uint32_t Header(const PPCContext& ctx, uint32_t object)
     {
-        return Load32(objects::TlsSlot(ctx, tls::kObjects) + 68) + ((object << 4) & 0x000FFFF0);
-    }
-    // An object's data: where it is, how fast it moves, what it belongs to, and so on
-    uint32_t Data(const PPCContext& ctx, uint32_t object) { return Load32(Header(ctx, object) + 12); }
-
-    constexpr uint32_t kScenario = 0x827CFF08;  // the level's definition (the "scenario")
-
-    constexpr uint32_t kZero = 0x8202251C;  // 0.0
-
-    // An element of the data array at Load32(global), `size` bytes each.
-    uint32_t Element(uint32_t array, uint32_t handle, uint32_t size)
-    {
-        return Load32(array + 68) + (handle & 0xFFFF) * size;
-    }
-
-    // An element of one of the game's tables: which slot has the table, which element, and how large each one is
-    uint32_t TlsElement(const PPCContext& ctx, uint32_t slot, uint32_t handle, uint32_t size)
-    {
-        return Element(objects::TlsSlot(ctx, slot), handle, size);
+        return Load32(TlsSlot(ctx, tls::kObjects) + 68) + ((object << 4) & 0x000FFFF0);
     }
 
     constexpr uint32_t kActorSize = 2700;
-    constexpr uint32_t kOne = 0x820221FC;  // 1.0
     constexpr uint32_t kFifteen = 0x82022BBC;  // 15.0
-    constexpr uint32_t kFarthest = 0x82021694;  // the largest number there is
     constexpr uint32_t kNothing = 0x82032938;  // -1.0
-    constexpr uint32_t kGroups = 460;           // object lists, 12 bytes each
-    constexpr uint32_t kGroupEntries = 620;     // {.., +4 object, +8 next}
 
     // The distance from a point to the nearest object of a list, kNothing's value without any.
     float NearestInGroup(PPCContext& ctx, uint8_t* base, uint32_t group, double x, double y, double z);
-}
 
-namespace
-{
     float NearestInGroup(PPCContext& ctx, uint8_t* base, uint32_t group, double x, double y, double z)
     {
         GuestFrame buffer(ctx, base, 48);
         uint32_t point = buffer.Address(16), next = buffer.Address(0);
-        double farthest = Real(kFarthest), nearest = farthest;
-        h3::GuestRef<uint32_t>(next) = Load32(TlsElement(ctx, kGroups, group, 12) + 8);
+        double farthest = Real(kLargest), nearest = farthest;
+        h3::GuestRef<uint32_t>(next) = Load32(TlsElement(ctx, tls::kObjectLists, group, 12) + 8);
         // Set up a cursor over the list
-        uint32_t object = Call(ctx, base, sub_82120570, group, next), entry = Load32(next);
-        uint32_t entries = objects::TlsSlot(ctx, kGroupEntries);
-        for (uint32_t steps = 0; object != kNone && steps < 0x4000; steps++)
+        uint32_t object = Call(ctx, base, object_list_get_next, group, next), entry = Load32(next);
+        uint32_t entries = TlsSlot(ctx, tls::kObjectListEntries);
+        while (object != kNone)
         {
-            Call(ctx, base, sub_8209A080, object, point);
+            Call(ctx, base, object_get_origin, object, point);
             // How far away is it? By Pythagoras
             double dx = Single(Real(point) - x), dy = Single(Real(point + 4) - y), dz = Single(Real(point + 8) - z);
             double distance = Single(std::sqrt(Single(dy * dy + Single(dx * dx + Single(dz * dz)))));
@@ -124,7 +99,7 @@ namespace
             }
         }
         // Without any object the answer is -1
-        return nearest == farthest ? objects::LoadFloat(kNothing) : float(nearest);
+        return nearest == farthest ? LoadFloat(kNothing) : float(nearest);
     }
 }
 
@@ -133,10 +108,10 @@ namespace
 //   Out: r3 = 135 (wander), or NONE
 // (name from the game's own list of behaviors: "vehicle_engage_wander_impulse")
 H3_REPLACE_INT(8253DDE8, impulse_vehicle_engage_wander, {
-    uint32_t actor = ctx.r3.u32;
-    if ((Call(ctx, base, sub_8253DC98, actor) & 0xFF) == 0)
+    const uint32_t actor = ctx.r3.u32;
+    if ((Call(ctx, base, vehicle_is_manned, actor) & 0xFF) == 0)
         return kNone;
-    return int16_t(uint16_t(Call(ctx, base, sub_825409A8, actor, 0u, 0u))) > 0 ? uint32_t(behaviors::kWanderBehavior) : kNone;
+    return int16_t(uint16_t(Call(ctx, base, behavior_wander_wants, actor))) > 0 ? uint32_t(behaviors::kWanderBehavior) : kNone;
 })
 
 // Gives the picture an element of the menu shows. A bitmap can have several, sorted into sequences.
@@ -144,12 +119,12 @@ H3_REPLACE_INT(8253DDE8, impulse_vehicle_engage_wander, {
 //   Out: r3 = the picture's address, or 0
 // (name unconfirmed)
 H3_REPLACE_INT(824E6E08, bitmap_element_get, {
-    uint32_t record = ctx.r3.u32, tag = Load32(record + 264);
+    const uint32_t record = ctx.r3.u32, tag = Load32(record + 264);
     // It has none
     if (tag == kNone && Load32(record + 200) == kNone)
         return 0;
-    uint32_t bitmap = objects::RawTagAddress(tag);
-    int32_t sequence = Short(record + 184), index = Short(record + 186);
+    const uint32_t bitmap = RawTagAddress(tag);
+    const int32_t sequence = Short(record + 184), index = Short(record + 186);
     if (bitmap == 0 || index < 0)
         return 0;
     // From a sequence (64 bytes each)
@@ -157,7 +132,7 @@ H3_REPLACE_INT(824E6E08, bitmap_element_get, {
     {
         if (index >= int32_t(Load32(Load32(bitmap + 88) + uint32_t(sequence) * 64 + 52)))
             return 0;
-        return Call(ctx, base, sub_822A6000, tag, sequence, index);
+        return Call(ctx, base, bitmap_get_sequence_image, tag, sequence, index);
     }
     // Or straight from the list of all pictures (48 bytes each)
     return index < int32_t(Load32(bitmap + 96)) ? Load32(bitmap + 100) + uint32_t(index) * 48 : 0u;
@@ -168,15 +143,15 @@ H3_REPLACE_INT(824E6E08, bitmap_element_get, {
 //   Out: r3 = the wanted one; -1 to stop the present one; -2 to go on
 // (name unconfirmed)
 H3_REPLACE_INT(8252C2A8, behavior_choose_next, {
-    uint32_t state = ctx.r4.u32, none = Load32(0x8272DFB4);
+    const uint32_t state = ctx.r4.u32, none = Load32(kBehaviorRound);
     // The table of behaviors has 12 bytes for each
-    auto definition = [](int32_t behavior) { return Load32(0x8272D358 + uint32_t(behavior) * 12); };
+    auto definition = [](int32_t behavior) { return Load32(kBehaviorTable + uint32_t(behavior) * 12); };
     // Can it run? It has to exist, have all the flags, and be allowed. >> 5 picks the word, & 31 the bit
     if (int32_t wanted = Short(state + 40); wanted >= 0 && wanted < 197)
     {
-        uint32_t flags = Load32(0x82897E68);
+        const uint32_t flags = Load32(kBehaviorMask);
         if (Load32(definition(wanted) + 8) != none && (Load32(definition(wanted) + 4) & flags) == flags
-            && (Load32(0x8315FBB4 + uint32_t(wanted >> 5) * 4) >> (wanted & 31) & 1) != 0)
+            && (Load32(kBehaviorsAllowed + uint32_t(wanted >> 5) * 4) >> (wanted & 31) & 1) != 0)
             return uint32_t(wanted);
     }
     // The present one doesn't run by itself
@@ -198,10 +173,10 @@ H3_REPLACE_INT(822ABE48, visibility_region_is_done, {
     // The limit is reached
     if (Load32(region + 92) >= Load32(region + 88))
         return 1;
-    while ((handle = h3::native::cseries::DataNextHandle(references, handle)) != kNone)
+    while ((handle = cseries::DataNextHandle(references, handle)) != kNone)
     {
         // Is there one that is still to be done?
-        uint32_t element = Element(Load32(region), Load32(Element(references, handle, Load32(references + 36)) + 4), 20);
+        const uint32_t element = Element(Load32(region), Load32(Element(references, handle, Load32(references + 36)) + 4), 20);
         if (Load16(element + 6) == 0 && (Load8(element + 2) & 8) != 0)
             pending = 1;
     }
@@ -215,24 +190,24 @@ H3_REPLACE_INT(822ABE48, visibility_region_is_done, {
 // (name unconfirmed)
 H3_REPLACE_INT(82562410, actor_is_near_goal, {
     ppc::FlushModeOff flushModeOff(ctx);
-    uint32_t actor = ctx.r3.u32, data = TlsElement(ctx, tls::kActors, actor, kActorSize), area = Load32(data + 1488);
+    const uint32_t actor = ctx.r3.u32, data = TlsElement(ctx, tls::kActors, actor, kActorSize), area = Load32(data + 1488);
     // It has none
     if (area == Load32(0x8272D274))  // "none", as a place to shoot from
         return 0;
-    uint32_t goal = Call(ctx, base, sub_820C5078, area);
+    uint32_t goal = Call(ctx, base, firing_position_get, area);
     if (goal == 0)
         return 0;
-    Call(ctx, base, sub_820B7EB8, actor);
+    Call(ctx, base, actor_get_destination_radius, actor);
     // How close is close enough?
-    double radius = Single(ctx.f1.f64 + Real(0x82033BC0));  // 0.25
+    const double radius = Single(ctx.f1.f64 + Real(0x82033BC0));  // 0.25
     if (Load8(data + 1508) != 0)
         goal = data + 1492;
     GuestFrame buffer(ctx, base, 48);
-    uint32_t from = buffer.Address(0), to = buffer.Address(16);
-    Call(ctx, base, sub_8209A080, Load32(data + 20), from);
-    Call(ctx, base, sub_820C51D0, goal, to);
+    const uint32_t from = buffer.Address(0), to = buffer.Address(16);
+    Call(ctx, base, object_get_origin, Load32(data + 20), from);
+    Call(ctx, base, ai_point_get_world_position, goal, to);
     // Only along the ground; and compare the squares, which saves a square root
-    double x = Single(Real(to) - Real(from)), y = Single(Real(to + 4) - Real(from + 4));
+    const double x = Single(Real(to) - Real(from)), y = Single(Real(to + 4) - Real(from + 4));
     return Single(x * x + Single(y * y)) < Single(radius * radius) ? 1u : 0u;
 })
 
@@ -241,15 +216,15 @@ H3_REPLACE_INT(82562410, actor_is_near_goal, {
 //   Out: r3 = a more exact kind
 // (name unconfirmed)
 H3_REPLACE_INT(82257AD0, object_impact_kind_get, {
-    uint32_t object = Load32(ctx.r3.u32 + 8), header = Header(ctx, object), data = Load32(header + 12);
+    const uint32_t object = Load32(ctx.r3.u32 + 8), header = Header(ctx, object), data = Load32(header + 12);
     // Only kind 7 is worked out here
     if (ctx.r6.u32 != 7)
-        return Call(ctx, base, sub_8225A988, object, ctx.r5.u32, ctx.r5.u32, ctx.r6.u32);
+        return Call(ctx, base, object_get_physics_layer, object, ctx.r5.u32, ctx.r5.u32, ctx.r6.u32);
     switch (Load8(header + 3))
     {
     // A vehicle: 15, or 16 with flag 11 of its definition
     case 1:
-        return 15 + (Load32(objects::RawTagAddress(Load32(data)) + 780) >> 11 & 1);
+        return 15 + (Load32(RawTagAddress(Load32(data)) + 780) >> 11 & 1);
     // A piece of scenery (type 6), by a flag of its own
     case 6:
         return (Load32(data + 172) >> 20 & 1) != 0 ? 24u : 1u;
@@ -269,12 +244,12 @@ H3_REPLACE_INT(82257AD0, object_impact_kind_get, {
 // (name unconfirmed)
 H3_REPLACE_INT(8251C120, actor_passes_combat_test, {
     ppc::FlushModeOff flushModeOff(ctx);
-    uint32_t data = TlsElement(ctx, tls::kActors, ctx.r3.u32, kActorSize);
-    int32_t test = int16_t(uint16_t(ctx.r4.u32));
+    const uint32_t data = TlsElement(ctx, tls::kActors, ctx.r3.u32, kActorSize);
+    const int32_t test = int16_t(uint16_t(ctx.r4.u32));
     if (test < 1 || test > 3 || Load16(data + 2342) != (test == 2 ? 0 : 1))
         return 0;
     // How well does it know where its target is?
-    int32_t level = int16_t(uint16_t(Call(ctx, base, sub_8211BB78, data)));
+    const int32_t level = int16_t(uint16_t(Call(ctx, base, actor_target_memory_get, data)));
     if (test == 1)
         return level >= 7 ? 1u : 0u;
     if (test == 3)
@@ -282,7 +257,7 @@ H3_REPLACE_INT(8251C120, actor_passes_combat_test, {
     if (level < 5)
         return 0;
     // How long already? Ticks times the length of a tick
-    double seconds = Single(Real(objects::TlsSlot(ctx, 188) + 8) * double(float(int32_t(Load32(data + 1212)))));
+    const double seconds = Single(Real(TlsSlot(ctx, tls::kGameTimeGlobals) + 8) * double(float(int32_t(Load32(data + 1212)))));
     return !(seconds < Real(0x82022C0C)) ? 1u : 0u;  // 2.5
 })
 
@@ -293,14 +268,14 @@ H3_REPLACE_INT(8251C120, actor_passes_combat_test, {
 H3_REPLACE_INT(8252F9E0, actor_sees_target_facing, {
     ppc::FlushModeOff flushModeOff(ctx);
     // The actor, what it knows about the target, and the target itself
-    uint32_t data = TlsElement(ctx, tls::kActors, ctx.r3.u32, kActorSize);
-    uint32_t reference = TlsElement(ctx, 104, ctx.r6.u32, 60), target = Load32(reference + 20);
+    const uint32_t data = TlsElement(ctx, tls::kActors, ctx.r3.u32, kActorSize);
+    const uint32_t reference = TlsElement(ctx, tls::kPropReferences, ctx.r6.u32, 60), target = Load32(reference + 20);
     if (target == kNone)
         return 0;
-    uint32_t facing = TlsElement(ctx, 360, target, 256) + 116 + 40;
+    const uint32_t facing = TlsElement(ctx, tls::kTrackings, target, 256) + 116 + 40;
     // How far away it is, less the margin
-    double beyond = Single(Real(reference + 52) - ctx.f1.f64);
-    double scale = Real((ctx.r7.u32 & 0xFF) != 0 ? 0x82022510 : kOne);
+    const double beyond = Single(Real(reference + 52) - ctx.f1.f64);
+    const double scale = Real((ctx.r7.u32 & 0xFF) != 0 ? 0x82022510 : kOne);
     double limit = Real(ctx.r4.u32 + 140);
     // The definition doesn't say: 15 units
     if (!(limit > Real(kZero)))
@@ -318,31 +293,29 @@ H3_REPLACE_INT(8252F9E0, actor_sees_target_facing, {
 //   Out: f1 = the range
 // (name unconfirmed)
 H3_REPLACE_FLOAT(8252FD48, actor_vehicle_range_get, {
-    uint32_t actor = ctx.r3.u32, data = TlsElement(ctx, tls::kActors, actor, kActorSize);
+    ppc::FlushModeOff flushModeOff(ctx);
+    const uint32_t actor = ctx.r3.u32, data = TlsElement(ctx, tls::kActors, actor, kActorSize);
     // Its own weapon
-    uint32_t properties = Call(ctx, base, sub_820AFB40, actor);
-    float range = objects::LoadFloat(properties != 0 ? properties + 24 : kZero);
+    const uint32_t properties = Call(ctx, base, actor_get_current_weapon_properties, actor);
+    float range = LoadFloat(properties != 0 ? properties + 24 : kZero);
     GuestFrame buffer(ctx, base, 48);
     // Set up a cursor over everybody in the vehicle, on the stack
-    uint32_t iterator = buffer.Address(0);
-    Call(ctx, base, sub_820A1CB8, iterator, Load32(data + 904));
-    for (uint32_t steps = 0; (Call(ctx, base, sub_820A1D78, iterator) & 0xFF) != 0; steps++)
+    const uint32_t iterator = buffer.Address(0);
+    Call(ctx, base, vehicle_passenger_iterator_new, iterator, Load32(data + 904));
+    while ((Call(ctx, base, object_passenger_iterator_next, iterator) & 0xFF) != 0)
     {
-        // Too many: let the original function handle it
-        if (steps > 256)
-            return std::nullopt;
-        uint32_t rider = Load32(iterator + 16), riderData = Data(ctx, rider);
+        const uint32_t rider = Load32(iterator + 16), riderData = Data(ctx, rider);
         if (Load8(riderData + 154) != 0)
             continue;
-        uint32_t weapon = Call(ctx, base, sub_82347268, rider);
+        const uint32_t weapon = Call(ctx, base, unit_get_weapon_in_use, rider);
         if (weapon == kNone)
             continue;
         // A player has no actor: use this one's definition then
-        uint32_t other = Load32(riderData + 364);
-        uint32_t otherData = TlsElement(ctx, tls::kActors, other != kNone ? other : actor, kActorSize);
-        uint32_t found = Call(ctx, base, sub_820C0430, Load32(otherData + 92), Load32(Data(ctx, weapon)));
-        if (found != 0 && range > objects::LoadFloat(found + 24))
-            range = objects::LoadFloat(found + 24);
+        const uint32_t other = Load32(riderData + 364);
+        const uint32_t otherData = TlsElement(ctx, tls::kActors, other != kNone ? other : actor, kActorSize);
+        const uint32_t found = Call(ctx, base, character_get_weapon_properties, Load32(otherData + 92), Load32(Data(ctx, weapon)));
+        if (found != 0 && range > LoadFloat(found + 24))
+            range = LoadFloat(found + 24);
     }
     return range;
 })
@@ -353,8 +326,8 @@ H3_REPLACE_FLOAT(8252FD48, actor_vehicle_range_get, {
 // (name unconfirmed)
 H3_REPLACE_INT(823512D0, weapon_battery_is_empty, {
     ppc::FlushModeOff flushModeOff(ctx);
-    uint32_t weapon = ctx.r3.u32, data = Data(ctx, weapon), definition = objects::RawTagAddress(Load32(data));
-    Call(ctx, base, sub_82351268, weapon, definition, 0u);
+    const uint32_t weapon = ctx.r3.u32, data = Data(ctx, weapon), definition = RawTagAddress(Load32(data));
+    Call(ctx, base, weapon_get_age, weapon);
     // 1 is empty
     if (ctx.f1.f64 < Real(kOne))
         return 0;
@@ -380,18 +353,18 @@ H3_REPLACE_INT(823512D0, weapon_battery_is_empty, {
 //   Out: r3 = that, or NONE
 // (name unconfirmed)
 H3_REPLACE_INT(821E1EC0, game_or_film_position_get, {
-    uint32_t game = objects::TlsSlot(ctx, 128);
+    const uint32_t game = TlsSlot(ctx, tls::kGameGlobals);
     // No game is running
     if (game == 0 || Load8(game + 63520) == 0 || Load8(game) != 0 || Load8(game + 1) == 0)
         return kNone;
-    if ((Call(ctx, base, sub_820807A0) & 0xFF) == 0)
+    if ((Call(ctx, base, game_is_playback) & 0xFF) == 0)
         return kNone;
-    uint32_t level = Load32(0x8295E5C8);
-    if ((Call(ctx, base, sub_820A4288) & 0xFF) == 0 || Call(ctx, base, sub_821E1E68) == 0)
+    const uint32_t level = Load32(kFilmShownTick);
+    if ((Call(ctx, base, film_is_watched) & 0xFF) == 0 || Call(ctx, base, film_clip_get_state) == 0)
         return level;
     // The state of the film player: 1 to 6 and 15 know better
-    int32_t state = int32_t(Load32(0x82793954));
-    return (state > 0 && state <= 6) || state == 15 ? Load32(0x82793810) : level;
+    const int32_t state = int32_t(Load32(kClipState));
+    return (state > 0 && state <= 6) || state == 15 ? Load32(kClipBegin) : level;
 })
 
 // Whether an actor is near an object that hardly moves.
@@ -401,26 +374,23 @@ H3_REPLACE_INT(821E1EC0, game_or_film_position_get, {
 H3_REPLACE_INT(8255A230, actor_is_beside_slow_object, {
     ppc::FlushModeOff flushModeOff(ctx);
     uint32_t data = TlsElement(ctx, tls::kActors, ctx.r3.u32, kActorSize), object = ctx.r4.u32, top = object;
-    bool anySpeed = (ctx.r5.u32 & 0xFF) != 0;
-    for (uint32_t steps = 0; Load32(Data(ctx, top) + 16) != kNone; steps++)
+    const bool anySpeed = (ctx.r5.u32 & 0xFF) != 0;
+    while (Load32(Data(ctx, top) + 16) != kNone)
     {
-        // Too many parents: they must be going round in a circle
-        if (steps > 64)
-            return std::nullopt;
         top = Load32(Data(ctx, top) + 16);
     }
+    // The square of its speed; the original asks for the speed even when it doesn't matter
+    GuestFrame buffer(ctx, base, 64);
+    const uint32_t velocity = buffer.Address(0);
+    Call(ctx, base, object_get_velocities, object, velocity, 0u);
     if (!anySpeed)
     {
-        GuestFrame buffer(ctx, base, 32);
-        uint32_t velocity = buffer.Address(0);
-        Call(ctx, base, sub_8209CB80, object, velocity, 0u);
-        // The square of its speed
-        double x = Real(velocity), y = Real(velocity + 4), z = Real(velocity + 8);
+        const double x = Real(velocity), y = Real(velocity + 4), z = Real(velocity + 8);
         if (!(Single(x * x + Single(y * y + Single(z * z))) < Real(0x82058714)))  // 0.01
             return 0;
     }
     // Closer than 15 units?
-    uint32_t position = Data(ctx, top) + 32;
+    const uint32_t position = Data(ctx, top) + 32;
     double x = Single(Real(data + 856) - Real(position)), y = Single(Real(data + 860) - Real(position + 4));
     double z = Single(Real(data + 864) - Real(position + 8));
     return Single(std::sqrt(Single(y * y + Single(z * z + Single(x * x))))) < Real(kFifteen) ? 1u : 0u;
@@ -431,7 +401,7 @@ H3_REPLACE_INT(8255A230, actor_is_beside_slow_object, {
 //   Out: r3 = 1 or 0
 // (name unconfirmed)
 H3_REPLACE_INT(821B8B08, game_has_several_players, {
-    uint32_t game = objects::TlsSlot(ctx, 128) + 16, players = objects::TlsSlot(ctx, 96), handle = kNone;
+    uint32_t game = TlsSlot(ctx, tls::kGameGlobals) + 16, players = TlsSlot(ctx, tls::kPlayers), handle = kNone;
     // Only in the campaign (1)
     if (Load32(game) != 1)
         return 0;
@@ -440,48 +410,39 @@ H3_REPLACE_INT(821B8B08, game_has_several_players, {
     for (uint32_t i = 0; i < 16; i++)
         // Those who should be in (296 bytes each)...
         joined += Load8(game + 58768 + i * 296) != 0 ? 1 : 0;
-    while ((handle = h3::native::cseries::DataNextHandle(players, handle)) != kNone)
+    while ((handle = cseries::DataNextHandle(players, handle)) != kNone)
         // ... and those who are
         present++;
     return joined > 1 || present > 1 ? 1u : 0u;
 })
 
-// Gives how see-through a pixel is in a texture packed as DXT5. Such a texture has blocks of 4 x 4 pixels: two
-// values, and for each pixel 3 bits that say where it lies between them.
+// Gives how see-through a pixel is in a texture packed as DXT5. Such a texture has blocks of 4 x 4 pixels: two values, and for each pixel 3
+// bits that say where it lies between them.
 //   In:  r3 the block's first 8 bytes; r4 and r5 which pixel, 0 to 3 each
 //   Out: r3 = 0 (can't be seen) to 255 (solid)
 // (name unconfirmed)
-H3_REPLACE_STORES(822FEAC8, dxt5_alpha_get, {
-    uint32_t block = ctx.r3.u32, bytes[8];
-    for (uint32_t i = 0; i < 8; i++)
-        bytes[i] = Load8(block + i);
-    // The original leaves the block on the stack too
-    stores.Store64(ctx.r1.u32 - 16, uint64_t(Load32(block)) << 32 | Load32(block + 4));
-    // Little-endian halfwords, as the GPU reads them.
+H3_REPLACE_INT(822FEAC8, dxt5_alpha_get, {
+    const uint32_t block = ctx.r3.u32, column = ctx.r4.u32, row = ctx.r5.u32;
+    // The original leaves the block on the stack; so do we
+    Store64(ctx.r1.u32 - 16, Load64(block));
+    // In the file it is as the console's graphics chip reads it: each pair of bytes the other way round
     uint64_t bits = 0;
     for (uint32_t i = 0; i < 8; i++)
-        // The GPU reads each pair of bytes the other way round
-        bits |= uint64_t(bytes[i ^ 1]) << (i * 8);
+        bits |= uint64_t(Load8(block + (i ^ 1))) << (i * 8);
     // 16 bits for the two values, then 3 bits for each pixel
-    uint32_t shift = (ctx.r5.u32 * 4 + ctx.r4.u32) * 3 + 16;
-    // Outside the block: let the original function handle it
-    if (shift > 61)
-        return std::nullopt;
-    int32_t first = int32_t(bits & 0xFF), second = int32_t(bits >> 8 & 0xFF), step = second - first;
-    uint32_t code = uint32_t(bits >> shift) & 7;
+    const uint32_t shift = ((row * 4 + column) * 3 + 16) & 127, code = shift < 64 ? uint32_t(bits >> shift) & 7 : 0;
+    const int32_t first = int32_t(bits & 0xFF), second = int32_t(bits >> 8 & 0xFF), whole = second - first;
     // Code 0 and 1 are the two values themselves
-    if (code == 0)
-        return uint32_t(first);
-    if (code == 1)
-        return uint32_t(second);
-    int32_t part = (int32_t(code) - 1) * step;
-    // The first one is larger: there are six steps between them
-    if (step < 0)
+    if (code < 2)
+        return uint32_t(code == 0 ? first : second);
+    // The larger one is the first: the other codes are six steps between them
+    const int32_t part = (int32_t(code) - 1) * whole;
+    if (whole < 0)
         return uint32_t((part + 3) / 7 + first);
     // Otherwise four steps, and codes for 0 and 255
-    if (code == 6)
-        return 0;
-    return code == 7 ? 255u : uint32_t((part + 2) / 5 + first);
+    if (code >= 6)
+        return code == 6 ? 0u : 255u;
+    return uint32_t((part + 2) / 5 + first);
 })
 
 // Whether a weapon can lock on to a part of an object (a rocket launcher only to vehicles, for example).
@@ -489,23 +450,23 @@ H3_REPLACE_STORES(822FEAC8, dxt5_alpha_get, {
 //   Out: r3 = 1 or 0
 // (name unconfirmed)
 H3_REPLACE_INT(82351588, weapon_may_hit_region, {
-    uint32_t hit = ctx.r4.u32;
-    int32_t limit = Short(objects::RawTagAddress(Load32(Data(ctx, ctx.r3.u32))) + 1032);
+    const uint32_t hit = ctx.r4.u32;
+    const int32_t limit = Short(RawTagAddress(Load32(Data(ctx, ctx.r3.u32))) + 1032);
     // It has no such limit
     if (limit == 0 || Load32(hit) == kNone)
         return 1;
-    uint32_t data = Call(ctx, base, sub_820AC748, Load32(hit), kNone);
-    int32_t region = Short(hit + 4);
+    const uint32_t data = Call(ctx, base, object_try_and_get_and_verify_type, Load32(hit), kNone);
+    const int32_t region = Short(hit + 4);
     if (data == 0 || region < 0)
         return 1;
     // From the object to its model, and there to the part's entry (32 bytes each)
-    uint32_t tag = Load32(objects::RawTagAddress(Load32(data)) + 64);
+    const uint32_t tag = Load32(RawTagAddress(Load32(data)) + 64);
     if (tag == kNone)
         return 1;
-    uint32_t model = objects::RawTagAddress(tag);
+    const uint32_t model = RawTagAddress(tag);
     if (region >= int32_t(Load32(model + 148)) || (limit != 1 && limit != 2))
         return 1;
-    uint32_t flags = Load32(Load32(model + 152) + uint32_t(region) * 32 + 24);
+    const uint32_t flags = Load32(Load32(model + 152) + uint32_t(region) * 32 + 24);
     // The part's flags say what may lock on to it
     return limit == 1 ? flags & 1 : (flags & 0x12) != 0 ? 1u : 0u;
 })
@@ -516,14 +477,14 @@ H3_REPLACE_INT(82351588, weapon_may_hit_region, {
 // (name unconfirmed)
 H3_REPLACE_FLOAT(822BA710, object_list_distance_to_object, {
     ppc::FlushModeOff flushModeOff(ctx);
-    uint32_t list = ctx.r3.u32, object = ctx.r4.u32;
+    const uint32_t list = ctx.r3.u32, object = ctx.r4.u32;
     // Without a list or an object there is no distance: -1
     if (list == kNone || object == kNone)
-        return objects::LoadFloat(kNothing);
+        return LoadFloat(kNothing);
     // Room for a point on the game's stack: sub_8209A080 puts the object's place there
     GuestFrame buffer(ctx, base, 16);
-    uint32_t point = buffer.Address(0);
-    Call(ctx, base, sub_8209A080, object, point);
+    const uint32_t point = buffer.Address(0);
+    Call(ctx, base, object_get_origin, object, point);
     // Compare it with each object of the list
     return NearestInGroup(ctx, base, list, Real(point), Real(point + 4), Real(point + 8));
 })
@@ -534,12 +495,12 @@ H3_REPLACE_FLOAT(822BA710, object_list_distance_to_object, {
 // (name unconfirmed)
 H3_REPLACE_FLOAT(822BA858, object_list_distance_to_flag, {
     ppc::FlushModeOff flushModeOff(ctx);
-    uint32_t list = ctx.r3.u32, scenario = Load32(kScenario);
-    int32_t index = int16_t(uint16_t(ctx.r4.u32));
+    const uint32_t list = ctx.r3.u32, scenario = Load32(kScenario);
+    const int32_t index = int16_t(uint16_t(ctx.r4.u32));
     if (list == kNone || index < 0 || index >= int32_t(Load32(scenario + 1072)))
-        return objects::LoadFloat(kNothing);
+        return LoadFloat(kNothing);
     // The flags are in the scenario (28 bytes each)
-    uint32_t flag = Load32(scenario + 1076) + uint32_t(index) * 28 + 8;
+    const uint32_t flag = Load32(scenario + 1076) + uint32_t(index) * 28 + 8;
     return NearestInGroup(ctx, base, list, Real(flag), Real(flag + 4), Real(flag + 8));
 })
 
@@ -549,9 +510,9 @@ H3_REPLACE_FLOAT(822BA858, object_list_distance_to_flag, {
 // (name unconfirmed)
 H3_REPLACE_INT(821ED030, axes_are_valid, {
     ppc::FlushModeOff flushModeOff(ctx);
-    uint32_t a = ctx.r3.u32, b = ctx.r4.u32, c = ctx.r5.u32;
+    const uint32_t a = ctx.r3.u32, b = ctx.r4.u32, c = ctx.r5.u32;
     for (uint32_t axis : {a, b, c})
-        if ((Call(ctx, base, sub_8212B898, axis) & 0xFF) == 0)
+        if ((Call(ctx, base, vector3d_is_unit, axis) & 0xFF) == 0)
             return 0;
     // At a right angle the dot product is 0. Allow for a little rounding
     auto apart = [](uint32_t u, uint32_t v) {
@@ -568,30 +529,30 @@ H3_REPLACE_INT(821ED030, axes_are_valid, {
 //   Out: f1 = the number, 0 for "never"
 // (name unconfirmed)
 H3_REPLACE_FLOAT(8251A6D8, vehicle_seat_score_for_actor, {
-    uint32_t weapon = ctx.r3.u32, data = Data(ctx, weapon), definition = objects::RawTagAddress(Load32(data));
-    uint32_t barrel = uint32_t(int32_t(int16_t(uint16_t(ctx.r4.u32))) * 228);
-    bool second = (ctx.r5.u32 & 0xFF) != 0;
-    bool third = (ctx.r6.u32 & 0xFF) != 0;
-    bool fourth = (ctx.r7.u32 & 0xFF) != 0;
+    const uint32_t weapon = ctx.r3.u32, data = Data(ctx, weapon), definition = RawTagAddress(Load32(data));
+    const uint32_t barrel = uint32_t(int32_t(int16_t(uint16_t(ctx.r4.u32))) * 228);
+    const bool second = (ctx.r5.u32 & 0xFF) != 0;
+    const bool third = (ctx.r6.u32 & 0xFF) != 0;
+    const bool fourth = (ctx.r7.u32 & 0xFF) != 0;
     // What kind of vehicle is it, and what is the seat for? (4 driver, 8 gunner)
-    uint32_t state = Call(ctx, base, sub_820A9548, weapon, data), flags = Load32(Load32(definition + 676) + barrel);
+    const uint32_t state = Call(ctx, base, vehicle_get_physics_type, weapon), flags = Load32(Load32(definition + 676) + barrel);
     if (state == 5 && (flags & 8) != 0)
-        return objects::LoadFloat(0x82024440);  // 9.0
+        return LoadFloat(0x82024440);  // 9.0
     if ((flags & 4) != 0)
     {
         // The flags of the seat decide about the number, together with what the actor is like
         if (Load8(data + 154) == 1 && (Load32(definition + 780) >> 5 & 1) == 0)
-            return objects::LoadFloat(kZero);
-        return objects::LoadFloat((flags & 8) != 0 || third ? 0x82024264 : 0x820242D4);
+            return LoadFloat(kZero);
+        return LoadFloat((flags & 8) != 0 || third ? 0x82024264 : 0x820242D4);
     }
     if ((flags & 8) != 0)
     {
         if (second)
-            return objects::LoadFloat(fourth ? 0x8202A1A4 : 0x82022850);
-        return objects::LoadFloat(third ? 0x820242D4 : kZero);
+            return LoadFloat(fourth ? 0x8202A1A4 : 0x82022850);
+        return LoadFloat(third ? 0x820242D4 : kZero);
     }
     // Neither for the driver nor for a gunner: only when the actor may take such a seat, too
     if ((flags & 0x800) != 0 || !second)
-        return objects::LoadFloat(kZero);
-    return objects::LoadFloat(fourth ? kFifteen : kOne);
+        return LoadFloat(kZero);
+    return LoadFloat(fourth ? kFifteen : kOne);
 })

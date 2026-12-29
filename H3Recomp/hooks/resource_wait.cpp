@@ -82,18 +82,18 @@ namespace
 }
 
 PPC_EXTERN_FUNC(sub_82084D28);
-PPC_FUNC_IMPL(__imp__sub_820FAA18);
+PPC_EXTERN_FUNC(h3_game_sub_820FAA18);  // the native behind this hook
 PPC_FUNC(sub_820FAA18)
 {
     if (!Wait())
     {
-        __imp__sub_820FAA18(ctx, base);
+        h3_game_sub_820FAA18(ctx, base);
         return;
     }
     // Keep the registers: we may have to ask again with the same ones
     const PPCContext entry = ctx;
     const uint32_t request = ctx.r4.u32;
-    __imp__sub_820FAA18(ctx, base);
+    h3_game_sub_820FAA18(ctx, base);
     uint32_t first = ctx.r3.u32, slot = h3::GuestRef<uint32_t>(request + 8);
     if (slot == kNone || Status(slot) != kLoading)
         return;  // nothing to load, or it has ended already (well or not)
@@ -129,7 +129,7 @@ PPC_FUNC(sub_820FAA18)
     again.r1 = ctx.r1;
     again.fpscr = ctx.fpscr;
     again.r5.u64 = entry.r5.u32 & ~2u;  // without counting the use a second time
-    __imp__sub_820FAA18(again, base);
+    h3_game_sub_820FAA18(again, base);
     ctx = again;
     ctx.r3.u64 = again.r3.u32 | (first & 12);
 }
@@ -168,7 +168,7 @@ namespace
     uint32_t g_levelLoads = 0;  // which level load that was
 }
 
-PPC_FUNC_IMPL(__imp__sub_820852B0);
+PPC_EXTERN_FUNC(h3_game_sub_820852B0);  // the native behind this hook
 // Takes the finished pages out of the list of those on their way (see the top of the file). In film tests it first
 // waits until the worker thread has unpacked its page, at most 2 s.
 PPC_FUNC(sub_820852B0)
@@ -195,10 +195,10 @@ PPC_FUNC(sub_820852B0)
             ctx.fpscr = update.fpscr;
         }
     }
-    __imp__sub_820852B0(ctx, base);
+    h3_game_sub_820852B0(ctx, base);
 }
 
-PPC_FUNC_IMPL(__imp__sub_820850D0);
+PPC_EXTERN_FUNC(h3_game_sub_820850D0);  // the native behind this hook
 // The step for one frame (r3 = what keeps all large data): counts it.
 PPC_FUNC(sub_820850D0)
 {
@@ -215,18 +215,18 @@ PPC_FUNC(sub_820850D0)
         LogLoader("before", ctx.r3.u32 + 8);
     }
     const uint32_t loader = ctx.r3.u32 + 8;
-    __imp__sub_820850D0(ctx, base);
+    h3_game_sub_820850D0(ctx, base);
     if (LogResources())
         LogLoader("after", loader);
 }
 
-PPC_FUNC_IMPL(__imp__sub_821414E0);
+PPC_EXTERN_FUNC(h3_game_sub_821414E0);  // the native behind this hook
 // Asks for one page of large data from the disk (r4 = which one).
 PPC_FUNC(sub_821414E0)
 {
     if (LogResources())
         fprintf(stderr, "[resources] page %08X asked for in level %u step %u tick %u\n", ctx.r4.u32, g_levelLoads, g_steps,
                 h3::hooks::CurrentGameTick());
-    __imp__sub_821414E0(ctx, base);
+    h3_game_sub_821414E0(ctx, base);
 }
 

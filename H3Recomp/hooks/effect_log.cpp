@@ -24,7 +24,7 @@ namespace
     constexpr uint32_t kEffectBytes = 156;
 }
 
-PPC_FUNC_IMPL(__imp__sub_82234688);
+PPC_EXTERN_FUNC(h3_game_sub_82234688);  // the native behind this hook
 PPC_FUNC(sub_82234688)
 {
     static const bool log = h3::EnvFlag("H3_LOG_EFFECT_STARTS");
@@ -39,13 +39,13 @@ PPC_FUNC(sub_82234688)
                 h3::hooks::CurrentGameTick(), ctx.r3.u32, uint32_t(ctx.lr),
                 effect ? uint32_t(h3::GuestRef<uint32_t>(effect + 8)) : 0u);
     }
-    __imp__sub_82234688(ctx, base);
+    h3_game_sub_82234688(ctx, base);
 }
 
 // The effect creation function that starts them (sub_820F6DD8; lr
 // 820F7568 in the [effect] lines): its caller and first arguments, as
 // [effectnew] lines (same switch).
-PPC_FUNC_IMPL(__imp__sub_820F6DD8);
+PPC_EXTERN_FUNC(h3_game_sub_820F6DD8);  // the native behind this hook
 PPC_FUNC(sub_820F6DD8)
 {
     static const bool log = h3::EnvFlag("H3_LOG_EFFECT_STARTS");
@@ -53,7 +53,7 @@ PPC_FUNC(sub_820F6DD8)
         fprintf(stderr, "[effectnew] thread %08X tick %u lr %08X r3 %08X r4 %08X r5 %08X r6 %08X\n",
                 h3::kernel::CurrentThread()->kthread, h3::hooks::CurrentGameTick(), uint32_t(ctx.lr), ctx.r3.u32, ctx.r4.u32,
                 ctx.r5.u32, ctx.r6.u32);
-    __imp__sub_820F6DD8(ctx, base);
+    h3_game_sub_820F6DD8(ctx, base);
 }
 
 // InterlockedPushEntrySList (sub_8259F9E0, r3 = list head): pushes onto

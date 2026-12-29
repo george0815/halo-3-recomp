@@ -6,6 +6,7 @@ replacement, overall and per subsystem.
 Usage: python3 -I tools/re/progress.py [--markdown] [--list]
                                        [--subsystems <map.md>]
                                        [--json <file> [--verified <replay output>...]
+                                        [--compared <results>...]
                                         [--date YYYY-MM-DD] [--native-dir <dir>]]
 
   --markdown     a Markdown table (for the README) instead of plain text
@@ -20,6 +21,11 @@ Usage: python3 -I tools/re/progress.py [--markdown] [--list]
   --verified     tools/films/replay_calls.sh outputs: a replacement counts
                  as verified when some output compared at least one of its
                  calls and none reported it DIFFERS, HUNG or CRASHED
+  --compared     results of the comparing test, which gives a replacement and
+                 its original the same made-up inputs. One line per function,
+                 "<address> <name> same .." or "<address> <name> DIFFERS ..".
+                 A file of known harmless differences, "<address> <reason>", may
+                 be given as well: "harmless=<file>"
   --date         the history entry's date (default today)
   --native-dir   count the replacements in this copy of H3Native (an older
                  commit's, to fill in history) instead of the working tree's
@@ -29,8 +35,8 @@ Sources, all in the repository:
     function list); a function's size is the distance to the next one
     (alignment padding included), the last one ends at PPC_CODE_BASE +
     PPC_CODE_SIZE (ppc_config.h)
-  - replacements: H3Native/**/*.cpp, H3_REPLACE_INT/INT64/FLOAT/DOUBLE/STORES/STORES_FLOAT/STORES_DOUBLE(address,
-    name, ...), `Registration h3_registration_<address>(..., "name")` and
+  - replacements: H3Native/**/*.cpp, H3_REPLACE_INT/INT64/FLOAT/DOUBLE and their older and
+    BEHIND_HOOK forms (address, name, ...), `Registration h3_registration_<address>(..., "name")` and
     strong PPC_FUNC(sub_<address>) definitions (decompiled in place).
     H3Recomp/hooks are fixes to the recompiled game, not decompilation,
     and don't count.
@@ -47,7 +53,7 @@ ROOT = Path(__file__).resolve().parents[2]
 PPC = ROOT / "H3RecompLib" / "ppc"
 NATIVE = ROOT / "H3Native"
 
-REPLACE = re.compile(r"H3_REPLACE_(?:INT64|INT|DOUBLE|FLOAT|STORES_FLOAT|STORES_DOUBLE|STORES)\(\s*(?:0x)?([0-9A-Fa-f]{8})\s*,\s*([A-Za-z_]\w*)")
+REPLACE = re.compile(r"^H3_REPLACE_(?:BEHIND_HOOK_)?(?:INT64|INT|DOUBLE|FLOAT|STORES_FLOAT|STORES_DOUBLE|STORES)\(\s*(?:0x)?([0-9A-Fa-f]{8})\s*,\s*([A-Za-z_]\w*)", re.M)
 REGISTRATION = re.compile(r"Registration\s+h3_registration_\w*\(\s*0x([0-9A-Fa-f]{8})\s*,\s*\"([^\"]*)\"")
 PPC_FUNC = re.compile(r"^\s*PPC_FUNC\(\s*sub_([0-9A-Fa-f]{8})\s*\)", re.M)
 SUBSYSTEM_ROW = re.compile(r"^\|\s*0x([0-9A-Fa-f]{8})\s*-\s*(?:0x([0-9A-Fa-f]{8}))?\s*\|\s*([^|]+?)\s*\|", re.M)
@@ -114,6 +120,21 @@ def verified_names(paths):
     return compared - failed
 
 
+COMPARED_ROW = re.compile(r"^([0-9A-Fa-f]{8}) \w+ (same|DIFFERS|NOT TESTED)\b", re.M)
+
+
+def compared_addresses(paths):
+    """Addresses that the comparing test found the same, or whose differences are known to do no harm."""
+    same, differ, harmless = set(), set(), set()
+    for path in paths:
+        if path.startswith("harmless="):
+            harmless |= {int(a, 16) for a in re.findall(r"^([0-9A-Fa-f]{8}) ", Path(path.split("=", 1)[1]).read_text(), re.M)}
+            continue
+        for address, verdict in COMPARED_ROW.findall(Path(path).read_text(errors="replace")):
+            (same if verdict == "same" else differ).add(int(address, 16))
+    return (same - differ) | (differ & harmless)
+
+
 def percent(part, whole):
     return f"{100.0 * part / whole:.2f}%" if whole else "-"
 
@@ -125,6 +146,7 @@ def main():
     parser.add_argument("--subsystems", type=Path)
     parser.add_argument("--json", type=Path)
     parser.add_argument("--verified", type=Path, nargs="+", default=[])
+    parser.add_argument("--compared", nargs="+", default=[])
     parser.add_argument("--date", default=datetime.date.today().isoformat())
     parser.add_argument("--native-dir", type=Path)
     args = parser.parse_args()
@@ -142,7 +164,8 @@ def main():
     rows = subsystems(map_path, code_end) if map_path.exists() else []
 
     names = verified_names(args.verified)
-    verified = {a for a, (name, _) in replaced.items() if name in names}
+    compared = compared_addresses(args.compared)
+    verified = {a for a, (name, _) in replaced.items() if name in names or a in compared}
 
     groups = {}
     verified_groups = {}
@@ -194,8 +217,8 @@ def main():
 
 def write_json(args, groups, verified_groups, total, verified_total):
     """The progress page's data; history entries keep their own numbers.
-    verified is null where it wasn't measured (no --verified)."""
-    measured = bool(args.verified)
+    verified is null where it wasn't measured (neither --verified nor --compared)."""
+    measured = bool(args.verified or args.compared)
     old = json.loads(args.json.read_text()) if args.json.exists() else {}
     history = [h for h in old.get("history", []) if h["date"] != args.date]
     history.append({

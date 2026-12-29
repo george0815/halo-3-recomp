@@ -8,46 +8,38 @@
 
 #include "cseries/ppc_float.h"
 #include "game/game_state_layout.h"
-#include "guest_call.h"
-#include "objects/object_reads.h"
+#include "objects/call_helpers.h"
 #include "replace.h"
+#include "types/variables_levels.h"
+#include "types/motor_names.h"
 
 #include <cmath>
 #include <cstdint>
-#include <optional>
 
-PPC_EXTERN_FUNC(sub_8209A080);  // object_get_origin
-PPC_EXTERN_FUNC(sub_820A0538);  // unit_state_animation_is
-PPC_EXTERN_FUNC(sub_820AC748);  // object_try_and_get_and_verify_type
-PPC_EXTERN_FUNC(sub_820B7FD8);  // ai_point_distance_squared_to_position: the squared distance of two positions
+H3_GAME_FUNCTION(8209A080, object_get_origin);
+H3_GAME_FUNCTION(820A0538, unit_does_action);
+H3_GAME_FUNCTION(820AC748, object_try_and_get_and_verify_type);
+H3_GAME_FUNCTION(820B7FD8, ai_point_distance_squared_to_position);
 
 namespace
 {
-    namespace objects = h3::native::objects;
-    namespace ppc = h3::native::cseries::ppc;
-    namespace tls = h3::native::game::tls;
-    using h3::native::Call;
-    using h3::native::GuestFrame;
+    using namespace h3::native;
+    using namespace h3::native::objects::call_helpers;
     using objects::Load16;
     using objects::Load32;
     using objects::Load8;
+    using objects::RawTagAddress;
     using objects::Single;
+    using objects::TlsSlot;
+    namespace ppc = cseries::ppc;
+    using namespace h3::native::vars;
+    namespace tls = h3::native::game::tls;
 
-    constexpr uint32_t kNone = 0xFFFFFFFF;
-
-    // Reads a float from the game's memory
-    double Real(uint32_t address) { return double(objects::LoadFloat(address)); }
-    // Reads a 16-bit number that can be below 0
-    int32_t Short(uint32_t address) { return int16_t(Load16(address)); }
-    // Reads an 8-bit number that can be below 0
-    int32_t Byte(uint32_t address) { return int8_t(Load8(address)); }
     // An object's entry in the table of all objects: 16 bytes, with its type at +3 and the address of its data at +12
     uint32_t Header(const PPCContext& ctx, uint32_t object)
     {
-        return Load32(objects::TlsSlot(ctx, tls::kObjects) + 68) + ((object << 4) & 0x000FFFF0);
+        return Load32(TlsSlot(ctx, tls::kObjects) + 68) + ((object << 4) & 0x000FFFF0);
     }
-    // An object's data: where it is, how fast it moves, what it belongs to, and so on
-    uint32_t Data(const PPCContext& ctx, uint32_t object) { return Load32(Header(ctx, object) + 12); }
     uint32_t Biped(const PPCContext& ctx)
     {
         uint32_t data = Data(ctx, ctx.r3.u32);
@@ -71,19 +63,19 @@ H3_REPLACE_INT(8238C100, motor_task_biped_climb_default_key, { return ctx.r5.u32
 //   In:  r3 record {+14 ticks since the start}
 //   Out: f1 = 1 at the start and the end, 1/2 in the middle
 // (name unconfirmed)
-H3_REPLACE_STORES_FLOAT(82394B78, ease_in_out_get, {
+H3_REPLACE_FLOAT(82394B78, ease_in_out_get, {
     ppc::FlushModeOff flushModeOff(ctx);
     // The original leaves this on the stack too
-    uint32_t ticks = Load8(ctx.r3.u32 + 14);
-    stores.Store64(ctx.r1.u32 - 16, ticks);
+    const uint32_t ticks = Load8(ctx.r3.u32 + 14);
+    Store64(ctx.r1.u32 - 16, ticks);
     // Ticks times the length of a tick is the time in seconds. After the short time it is over
-    double seconds = Single(double(ticks) * Real(objects::TlsSlot(ctx, tls::kGameTimeGlobals) + 8));
+    const double seconds = Single(double(ticks) * Real(TlsSlot(ctx, tls::kGameTimeGlobals) + 8));
     if (!(seconds < Real(0x820271B8)))  // 0.45
         return 1.0f;
     // How far through it are we, 0 to 1?
-    double part = Single(seconds * Real(0x820586F8));  // 2.222222
+    const double part = Single(seconds * Real(0x820586F8));  // 2.222222
     // From 1 down to 0 in the first half, and back up in the second
-    double eased = part < 0.5 ? Single(-(part * 2.0 - 1.0)) : Single(Single(part - 0.5) * 2.0);
+    const double eased = part < 0.5 ? Single(-(part * 2.0 - 1.0)) : Single(Single(part - 0.5) * 2.0);
     // Then squeeze 0 to 1 into 1/2 to 1
     return float(Single(Single(eased + 1.0) * 0.5));
 })
@@ -94,10 +86,10 @@ H3_REPLACE_STORES_FLOAT(82394B78, ease_in_out_get, {
 // (name unconfirmed)
 H3_REPLACE_INT(824A3998, definition_list_tag_get, {
     // Is there a definition?
-    uint32_t tag = Load32(ctx.r3.u32 + ctx.r4.u32 * 20 + 16);
+    const uint32_t tag = Load32(ctx.r3.u32 + ctx.r4.u32 * 20 + 16);
     if (tag == kNone)
         return 0;
-    uint32_t definition = objects::RawTagAddress(tag);
+    const uint32_t definition = RawTagAddress(tag);
     // Is it the kind that was asked for?
     return ((Load16(definition) & 6) != 0) == ((ctx.r5.u32 & 0xFF) != 0) ? Load32(definition + 88) : kNone;
 })
@@ -107,9 +99,9 @@ H3_REPLACE_INT(824A3998, definition_list_tag_get, {
 //   Out: r3 = the object, or NONE when it isn't a unit
 // (name unconfirmed)
 H3_REPLACE_INT(824F8F38, unit_get_controlled, {
-    uint32_t object = ctx.r3.u32, second = ctx.r4.u32 & 0xFF;
+    const uint32_t object = ctx.r3.u32, second = ctx.r4.u32 & 0xFF;
     // 4099 has the bits of all unit types
-    uint32_t data = object != kNone ? Call(ctx, base, sub_820AC748, object, 4099u) : 0;
+    const uint32_t data = object != kNone ? Call(ctx, base, object_try_and_get_and_verify_type, object, 4099u) : 0;
     if (data == 0)
         return kNone;
     if (second != 0 && Load32(data + 668) != kNone)
@@ -123,7 +115,7 @@ H3_REPLACE_INT(824F8F38, unit_get_controlled, {
 // (name unconfirmed)
 H3_REPLACE_INT(824FAD58, user_record_find, {
     // Go through all four
-    uint32_t record = objects::TlsSlot(ctx, 388);
+    uint32_t record = TlsSlot(ctx, tls::kAiPlayerStates);
     for (uint32_t i = 0; i < 4; i++, record += 44)
         if (Load32(record) == ctx.r3.u32)
             return record;
@@ -135,9 +127,10 @@ H3_REPLACE_INT(824FAD58, user_record_find, {
 //   Out: r3 = -1 when the first comes first, 1 when the second does
 // (name unconfirmed)
 H3_REPLACE_INT(82555960, entries_compare_by_distance, {
-    uint32_t a = ctx.r3.u32, b = ctx.r4.u32;
+    ppc::FlushModeOff flushModeOff(ctx);
+    const uint32_t a = ctx.r3.u32, b = ctx.r4.u32;
     // The distance decides
-    double first = Real(a + 8), second = Real(b + 8);
+    const double first = Real(a + 8), second = Real(b + 8);
     if (first > second)
         return kNone;
     if (first < second)
@@ -150,13 +143,13 @@ H3_REPLACE_INT(82555960, entries_compare_by_distance, {
 //   In:  r3 record {+4 the tick it was made}
 //   Out: r3 = 0 once it is, else -1
 // (name unconfirmed)
-H3_REPLACE_STORES(82557B58, record_is_older_than_limit, {
+H3_REPLACE_INT(82557B58, record_is_older_than_limit, {
     ppc::FlushModeOff flushModeOff(ctx);
-    uint32_t time = objects::TlsSlot(ctx, tls::kGameTimeGlobals);
+    const uint32_t time = TlsSlot(ctx, tls::kGameTimeGlobals);
     // How many ticks ago was that?
-    int32_t ticks = int32_t(Load32(time + 12) - Load32(ctx.r3.u32 + 4));
+    const int32_t ticks = int32_t(Load32(time + 12) - Load32(ctx.r3.u32 + 4));
     // The original leaves this on the stack too
-    stores.Store64(ctx.r1.u32 - 16, uint64_t(int64_t(ticks)));
+    Store64(ctx.r1.u32 - 16, uint64_t(int64_t(ticks)));
     // Ticks times the length of a tick is the time in seconds
     return Single(Single(double(ticks)) * Real(time + 8)) > Real(0x8202AF7C) ? 0u : kNone;
 })
@@ -173,6 +166,7 @@ H3_REPLACE_INT(82557BA8, choice_by_first_real,
 //   Out: r3 = flag 1 of the record when the first is 0, 2 when only the second is, else -1
 // (name unconfirmed)
 H3_REPLACE_INT(82557BF8, choice_by_both_reals, {
+    ppc::FlushModeOff flushModeOff(ctx);
     // The first one goes before the second
     if (Real(ctx.r5.u32 + 12) == 0.0)
         return uint32_t(Load16(ctx.r3.u32 + 2) & 1);
@@ -185,7 +179,7 @@ H3_REPLACE_INT(82557BF8, choice_by_both_reals, {
 // (name unconfirmed)
 H3_REPLACE_INT(82561748, firing_points_compare, {
     ppc::FlushModeOff flushModeOff(ctx);
-    uint32_t entries = Load32(0x828C495C), a = entries + ctx.r3.u32 * 136, b = entries + ctx.r4.u32 * 136;
+    const uint32_t entries = Load32(0x828C495C), a = entries + ctx.r3.u32 * 136, b = entries + ctx.r4.u32 * 136;
     // One without the byte at +76 is better than one with it
     if (Load8(a + 76) != Load8(b + 76))
         return Load8(a + 76) == 0 ? 1u : 0u;
@@ -196,12 +190,12 @@ H3_REPLACE_INT(82561748, firing_points_compare, {
     return Single(Real(a + 92) + Real(a + 88)) < Single(Real(b + 92) + Real(b + 88)) ? 1u : 0u;
 })
 
-// Whether an object plays the animation of kind 1.
+// Whether a unit plays an animation that a script has asked for (a "custom animation").
 //   In:  r4 object
 //   Out: r3 = 2 when it does, else 0
 // (name unconfirmed)
 H3_REPLACE_INT(82565088, object_plays_animation_1,
-    { return (Call(ctx, base, sub_820A0538, ctx.r4.u32, 1u) & 0xFF) != 0 ? 2u : 0u; })
+    { return (Call(ctx, base, unit_does_action, ctx.r4.u32, h3::native::actions::kCustomAnimation) & 0xFF) != 0 ? 2u : 0u; })
 
 // Whether an object has left a round area.
 //   In:  r4 object; r6 area {+8 the middle, +24 radius}
@@ -209,12 +203,12 @@ H3_REPLACE_INT(82565088, object_plays_animation_1,
 // (name unconfirmed)
 H3_REPLACE_INT(825678A8, object_left_area, {
     ppc::FlushModeOff flushModeOff(ctx);
-    uint32_t area = ctx.r6.u32;
+    const uint32_t area = ctx.r6.u32;
     // Where is the object?
     GuestFrame buffer(ctx, base, 16);
-    Call(ctx, base, sub_8209A080, ctx.r4.u32, buffer.Address(0));
+    Call(ctx, base, object_get_origin, ctx.r4.u32, buffer.Address(0));
     // How far is that from the middle? The answer (f1) is the distance squared, so take the square root
-    Call(ctx, base, sub_820B7FD8, area + 8, buffer.Address(0));
+    Call(ctx, base, ai_point_distance_squared_to_position, area + 8, buffer.Address(0));
     return Single(std::sqrt(ctx.f1.f64)) > Real(area + 24) ? 2u : 0u;
 })
 
@@ -228,9 +222,9 @@ H3_REPLACE_INT(82577E80, object_permitted_in, {
     if (ctx.r5.u32 == kNone)
         return 1;
     // The object's kind is its definition's tag
-    uint32_t tag = Load32(Data(ctx, ctx.r3.u32)), count = ctx.r5.u32 >> 16, bit = ctx.r4.u32;
+    const uint32_t tag = Load32(Data(ctx, ctx.r3.u32)), count = ctx.r5.u32 >> 16, bit = ctx.r4.u32;
     // The entries: 12 bytes each, with a tag and 64 bits
-    uint32_t entry = Load32(Load32(0x827CFF08) + 1156) + (ctx.r5.u32 & 0xFFFF) * 12;
+    uint32_t entry = Load32(Load32(kScenario) + 1156) + (ctx.r5.u32 & 0xFFFF) * 12;
     for (uint32_t i = 0; i < count; i++, entry += 12)
         if (Load32(entry) == tag)
             // >> 5 picks the word (32 bits in each), & 31 the bit in it

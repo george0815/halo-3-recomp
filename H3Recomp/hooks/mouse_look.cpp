@@ -230,7 +230,7 @@ void h3::hooks::RequestPlayer1Unzoom()
     g_unzoomRequested.store(true);
 }
 
-PPC_FUNC_IMPL(__imp__sub_82211EA8);
+PPC_EXTERN_FUNC(h3_game_sub_82211EA8);  // the native behind this hook
 // The look function (see the top of the file): runs the original, then
 // adds the mouse's movement for player 1 with native mouse look, scaled
 // for zoom and vehicles; also handles unzoom requests and the research
@@ -270,7 +270,7 @@ PPC_FUNC(sub_82211EA8)
     bool mouse = user == 0 && args[2] != 0 && h3::input::NativeMouseLook();
     t_collecting = user == 0;  // player 1's weapon rate: the mouse's zoom scale, and Player1Zoomed
     t_weaponRate = 1e9f;
-    __imp__sub_82211EA8(ctx, base);
+    h3_game_sub_82211EA8(ctx, base);
     t_collecting = false;
     if (user == 0)
     {
@@ -373,10 +373,10 @@ PPC_FUNC(sub_82211EA8)
 }
 
 // float weapon turn rate (sub_82098B50): see the zoom note above.
-PPC_FUNC_IMPL(__imp__sub_82098B50);
+PPC_EXTERN_FUNC(h3_game_sub_82098B50);  // the native behind this hook
 PPC_FUNC(sub_82098B50)
 {
-    __imp__sub_82098B50(ctx, base);
+    h3_game_sub_82098B50(ctx, base);
     if (t_collecting && ctx.f1.f64 > 0)
         t_weaponRate = std::min(t_weaponRate, float(ctx.f1.f64));
 }
@@ -385,9 +385,9 @@ PPC_FUNC(sub_82098B50)
 // at its start, auto-leveling is decided at its end): player 1's
 // auto-leveling cleared again after it, for whatever reads the flag before
 // the next look call.
-PPC_FUNC_IMPL(__imp__sub_822147B0);
+PPC_EXTERN_FUNC(h3_game_sub_822147B0);  // the native behind this hook
 PPC_FUNC(sub_822147B0)
 {
-    __imp__sub_822147B0(ctx, base);
+    h3_game_sub_822147B0(ctx, base);
     SuppressAutoLevel(ctx);
 }

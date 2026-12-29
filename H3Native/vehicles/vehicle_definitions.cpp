@@ -9,6 +9,8 @@
 
 #ifdef H3_HAVE_TAG_LAYOUTS
 
+#include "game/game_state_layout.h"
+#include "game_function.h"
 #include "guest_call.h"
 #include "objects/object_reads.h"
 #include "replace.h"
@@ -16,9 +18,13 @@
 
 #include <cstring>
 
+H3_GAME_FUNCTION(820A9548, vehicle_get_physics_type);
+H3_GAME_FUNCTION(82373E80, vehicle_trick_in_progress);
+
 namespace
 {
     namespace host = h3::native::tags::host;
+    namespace tls = h3::native::game::tls;  // the list of each thread: where the parts of the game's state are
     constexpr uint32_t kVehicleGroup = 0x76656869;  // 'vehi'
     // What the original returns when none of the physics type blocks has an element (one past "no type": it starts
     // its result at 11).
@@ -136,7 +142,7 @@ H3_REPLACE_INT(82216868, player_control_is_driving_flying_vehicle, {
     // Is that a vehicle (type 1, so bit 1, which is 2)?
     if (!(objects::ShiftBit(uint32_t(int32_t(objects::LoadS8(vehicleData + kObjectType)))) & 2))
         return 0u;
-    uint32_t type = h3::native::Call(ctx, base, sub_820A9548, vehicle);
+    uint32_t type = h3::native::Call(ctx, base, vehicle_get_physics_type, vehicle);
     // Does it fly?
     if (!(objects::ShiftBit(type) & kFlyingTypes))
         return 0u;
@@ -151,8 +157,7 @@ H3_REPLACE_INT(82216868, player_control_is_driving_flying_vehicle, {
     return (seats[seat].flags & kSeatDriver) ? 1u : 0u;
 })
 
-PPC_EXTERN_FUNC(sub_820A9548);  // vehicle_get_physics_type
-PPC_EXTERN_FUNC(sub_82373CD8);  // vehicle_get_trick_duration
+H3_GAME_FUNCTION(82373CD8, vehicle_get_trick_duration);
 
 namespace
 {
@@ -169,7 +174,7 @@ namespace
 H3_REPLACE_INT(82353AC8, vehicle_get_turret_physics_state, {
     uint32_t state = ctx.r3.u32;
     // What kind of vehicle is it? (sub_820A9548)
-    uint32_t type = h3::native::Call(ctx, base, sub_820A9548, ctx.r4.u32);
+    uint32_t type = h3::native::Call(ctx, base, vehicle_get_physics_type, ctx.r4.u32);
     if (type == kPhysicsTurret)
         return state;
     if (type == kPhysicsGuardian)
@@ -184,15 +189,14 @@ H3_REPLACE_INT(82353AC8, vehicle_get_turret_physics_state, {
 // (name unconfirmed)
 H3_REPLACE_INT(82373E80, vehicle_trick_in_progress, {
     namespace objects = h3::native::objects;
-    constexpr uint32_t kTlsGameTimeGlobals = 188;
     constexpr uint32_t kSecondsPerTick = 8;
     uint32_t state = ctx.r3.u32;
     if (objects::Load8(state + 24) == 0)
         return 0u;
     // Ticks times seconds per tick is seconds
     float ticks = float(double(objects::Load8(state + 25)));
-    float elapsed = float(double(ticks) * double(objects::LoadFloat(objects::TlsSlot(ctx, kTlsGameTimeGlobals) + kSecondsPerTick)));
-    h3::native::Call(ctx, base, sub_82373CD8, state, ctx.r4.u32);
+    float elapsed = float(double(ticks) * double(objects::LoadFloat(objects::TlsSlot(ctx, tls::kGameTimeGlobals) + kSecondsPerTick)));
+    h3::native::Call(ctx, base, vehicle_get_trick_duration, state, ctx.r4.u32);
     // The function that was called leaves its answer in f1
     float duration = float(ctx.f1.f64);
     return elapsed < duration ? 1u : 0u;
@@ -204,9 +208,9 @@ H3_REPLACE_INT(82373E80, vehicle_trick_in_progress, {
 // (name unconfirmed)
 H3_REPLACE_INT(820D80B8, vehicle_is_doing_trick, {
     uint32_t vehicle = ctx.r3.u32;
-    if (h3::native::Call(ctx, base, sub_820A9548, vehicle) != kPhysicsAlienFighter)
+    if (h3::native::Call(ctx, base, vehicle_get_physics_type, vehicle) != kPhysicsAlienFighter)
         return 0u;
-    return h3::native::Call(ctx, base, sub_82373E80, h3::native::objects::ObjectData(ctx, vehicle) + 1112, vehicle);
+    return h3::native::Call(ctx, base, vehicle_trick_in_progress, h3::native::objects::ObjectData(ctx, vehicle) + 1112, vehicle);
 })
 
 // Whether a jeep has a certain flag.
@@ -215,14 +219,14 @@ H3_REPLACE_INT(820D80B8, vehicle_is_doing_trick, {
 // (name unconfirmed; we don't know yet what the flag means)
 H3_REPLACE_INT(820F12A0, vehicle_jeep_flag_11, {
     uint32_t vehicle = ctx.r4.u32;
-    if (h3::native::Call(ctx, base, sub_820A9548, vehicle) != kPhysicsHumanJeep)
+    if (h3::native::Call(ctx, base, vehicle_get_physics_type, vehicle) != kPhysicsHumanJeep)
         return 0u;
     // +392 are the vehicle's flags
     return (h3::native::objects::Load32(h3::native::objects::ObjectData(ctx, vehicle) + 392) >> 11) & 1;
 })
 
-PPC_EXTERN_FUNC(sub_821E0818);  // player is local
-PPC_EXTERN_FUNC(sub_820F1820);  // object_involves_player: object controlled by a local player
+H3_GAME_FUNCTION(821E0818, player_belongs_to_this_console);  // player is local
+H3_GAME_FUNCTION(820F1820, object_involves_player);
 
 // Gives how often the physics has to work out a vehicle's wheels anew. A vehicle driven from this console needs it
 // more often than one that somebody else drives.
@@ -231,7 +235,6 @@ PPC_EXTERN_FUNC(sub_820F1820);  // object_involves_player: object controlled by 
 // (name unconfirmed)
 H3_REPLACE_FLOAT(82577FE8, vehicle_get_friction_point_update_period, {
     namespace objects = h3::native::objects;
-    constexpr uint32_t kTlsGameGlobals = 128;
     constexpr uint32_t kObjectPlayer = 380;
     constexpr uint32_t kObjectParentLink = 664;
     uint32_t object = ctx.r3.u32;
@@ -240,7 +243,7 @@ H3_REPLACE_FLOAT(82577FE8, vehicle_get_friction_point_update_period, {
     if (!vehicle)
         return std::nullopt;
     // In a saved film (modes 4 and 5) "here" is whoever the film is seen from
-    int32_t mode = objects::LoadS8(objects::TlsSlot(ctx, kTlsGameGlobals) + 20);
+    int32_t mode = objects::LoadS8(objects::TlsSlot(ctx, tls::kGameGlobals) + 20);
     uint32_t local = 0;
     if (uint32_t(mode - 4) <= 1)
     {
@@ -255,11 +258,11 @@ H3_REPLACE_FLOAT(82577FE8, vehicle_get_friction_point_update_period, {
                     player = objects::Load32(objects::ObjectData(ctx, parent) + kObjectPlayer);
             }
             if (player != objects::kNone)
-                local = h3::native::Call(ctx, base, sub_821E0818, player);
+                local = h3::native::Call(ctx, base, player_belongs_to_this_console, player);
         }
     }
     else
-        local = h3::native::Call(ctx, base, sub_820F1820, object);
+        local = h3::native::Call(ctx, base, object_involves_player, object);
     // Nobody here drives it
     bool remote = (local & 0xFF) == 0;
     // Or it has no driver at all, or that one isn't a player
@@ -276,15 +279,14 @@ H3_REPLACE_FLOAT(82577FE8, vehicle_get_friction_point_update_period, {
 // (name unconfirmed)
 H3_REPLACE_FLOAT(82373D50, vehicle_trick_get_progress_curve, {
     namespace objects = h3::native::objects;
-    constexpr uint32_t kTlsGameTimeGlobals = 188;
     constexpr uint32_t kSecondsPerTick = 8;
     constexpr uint32_t kRealOne = 0x820221FC;  // 1.0
     constexpr uint32_t kRealZero = 0x8202251C;  // 0.0
     uint32_t state = ctx.r3.u32;
     // Ticks times seconds per tick is seconds
     float ticks = float(double(objects::Load8(state + 25)));
-    float elapsed = float(double(ticks) * double(objects::LoadFloat(objects::TlsSlot(ctx, kTlsGameTimeGlobals) + kSecondsPerTick)));
-    h3::native::Call(ctx, base, sub_82373CD8, state, ctx.r4.u32);
+    float elapsed = float(double(ticks) * double(objects::LoadFloat(objects::TlsSlot(ctx, tls::kGameTimeGlobals) + kSecondsPerTick)));
+    h3::native::Call(ctx, base, vehicle_get_trick_duration, state, ctx.r4.u32);
     double duration = ctx.f1.f64;
     // It is over. (Written this way because of "not a number", which is never smaller)
     if (!(double(elapsed) < duration))  // "Not a number" (NaN) has to go the same way here as on the console

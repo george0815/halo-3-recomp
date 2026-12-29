@@ -17,8 +17,8 @@
 
 PPC_EXTERN_FUNC(__imp__KeTlsGetValue);  // the console's: a value that each thread has for itself
 PPC_EXTERN_FUNC(sub_8260A380);
-PPC_EXTERN_FUNC(sub_82147618);
-PPC_EXTERN_FUNC(sub_8224DAC0);
+PPC_EXTERN_FUNC(sub_82147618);  // device_begin_command_part
+PPC_EXTERN_FUNC(sub_8224DAC0);  // script_arguments_evaluate
 
 namespace h3::native::objects::call_helpers
 {
@@ -31,7 +31,7 @@ namespace h3::native::objects::call_helpers
 
     // Numbers that the game keeps in its read-only memory
     inline constexpr uint32_t kZero = 0x8202251C, kOne = 0x820221FC, kHalf = 0x82022DC0, kLargest = 0x82021694;
-    inline constexpr uint32_t kRandomToUnit = 0x82000B34;   // makes 0..65535 to 0..1
+    inline constexpr uint32_t kRandomToUnit = 0x82000B34;  // 0.000015259022: makes 0..65535 to 0..1
     inline constexpr uint32_t kAlmostNothing = 0x8202490C;  // a shorter direction has no useful direction
     inline constexpr uint32_t kZeroVector = 0x8203AA90;     // three zeros
 
@@ -40,6 +40,14 @@ namespace h3::native::objects::call_helpers
     // Read numbers that can be below 0
     inline int32_t Short(uint32_t address) { return int16_t(Load16(address)); }
     inline int32_t Byte(uint32_t address) { return int8_t(Load8(address)); }
+
+    // The same as a whole register: the game's processor fills the upper bits of a register with the sign
+    inline uint32_t SignedShort(uint32_t address) { return uint32_t(int32_t(Short(address))); }
+    inline uint32_t SignedByte(uint32_t address) { return uint32_t(Byte(address)); }
+
+    // The lower 16 or 8 bits of a number, with their sign, as a whole register
+    inline uint32_t Signed16(uint32_t number) { return uint32_t(int32_t(int16_t(number))); }
+    inline uint32_t Signed8(uint32_t number) { return uint32_t(int32_t(int8_t(number))); }
 
     // An object's entry in the table of all objects: 16 bytes {.., +2 bits, +3 type, .., +12 its data}
     inline uint32_t ObjectEntry(const PPCContext& ctx, uint32_t object)
@@ -80,11 +88,49 @@ namespace h3::native::objects::call_helpers
         return places + first * 8;
     }
 
+    // The four users of a console one after the other: 0, 1, 2, 3, and then NONE
+    [[gnu::always_inline]] inline uint32_t NextUser(uint32_t user) { return user + 1 > 3 ? kNone : user + 1; }
+
+    // A whole number (it may be below 0) as a real one, with as many digits as the console keeps
+    [[gnu::always_inline]] inline double ToReal(uint32_t number) { return Single(double(int32_t(number))); }
+
+    // And back: what comes after the point is cut off
+    [[gnu::always_inline]] inline uint32_t ToWhole(double number) { return uint32_t(h3::native::cseries::ppc::Fctiwz(number)); }
+
+    // Calls one of the functions that a thing brings along. Menus, buttons, cameras and many others begin with the address of a list of their
+    // own functions, 4 bytes each; `at` is the place in this list, in bytes. The thing itself is always the first argument
+    template <typename... Args>
+    [[gnu::always_inline]] inline uint32_t CallMethod(PPCContext& ctx, uint8_t* base, uint32_t thing, uint32_t at, Args... args)
+    {
+        return CallIndirect(ctx, base, Load32(Load32(thing) + at), thing, args...);
+    }
+
     // Copies whole words, in order
     inline void Copy(uint32_t to, uint32_t from, uint32_t bytes)
     {
         for (uint32_t i = 0; i < bytes; i += 4)
             Store32(to + i, Load32(from + i));
+    }
+
+    // The same, byte by byte, for any number of bytes
+    [[gnu::always_inline]] inline void CopyBytes(uint32_t to, uint32_t from, uint32_t bytes)
+    {
+        for (uint32_t i = 0; i < bytes; ++i)
+            Store8(to + i, Load8(from + i));
+    }
+
+    // Sets so many bytes to 0
+    [[gnu::always_inline]] inline void SetToZero(uint32_t address, uint32_t bytes)
+    {
+        for (uint32_t i = 0; i < bytes; ++i)
+            Store8(address + i, 0);
+    }
+
+    // Writes the same number into so many words of 4 bytes
+    [[gnu::always_inline]] inline void FillWords(uint32_t address, uint32_t value, uint32_t words)
+    {
+        for (uint32_t i = 0; i < words; ++i)
+            Store32(address + i * 4, value);
     }
 
     // Many functions answer yes or no in the lowest byte only
@@ -333,6 +379,30 @@ namespace h3::native::objects::call_helpers
         StoreFloat(second, push);
         Call(ctx, base, sub_82168A58, Load32(kDevice), Load32(first));
         Call(ctx, base, sub_82168B00, Load32(kDevice), Load32(second));
+    }
+
+    // Compares two texts, letter by letter: 0 if they are the same, otherwise the difference of the first letters that aren't
+    inline uint32_t CompareTexts(uint32_t one, uint32_t two)
+    {
+        while (true)
+        {
+            const uint32_t letter = Load8(one), difference = letter - Load8(two);
+            if (letter == 0 || difference != 0)
+                return difference;
+            one++;
+            two++;
+        }
+    }
+
+    // Compares some bytes: 0 if they are the same, otherwise the difference of the first two that aren't
+    inline uint32_t CompareBytes(uint32_t one, uint32_t two, uint32_t count)
+    {
+        for (uint32_t i = 0; i < count; i++)
+        {
+            if (const uint32_t difference = uint32_t(Load8(one + i)) - Load8(two + i); difference != 0)
+                return difference;
+        }
+        return 0;
     }
 
     // The arguments that a script gives to one of the game's script functions, or 0 when they aren't ready: the thread has to work

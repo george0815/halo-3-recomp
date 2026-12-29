@@ -24,7 +24,7 @@ namespace
     constexpr uint32_t kResultCrosshairY = 0x60;
 }
 
-PPC_FUNC_IMPL(__imp__sub_82205690);
+PPC_EXTERN_FUNC(h3_game_sub_82205690);  // the native behind this hook
 // Centered crosshair: sets the crosshair (and aim) height in the observer
 // result to 0, the middle of the screen, before the original runs with it
 // (H3_CROSSHAIR_Y: another height, for testing).
@@ -37,5 +37,5 @@ PPC_FUNC(sub_82205690)
         h3::GuestRef<float>(ctx.r3.u32 + kResultCrosshairY) = float(atof(testY));
     else if (centered)
         h3::GuestRef<float>(ctx.r3.u32 + kResultCrosshairY) = 0.0f;
-    __imp__sub_82205690(ctx, base);
+    h3_game_sub_82205690(ctx, base);
 }

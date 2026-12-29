@@ -9,9 +9,11 @@
 
 #include "replace.h"
 #include "tags/tag_cache.h"
+#include "types/variables_drawing.h"
 
 namespace
 {
+    using namespace h3::native::vars;
     namespace host = h3::native::tags::host;
     constexpr uint32_t kRenderMethodGroup = 0x726D2020;  // 'rm  '
     constexpr uint32_t kNone = 0xFFFFFFFF;
@@ -102,7 +104,7 @@ H3_REPLACE_INT(824602B8, render_method_state_get_vertex_shader_constants, {
 //   Out: r3 = the constants' address, or 0
 // (name unconfirmed)
 H3_REPLACE_INT(824624E8, particle_render_state_get_vertex_shader_constants, {
-    return StaticStateVertexShaderConstants(0x827BEA84);
+    return StaticStateVertexShaderConstants(kTrailInputs);
 })
 
 // The same for a second one.
@@ -110,7 +112,7 @@ H3_REPLACE_INT(824624E8, particle_render_state_get_vertex_shader_constants, {
 //   Out: r3 = the constants' address, or 0
 // (name unconfirmed)
 H3_REPLACE_INT(82463F88, second_render_state_get_vertex_shader_constants, {
-    return StaticStateVertexShaderConstants(0x827BF4B4);
+    return StaticStateVertexShaderConstants(kLightVolumeConstants);
 })
 
 // The same for a third one.
@@ -118,6 +120,6 @@ H3_REPLACE_INT(82463F88, second_render_state_get_vertex_shader_constants, {
 //   Out: r3 = the constants' address, or 0
 // (name unconfirmed)
 H3_REPLACE_INT(824654C0, third_render_state_get_vertex_shader_constants, {
-    return StaticStateVertexShaderConstants(0x827BF724);
+    return StaticStateVertexShaderConstants(kBeamDrawInputs);
 })
 #endif

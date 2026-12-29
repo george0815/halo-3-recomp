@@ -7,11 +7,13 @@
 // recorded calls (H3Native/README.md explains how to read them). Names are ours, not the original symbols ("name
 // unconfirmed"). Each stores in the original's order (missed_stores.h).
 #include "cseries/ppc_float.h"
+#include "game/game_state_layout.h"
 #include "guest_call.h"
 #include "native_helpers.h"
 #include "objects/object_reads.h"
 #include "replace.h"
 #include "types/string_names.h"
+#include "types/variables_ai.h"
 
 #include <climits>
 #include <cmath>
@@ -19,26 +21,28 @@
 
 namespace names = h3::native::names;  // the game's own names for parts, animations and values
 
-PPC_EXTERN_FUNC(sub_82081428);
-PPC_EXTERN_FUNC(sub_82084740);  // data_iterator_next
-PPC_EXTERN_FUNC(sub_8209C9F8);  // teams_are_enemies
-PPC_EXTERN_FUNC(sub_8209CA90);  // teams_are_allied
-PPC_EXTERN_FUNC(sub_8209E680);  // structure_bsp_get_pathfinding_data
-PPC_EXTERN_FUNC(sub_820AC230);  // marker_volume_contains_point
-PPC_EXTERN_FUNC(sub_820AC748);  // object_try_and_get_and_verify_type
-PPC_EXTERN_FUNC(sub_820ADCF0);  // character_get_general_properties
-PPC_EXTERN_FUNC(sub_820ADF48);  // object_get_aim_target_position
-PPC_EXTERN_FUNC(sub_820AE678);  // vector2d_normalize
-PPC_EXTERN_FUNC(sub_820C16F8);  // actor_get_weapon_ranges
-PPC_EXTERN_FUNC(sub_820C9B58);  // ai_sector_path_test
-PPC_EXTERN_FUNC(sub_820CB738);  // actor_get_squad_leader_relation
-PPC_EXTERN_FUNC(sub_820D7C60);
-PPC_EXTERN_FUNC(sub_820FCF30);  // object_markers_get
+H3_GAME_FUNCTION(82081428, math_cosine);  // cos
+H3_GAME_FUNCTION(82084740, data_iterator_next);
+H3_GAME_FUNCTION(8209C9F8, teams_are_enemies);
+H3_GAME_FUNCTION(8209CA90, teams_are_allied);
+H3_GAME_FUNCTION(8209E680, structure_bsp_get_pathfinding_data);
+H3_GAME_FUNCTION(820AC230, marker_volume_contains_point);
+H3_GAME_FUNCTION(820AC748, object_try_and_get_and_verify_type);
+H3_GAME_FUNCTION(820ADCF0, character_get_general_properties);
+H3_GAME_FUNCTION(820ADF48, object_get_aim_target_position);
+H3_GAME_FUNCTION(820AE678, vector2d_normalize);
+H3_GAME_FUNCTION(820C16F8, actor_get_weapon_ranges);
+H3_GAME_FUNCTION(820C9B58, ai_sector_path_test);
+H3_GAME_FUNCTION(820CB738, actor_get_squad_leader_relation);
+H3_GAME_FUNCTION(820D7C60, object_pair_get_fitness);
+H3_GAME_FUNCTION(820FCF30, object_markers_get);
 
 namespace
 {
     using namespace h3::native::helpers;
+    using namespace h3::native::vars;
     namespace objects = h3::native::objects;
+    namespace tls = h3::native::game::tls;  // the list of each thread: where the parts of the game's state are
     namespace ppc = h3::native::cseries::ppc;
     using h3::native::Call;
     using h3::native::GuestFrame;
@@ -46,7 +50,7 @@ namespace
 }
 
 // Adds one actor to a running summary of a group of actors: how far their weapons reach. An actor whose relation to
-// its squad leader is 3 (sub_820CB738) is only remembered (+76). Others count when their character isn't flagged
+// its squad leader is 3 (actor_get_squad_leader_relation) is only remembered (+76). Others count when their character isn't flagged
 // 0x100 and sub_820C16F8 gives their weapon's two ranges.
 //   In:  r3 summary; r4 actor handle
 //   Out: summary +62 one more, +64 the largest character value (+12), +68 the smallest first range, +72 the
@@ -58,8 +62,8 @@ H3_REPLACE_INT(8211DA18, actor_note_target_bounds, {
     GuestFrame frame(ctx, base, 48);
     uint32_t box = frame.Address(0);
     // What the character's tag says about it in general, or 0
-    uint32_t definition = Call(ctx, base, sub_820ADCF0, Load32(ActorOf(ctx, handle) + 92));
-    uint32_t state = Call(ctx, base, sub_820CB738, handle);
+    uint32_t definition = Call(ctx, base, character_get_general_properties, Load32(ActorOf(ctx, handle) + 92));
+    uint32_t state = Call(ctx, base, actor_get_squad_leader_relation, handle);
     // The squad's leader: only remember who it is
     if (int16_t(state) == 3)
     {
@@ -70,7 +74,7 @@ H3_REPLACE_INT(8211DA18, actor_note_target_bounds, {
     if (definition != 0 && (Load32(definition) & 0x100) != 0)
         return state;
     // No weapon with a range: nothing to add
-    uint32_t found = Call(ctx, base, sub_820C16F8, handle, 0u, box, box + 4, 0u);
+    uint32_t found = Call(ctx, base, actor_get_weapon_ranges, handle, 0u, box, box + 4, 0u);
     if (!True(found))
         return found;
     // A default from the game's data, unless the tag has a value above 0
@@ -111,7 +115,7 @@ H3_REPLACE_INT(8255A350, object_get_cover_markers, {
             Store16(kinds + uint32_t(i) * 2, kind);
     };
     // First the left corners, up to 32 of them, as kind 2
-    uint32_t found = Call(ctx, base, sub_820FCF30, source, names::kHintCornerLeft, entries, 32u, 0u);
+    uint32_t found = Call(ctx, base, object_markers_get, source, names::kHintCornerLeft, entries, 32u, 0u);
     if (kinds != 0 && int16_t(found) > 0)
         Fill(0, int16_t(found), 2);
     // The lower 16 bits are the count
@@ -125,7 +129,7 @@ H3_REPLACE_INT(8255A350, object_get_cover_markers, {
         if (count >= 32)
             return result;
         // Go on after the last entry (112 bytes each), and take no more than there is room for
-        found = Call(ctx, base, sub_820FCF30, source, next[0], uint32_t(count) * 112 + entries,
+        found = Call(ctx, base, object_markers_get, source, next[0], uint32_t(count) * 112 + entries,
             uint32_t(int32_t(int16_t(32 - count))), 0u);
         int32_t end = int16_t(found) + count;
         if (kinds != 0 && count < end)
@@ -154,11 +158,11 @@ H3_REPLACE_INT(8256FEA8, actor_test_firing_line, {
     uint64_t sixth = ctx.r6.u64;
     ctx.r6.u64 = ctx.r5.u64;
     ctx.r4.u64 = sixth;
-    ctx.r5.u64 = Load32(0x8272FAFC);
+    ctx.r5.u64 = Load32(kUsualPathSettings);
     ctx.r8.u64 = 0;
     ctx.r9.u64 = hit;
     ctx.f1.f64 = distance;
-    Call(ctx, base, sub_820C9B58);
+    Call(ctx, base, ai_sector_path_test);
     // Did it hit anything?
     uint32_t blocked = Load8(hit);
     bool keep = false;
@@ -169,7 +173,7 @@ H3_REPLACE_INT(8256FEA8, actor_test_firing_line, {
         if (surface != 0xFFFFFFFF && surface != 65535)
         {
             // Look the surface up in the data of its part of the map
-            uint32_t table = Call(ctx, base, sub_8209E680, Load16(hit + 16));
+            uint32_t table = Call(ctx, base, structure_bsp_get_pathfinding_data, Load16(hit + 16));
             // Flag 0x100: shots go through this surface, so it counts as clear
             if ((Load16(Load32(table + 16) + surface * 16 + 4) & 0x100) != 0)
             {
@@ -193,7 +197,7 @@ H3_REPLACE_INT(8256FEA8, actor_test_firing_line, {
 //   Out: the entry = NONE; r3 = 1, or 0 when the actor has no slot
 // (name unconfirmed)
 H3_REPLACE_INT(8251AE28, actor_forget_target_slot, {
-    uint32_t actor = Element(objects::TlsSlot(ctx, 92), ctx.r3.u32, 2700);
+    uint32_t actor = Element(objects::TlsSlot(ctx, tls::kActors), ctx.r3.u32, 2700);
     // The actor's place in the target's table; there are 64
     int32_t slot = int16_t(Load16(actor + 1374));
     if (slot < 0 || slot >= 64)
@@ -202,9 +206,9 @@ H3_REPLACE_INT(8251AE28, actor_forget_target_slot, {
     // Which side is the actor on? Team 1 is the players
     uint32_t team = uint32_t(int32_t(int16_t(Load16(actor + 32))));
     // The data of the target object
-    uint32_t squad = Load32(Load32(objects::TlsSlot(ctx, 168) + 68) + ((Load32(actor + 1364) & 0xFFFF) << 4) + 12);
+    uint32_t squad = Load32(Load32(objects::TlsSlot(ctx, tls::kObjects) + 68) + ((Load32(actor + 1364) & 0xFFFF) << 4) + 12);
     // Allies of the players use the first 64 entries, everybody else the 64 after them
-    bool allied = team == 1 || True(Call(ctx, base, sub_8209CA90, team, 1u));
+    bool allied = team == 1 || True(Call(ctx, base, teams_are_allied, team, 1u));
     Store32(squad + ((allied ? 0u : 64u) + uint32_t(slot) + 326) * 4, 0xFFFFFFFF);
     return 1;
 })
@@ -220,7 +224,7 @@ H3_REPLACE_INT(820D7A80, ai_target_pick, {
     uint32_t choice = ctx.r3.u32, other = ctx.r4.u32, r3 = choice;
     double half = Real(kHalf);
     GuestFrame frame(ctx, base, 80);
-    uint32_t time = objects::TlsSlot(ctx, 188);
+    uint32_t time = objects::TlsSlot(ctx, tls::kGameTimeGlobals);
     // When was the last choice made? NONE means never
     uint32_t since = Load32(choice + 4);
     if (since != 0xFFFFFFFF)
@@ -242,8 +246,8 @@ H3_REPLACE_INT(820D7A80, ai_target_pick, {
     double score = Real(kZero), margin = Real(0x820224F4);  // - 40: 1.1
     Store32(iterator + 8, 0xFFFFFFFF);
     Store32(iterator + 4, 0xFFFFFFFF);
-    Store32(iterator, objects::TlsSlot(ctx, 96));
-    uint32_t unit = Call(ctx, base, sub_82084740, iterator);
+    Store32(iterator, objects::TlsSlot(ctx, tls::kPlayers));
+    uint32_t unit = Call(ctx, base, data_iterator_next, iterator);
     r3 = unit;
     Store32(current, unit);
     // Go through all players
@@ -257,7 +261,7 @@ H3_REPLACE_INT(820D7A80, ai_target_pick, {
             ctx.f2.f64 = half;
             ctx.f3.f64 = margin;
             ctx.f4.f64 = score;
-            Call(ctx, base, sub_820D7C60, choice, other, target);
+            Call(ctx, base, object_pair_get_fitness, choice, other, target);
             double value = ctx.f1.f64, needed;
             {
                 ppc::FlushModeOff flushModeOff(ctx);
@@ -270,7 +274,7 @@ H3_REPLACE_INT(820D7A80, ai_target_pick, {
                 score = value;
             }
         }
-        unit = Call(ctx, base, sub_82084740, iterator);
+        unit = Call(ctx, base, data_iterator_next, iterator);
         r3 = unit;
         Store32(current, unit);
     }
@@ -280,10 +284,10 @@ H3_REPLACE_INT(820D7A80, ai_target_pick, {
     {
         // Note when that began
         if (Load32(choice + 12) == 0xFFFFFFFF)
-            Store32(choice + 12, Load32(objects::TlsSlot(ctx, 188) + 12));
+            Store32(choice + 12, Load32(objects::TlsSlot(ctx, tls::kGameTimeGlobals) + 12));
         // How long has it been like this, and is that less than two seconds?
         uint32_t kept = Load32(choice + 12);
-        time = objects::TlsSlot(ctx, 188);
+        time = objects::TlsSlot(ctx, tls::kGameTimeGlobals);
         int32_t elapsed = int32_t(Load32(time + 12) - kept), limit;
         {
             ppc::FlushModeOff flushModeOff(ctx);
@@ -299,21 +303,20 @@ H3_REPLACE_INT(820D7A80, ai_target_pick, {
                 best = Load32(choice);
             else
             {
-                r3 = Call(ctx, base, sub_820AC230, seer, object + 32);
+                r3 = Call(ctx, base, marker_volume_contains_point, seer, object + 32);
                 if (True(r3))
                     best = Load32(choice);
             }
         }
     }
     // The choice has changed: store it, with the time, and forget the rest
-    if (Load32(choice) != best)
-    {
-        Store32(choice, best);
-        uint32_t now = Load32(objects::TlsSlot(ctx, 188) + 12);
-        Store32(choice + 8, 0xFFFFFFFF);
-        Store32(choice + 12, 0xFFFFFFFF);
-        Store32(choice + 4, now);
-    }
+    if (Load32(choice) == best)
+        return r3;
+    Store32(choice, best);
+    uint32_t now = Load32(objects::TlsSlot(ctx, tls::kGameTimeGlobals) + 12);
+    Store32(choice + 8, 0xFFFFFFFF);
+    Store32(choice + 12, 0xFFFFFFFF);
+    Store32(choice + 4, now);
     return r3;
 })
 
@@ -337,10 +340,10 @@ H3_REPLACE_INT(825052D0, ai_find_nearby_actor, {
             {
                 uint32_t clump = 0;
                 // The AI is switched off
-                if (Load8(objects::TlsSlot(ctx, 112) + 1) == 0)
+                if (Load8(objects::TlsSlot(ctx, tls::kAiGlobals) + 1) == 0)
                     break;
                 // The next clump that exists
-                uint32_t next = Call(ctx, base, sub_82084740, search + 20);
+                uint32_t next = Call(ctx, base, data_iterator_next, search + 20);
                 Store32(search + 16, next);
                 if (next != 0)
                     clump = next;
@@ -350,15 +353,21 @@ H3_REPLACE_INT(825052D0, ai_find_nearby_actor, {
                     break;
                 // Which side do we want? 0 is allies, 1 enemies, 2 everyone
                 uint32_t mode = uint32_t(int32_t(int16_t(Load16(search + 44))));
-                if (mode < 1 || mode == 1)
+                switch (mode)
+                {
+                case 0:
+                case 1:
                 {
                     // Compare the clump's team with ours. For 0 the answer is turned around
-                    uint32_t enemies = Call(ctx, base, sub_8209C9F8, uint32_t(int32_t(int16_t(Load16(clump + 18)))),
+                    uint32_t enemies = Call(ctx, base, teams_are_enemies, uint32_t(int32_t(int16_t(Load16(clump + 18)))),
                         uint32_t(int32_t(int16_t(Load16(search + 46)))));
                     wanted = mode == 1 ? enemies : ((enemies & 0xFF) == 0 ? 1u : 0u);
+                    break;
                 }
-                else if (mode < 3)
+                case 2:
                     wanted = 1;
+                    break;
+                }
                 // The wrong side
                 if (!True(wanted))
                     continue;
@@ -377,7 +386,7 @@ H3_REPLACE_INT(825052D0, ai_find_nearby_actor, {
                 // Take this clump, and begin with its first actor (+32)
                 uint32_t found = Load32(search + 32);
                 Store32(search + 56, found);
-                Store32(search + 40, Load32(Load32(objects::TlsSlot(ctx, 160) + 68) + (found & 0xFFFF) * 264 + 32));
+                Store32(search + 40, Load32(Load32(objects::TlsSlot(ctx, tls::kClumps) + 68) + (found & 0xFFFF) * 264 + 32));
                 break;
             }
             // None was found
@@ -390,7 +399,7 @@ H3_REPLACE_INT(825052D0, ai_find_nearby_actor, {
             uint32_t handle = Load32(search + 40), actor = 0;
             if (handle != 0xFFFFFFFF)
             {
-                actor = Load32(objects::TlsSlot(ctx, 92) + 68) + (handle & 0xFFFF) * 2700;
+                actor = Load32(objects::TlsSlot(ctx, tls::kActors) + 68) + (handle & 0xFFFF) * 2700;
                 Store32(search + 36, handle);
                 Store32(search + 40, Load32(actor + 112));
             }
@@ -430,7 +439,7 @@ H3_REPLACE_INT(82327440, unit_target_outside_view, {
     uint32_t handle = ctx.r3.u32, point = ctx.r4.u32;
     GuestFrame frame(ctx, base, 80);
     // 4099 has the bits of all unit types: get the object's data only if it is a unit
-    uint32_t unit = Call(ctx, base, sub_820AC748, handle, 4099u);
+    uint32_t unit = Call(ctx, base, object_try_and_get_and_verify_type, handle, 4099u);
     // Not a unit, or one that doesn't take part
     if (unit == 0 || Load8(unit + 154) != 0 || (Load16(objects::RawTagAddress(Load32(unit)) + 248) & 1) != 0)
         return 0;
@@ -438,7 +447,7 @@ H3_REPLACE_INT(82327440, unit_target_outside_view, {
     uint32_t actorHandle = Load32(unit + 364);
     if (actorHandle != 0xFFFFFFFF)
     {
-        uint32_t actor = Load32(objects::TlsSlot(ctx, 92) + 68) + (actorHandle & 0xFFFF) * 2700;
+        uint32_t actor = Load32(objects::TlsSlot(ctx, tls::kActors) + 68) + (actorHandle & 0xFFFF) * 2700;
         // Is the actor in one of the two special states?
         bool busy = Load16(actor + 768) == 1;
         if (!busy)
@@ -451,7 +460,7 @@ H3_REPLACE_INT(82327440, unit_target_outside_view, {
                 {
                     ppc::FlushModeOff flushModeOff(ctx);
                     // 0.2 seconds in ticks: ticks a second * 0.2, plus a half to round to the nearest
-                    double count = Single(double(int16_t(Load16(objects::TlsSlot(ctx, 188) + 4))));
+                    double count = Single(double(int16_t(Load16(objects::TlsSlot(ctx, tls::kGameTimeGlobals) + 4))));
                     ticks = ppc::Fctiwz(Single(count * Real(0x8203385C) + Real(kHalf)));  // 0.2
                 }
                 Store32(frame.Address(0), uint32_t(ticks));
@@ -464,7 +473,7 @@ H3_REPLACE_INT(82327440, unit_target_outside_view, {
     }
     // From the unit's eyes to the point, seen from above: x and y only
     uint32_t offset = frame.Address(0), facing = frame.Address(8), position = frame.Address(16);
-    Call(ctx, base, sub_820ADF48, handle, position);
+    Call(ctx, base, object_get_aim_target_position, handle, position);
     {
         ppc::FlushModeOff flushModeOff(ctx);
         StoreFloat(offset, Single(Real(point) - Real(position)));
@@ -473,11 +482,11 @@ H3_REPLACE_INT(82327440, unit_target_outside_view, {
     // Which way it faces (+460); x and y are copied at once
     Store64(facing, Load64(unit + 460));
     // Make both directions' length 1. A direction without a length has no angle
-    Call(ctx, base, sub_820AE678, offset);
+    Call(ctx, base, vector2d_normalize, offset);
     double zero = Real(kZero);
     if (ctx.f1.f64 == zero)
         return 0;
-    Call(ctx, base, sub_820AE678, facing);
+    Call(ctx, base, vector2d_normalize, facing);
     if (ctx.f1.f64 == zero)
         return 0;
     // The dot product of two directions of length 1 is the cosine of the angle between them
@@ -488,6 +497,6 @@ H3_REPLACE_INT(82327440, unit_target_outside_view, {
     }
     // Compare it with the cosine of the limit, turned around because "behind" is negative
     ctx.f1.f64 = Real(0x8279DAD0);
-    Call(ctx, base, sub_82081428);
+    Call(ctx, base, math_cosine);
     return dot < -Single(ctx.f1.f64) ? 1u : 0u;
 })

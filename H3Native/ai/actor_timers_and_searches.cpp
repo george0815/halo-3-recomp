@@ -7,32 +7,36 @@
 // recorded calls (H3Native/README.md explains how to read them). Names are ours, not the original symbols ("name
 // unconfirmed"). Each stores in the original's order (missed_stores.h).
 #include "cseries/ppc_float.h"
+#include "game/game_state_layout.h"
 #include "guest_call.h"
 #include "native_helpers.h"
 #include "objects/object_reads.h"
 #include "replace.h"
 #include "types/behavior_names.h"
+#include "types/variables_ai.h"
 
 #include <climits>
 #include <cmath>
 #include <cstdint>
 
-PPC_EXTERN_FUNC(sub_82081358);
-PPC_EXTERN_FUNC(sub_82081428);
-PPC_EXTERN_FUNC(sub_820B4F70);  // actor_key_slot_set
-PPC_EXTERN_FUNC(sub_820C3870);  // actor_get_cover_properties
-PPC_EXTERN_FUNC(sub_820C4370);  // tick_part_of_second
-PPC_EXTERN_FUNC(sub_820CA4E0);  // team_difficulty_value_get
-PPC_EXTERN_FUNC(sub_820D2588);  // actor_get_search_properties
-PPC_EXTERN_FUNC(sub_8211EAC8);  // destination_initialize
-PPC_EXTERN_FUNC(sub_8221A048);  // game_difficulty_get_real_value
-PPC_EXTERN_FUNC(sub_82518ED8);  // character_get_morph_properties
+H3_GAME_FUNCTION(82081358, math_sine);  // sin
+H3_GAME_FUNCTION(82081428, math_cosine);  // cos
+H3_GAME_FUNCTION(820B4F70, actor_key_slot_set);
+H3_GAME_FUNCTION(820C3870, actor_get_cover_properties);
+H3_GAME_FUNCTION(820C4370, tick_part_of_second);
+H3_GAME_FUNCTION(820CA4E0, team_difficulty_value_get);
+H3_GAME_FUNCTION(820D2588, actor_get_search_properties);
+H3_GAME_FUNCTION(8211EAC8, destination_initialize);
+H3_GAME_FUNCTION(8221A048, game_difficulty_get_real_value);
+H3_GAME_FUNCTION(82518ED8, character_get_morph_properties);
 
 namespace
 {
     namespace behaviors = h3::native::behaviors;  // the numbers of what AI characters do
     using namespace h3::native::helpers;
+    using namespace h3::native::vars;
     namespace objects = h3::native::objects;
+    namespace tls = h3::native::game::tls;  // the list of each thread: where the parts of the game's state are
     namespace ppc = h3::native::cseries::ppc;
     using h3::native::Call;
     using h3::native::GuestFrame;
@@ -48,9 +52,9 @@ namespace
 H3_REPLACE_INT(8251CF68, actor_pick_reaction_delay, {
     // The game's random numbers come from one "seed": each number is worked out from the one before. So a film
     // that starts with the same seed gets the same numbers
-    uint32_t range = ctx.r5.u32, seed = objects::TlsSlot(ctx, 700);
+    uint32_t range = ctx.r5.u32, seed = objects::TlsSlot(ctx, tls::kRandomState);
     GuestFrame frame(ctx, base, 48);
-    uint32_t actor = Load32(objects::TlsSlot(ctx, 92) + 68) + (ctx.r3.u32 & 0xFFFF) * 2700;
+    uint32_t actor = Load32(objects::TlsSlot(ctx, tls::kActors) + 68) + (ctx.r3.u32 & 0xFFFF) * 2700;
     // The next random number. This formula has to be exactly the game's
     uint32_t next = Load32(seed) * 1664525u + 1013904223u;
     double delay;
@@ -64,12 +68,12 @@ H3_REPLACE_INT(8251CF68, actor_pick_reaction_delay, {
     }
     // Harder difficulties have a different factor
     uint32_t team = uint32_t(int32_t(int16_t(Load16(actor + 32))));
-    uint32_t result = Call(ctx, base, sub_820CA4E0, 14u, team);
+    uint32_t result = Call(ctx, base, team_difficulty_value_get, 14u, team);
     // (Do the maths as the game's normal code does: keep very small numbers instead of making them 0)
     ppc::FlushModeOff flushModeOff(ctx);
     // From seconds to ticks: times the ticks a second has, plus a half to round to the nearest
     double seconds = Single(ctx.f1.f64 * delay);
-    double count = Single(double(int16_t(Load16(objects::TlsSlot(ctx, 188) + 4))));
+    double count = Single(double(int16_t(Load16(objects::TlsSlot(ctx, tls::kGameTimeGlobals) + 4))));
     int32_t ticks = ppc::Fctiwz(Single(count * seconds + Real(kHalf)));
     // The original leaves the number on the stack before it stores it
     Store32(frame.Address(0), uint32_t(ticks));
@@ -86,9 +90,9 @@ H3_REPLACE_INT(8251CF68, actor_pick_reaction_delay, {
 H3_REPLACE_INT(8253B1D0, behavior_search_begin, {
     uint32_t handle = ctx.r3.u32, timer = ctx.r4.u32;
     GuestFrame frame(ctx, base, 48);
-    uint32_t actor = Load32(objects::TlsSlot(ctx, 92) + 68) + (handle & 0xFFFF) * 2700;
+    uint32_t actor = Load32(objects::TlsSlot(ctx, tls::kActors) + 68) + (handle & 0xFFFF) * 2700;
     // How long this kind of character searches; 8 seconds if its tag doesn't say
-    uint32_t range = Call(ctx, base, sub_820D2588, handle);
+    uint32_t range = Call(ctx, base, actor_get_search_properties, handle);
     double length = Real(0x82026480);  // 8.0
     int32_t ticks;
     {
@@ -100,29 +104,29 @@ H3_REPLACE_INT(8253B1D0, behavior_search_begin, {
             length = Single(NextRandom(ctx) * span + least);
         }
         // From seconds to ticks, rounded to the nearest
-        double count = Single(double(int16_t(Load16(objects::TlsSlot(ctx, 188) + 4))));
+        double count = Single(double(int16_t(Load16(objects::TlsSlot(ctx, tls::kGameTimeGlobals) + 4))));
         ticks = ppc::Fctiwz(Single(count * length + Real(kHalf)));
     }
     // The original leaves the number on the stack before it stores it
     Store32(frame.Address(0), uint32_t(ticks));
     Store16(timer + 36, uint32_t(ticks));
     // Start now
-    uint32_t now = Load32(objects::TlsSlot(ctx, 188) + 12);
+    uint32_t now = Load32(objects::TlsSlot(ctx, tls::kGameTimeGlobals) + 12);
     Store32(timer + 44, kNone);
-    uint32_t wanted = Load32(0x8272DFB4);  // "no behavior"
+    uint32_t wanted = Load32(kBehaviorRound);  // "no behavior"
     Store32(timer + 40, now);
     Store8(actor + 831, 1);
     // Is pursuit_sync (behavior 59) allowed? Its entry in the table is at 59 * 12 = 708
     // The table of the AI's behaviors, 12 bytes for each: +0 where its description is
-    uint32_t game = Load32(0x8272D358 + behaviors::kPursuitSync * 12);
+    uint32_t game = Load32(kBehaviorTable + behaviors::kPursuitSync * 12);
     uint32_t on = 0;
     // It needs a real definition...
     if (Load32(game + 8) != wanted)
     {
         // ... with all flags that are wanted now, and its bit in the set of behaviours that are switched on (bit 59
         // is bit 27 of the second word)
-        uint32_t mask = Load32(0x82897E68);  // which behaviors are allowed: a bit for each
-        if ((Load32(game + 4) & mask) == mask && ((Load32(0x8315FBB4 + 4) >> 27) & 1) != 0)  // which behaviors are switched on
+        uint32_t mask = Load32(kBehaviorMask);  // which behaviors are allowed: a bit for each
+        if ((Load32(game + 4) & mask) == mask && ((Load32(kBehaviorsAllowed + 4) >> 27) & 1) != 0)  // which behaviors are switched on
             on = 1;
     }
     // Then note it all in the actor
@@ -140,13 +144,13 @@ H3_REPLACE_INT(8253B1D0, behavior_search_begin, {
 // (name unconfirmed: what the delay is for isn't known)
 H3_REPLACE_INT(8251D068, actor_pick_search_delay, {
     uint32_t range = ctx.r4.u32;
-    uint32_t actor = Load32(objects::TlsSlot(ctx, 92) + 68) + (ctx.r3.u32 & 0xFFFF) * 2700;
+    uint32_t actor = Load32(objects::TlsSlot(ctx, tls::kActors) + 68) + (ctx.r3.u32 & 0xFFFF) * 2700;
     // One reason to be busy is a flag...
     uint32_t busy = Load8(actor + 1639);
     // ... the other is something it knows well (+28 of 3 or more means it sees it)
     if (Load16(actor + 2342) == 1)
     {
-        uint32_t propRef = Load32(objects::TlsSlot(ctx, 104) + 68) + (Load32(actor + 2344) & 0xFFFF) * 60;
+        uint32_t propRef = Load32(objects::TlsSlot(ctx, tls::kPropReferences) + 68) + (Load32(actor + 2344) & 0xFFFF) * 60;
         if (int8_t(Load8(propRef + 28)) >= 3)
             busy = 1;
     }
@@ -166,15 +170,15 @@ H3_REPLACE_INT(8251D068, actor_pick_search_delay, {
         delay = Single(NextRandom(ctx) * span + least);
     }
     // In the campaign (1) use the difficulty that is being played, elsewhere normal (1)
-    uint32_t game = objects::TlsSlot(ctx, 128);
+    uint32_t game = objects::TlsSlot(ctx, tls::kGameGlobals);
     uint32_t team = Load32(game + 16) == 1 ? uint32_t(int32_t(int16_t(Load16(game + 332)))) : 1u;
-    Call(ctx, base, sub_8221A048, 13u, uint32_t(int32_t(int16_t(team))));
+    Call(ctx, base, game_difficulty_get_real_value, 13u, uint32_t(int32_t(int16_t(team))));
     int32_t ticks;
     {
         ppc::FlushModeOff flushModeOff(ctx);
         // From seconds to ticks, rounded to the nearest
         double seconds = Single(ctx.f1.f64 * delay);
-        double count = Single(double(int16_t(Load16(objects::TlsSlot(ctx, 188) + 4))));
+        double count = Single(double(int16_t(Load16(objects::TlsSlot(ctx, tls::kGameTimeGlobals) + 4))));
         ticks = ppc::Fctiwz(Single(seconds * count + Real(kHalf)));
     }
     // The original leaves the number on the stack before it stores it
@@ -192,24 +196,23 @@ H3_REPLACE_INT(8251D068, actor_pick_search_delay, {
 H3_REPLACE_INT(82548FC0, behavior_perimeter_begin, {
     uint32_t handle = ctx.r3.u32, search = ctx.r4.u32;
     GuestFrame frame(ctx, base, 48);
-    uint32_t actor = Load32(objects::TlsSlot(ctx, 92) + 68) + (handle & 0xFFFF) * 2700;
+    uint32_t actor = Load32(objects::TlsSlot(ctx, tls::kActors) + 68) + (handle & 0xFFFF) * 2700;
     // The type of actor. & 63 is what the CPU does with a shift of 64 bits
     uint32_t kind = uint32_t(int32_t(int16_t(Load16(actor + 4)))) & 63;
     double half = Real(kHalf), unit = Real(0x82000B34);  // 1 / 65535
     // The next random number, 0 to 65535 (see actor_pick_reaction_delay)
     auto Random = [&]() {
-        uint32_t seed = objects::TlsSlot(ctx, 700), next = Load32(seed) * 1664525u + 1013904223u;
+        uint32_t seed = objects::TlsSlot(ctx, tls::kRandomState), next = Load32(seed) * 1664525u + 1013904223u;
         Store32(seed, next);
         return Single(double(next >> 16));
     };
     // How many ticks a second has
-    auto Count = [&]() { return Single(double(int16_t(Load16(objects::TlsSlot(ctx, 188) + 4)))); };
+    auto Count = [&]() { return Single(double(int16_t(Load16(objects::TlsSlot(ctx, tls::kGameTimeGlobals) + 4)))); };
     // 0x00700000 has bits 20, 21 and 22 on: only those three types
     if (kind < 32 && ((1u << kind) & 0x00700000u) != 0)
     {
-        constexpr uint32_t kSwitchedOn = 0x8315FBB4;  // which behaviors are switched on, a bit for each
         // The set of behaviours that are switched on, 32 to a word: behaviour 39 is bit 7 of the second one
-        uint32_t switchedOn = Load32(kSwitchedOn + 4);
+        uint32_t switchedOn = Load32(kBehaviorsAllowed + 4);
         if ((switchedOn >> 7) & 1)
         {
             int32_t ticks;
@@ -220,12 +223,12 @@ H3_REPLACE_INT(82548FC0, behavior_perimeter_begin, {
             }
             Store32(frame.Address(0), uint32_t(ticks));
             Store16(search + 36, uint32_t(ticks));
-            switchedOn = Load32(kSwitchedOn + 4);
+            switchedOn = Load32(kBehaviorsAllowed + 4);
         }
         // And behaviour 40 is bit 8
         if ((switchedOn >> 8) & 1)
         {
-            uint32_t chance = Call(ctx, base, sub_82518ED8, Load32(actor + 92));
+            uint32_t chance = Call(ctx, base, character_get_morph_properties, Load32(actor + 92));
             uint32_t roll = 0;
             if (chance != 0)
             {
@@ -249,14 +252,14 @@ H3_REPLACE_INT(82548FC0, behavior_perimeter_begin, {
         }
     }
     // Forget the way the actor was going
-    actor = Load32(objects::TlsSlot(ctx, 92) + 68) + (handle & 0xFFFF) * 2700;
+    actor = Load32(objects::TlsSlot(ctx, tls::kActors) + 68) + (handle & 0xFFFF) * 2700;
     Store8(actor + 1836, 0);
     Store32(actor + 1892, 0xFFFFFFFF);
     Store16(actor + 1896, 0);
     Store16(actor + 2012, 0);
     Store16(actor + 2014, 0);
     Store16(actor + 1828, 0);
-    Call(ctx, base, sub_8211EAC8, actor + 1724);
+    Call(ctx, base, destination_initialize, actor + 1724);
     Store16(search + 40, 0);
     return 1;
 })
@@ -273,7 +276,7 @@ H3_REPLACE_INT(82530AE8, behavior_cover_begin, {
     uint32_t handle = ctx.r3.u32, search = ctx.r4.u32;
     GuestFrame frame(ctx, base, 64);
     // How long this kind of character stays in cover
-    uint32_t range = Call(ctx, base, sub_820C3870, handle);
+    uint32_t range = Call(ctx, base, actor_get_cover_properties, handle);
     double half = Real(kHalf);
     // The first time only
     if ((Load16(search + 36) & 1) == 0)
@@ -284,7 +287,7 @@ H3_REPLACE_INT(82530AE8, behavior_cover_begin, {
             ppc::FlushModeOff flushModeOff(ctx);
             // A random time between the two limits (see actor_pick_reaction_delay)
             double span = Single(Real(range + 8) - least);
-            uint32_t seed = objects::TlsSlot(ctx, 700), next = Load32(seed) * 1664525u + 1013904223u;
+            uint32_t seed = objects::TlsSlot(ctx, tls::kRandomState), next = Load32(seed) * 1664525u + 1013904223u;
             Store32(seed, next);
             Store16(search + 40, 0);
             // Turn off the lowest five flags (0x1F) and 0x80, then turn on 1 and 2
@@ -294,20 +297,20 @@ H3_REPLACE_INT(82530AE8, behavior_cover_begin, {
             // From seconds to ticks, rounded to the nearest
             double unit = Single(Single(double(next >> 16)) * Real(0x82000B34));  // 1 / 65535
             length = Single(unit * span + least);
-            double count = Single(double(int16_t(Load16(objects::TlsSlot(ctx, 188) + 4))));
+            double count = Single(double(int16_t(Load16(objects::TlsSlot(ctx, tls::kGameTimeGlobals) + 4))));
             ticks = ppc::Fctiwz(Single(count * length + half));
         }
         Store32(frame.Address(0), uint32_t(ticks));
         Store16(search + 46, uint32_t(ticks));
         // Forget the way the actor was going
-        uint32_t actor = Load32(objects::TlsSlot(ctx, 92) + 68) + (handle & 0xFFFF) * 2700;
+        uint32_t actor = Load32(objects::TlsSlot(ctx, tls::kActors) + 68) + (handle & 0xFFFF) * 2700;
         Store8(actor + 1836, 0);
         Store32(actor + 1892, 0xFFFFFFFF);
         Store16(actor + 1896, 0);
         Store16(actor + 2012, 0);
         Store16(actor + 2014, 0);
         Store16(actor + 1828, 0);
-        Call(ctx, base, sub_8211EAC8, actor + 1724);
+        Call(ctx, base, destination_initialize, actor + 1724);
         uint32_t flags = Load16(search + 36);
         // Less than 0 means: no limit
         if (length < Real(kZero))
@@ -323,23 +326,22 @@ H3_REPLACE_INT(82530AE8, behavior_cover_begin, {
     uint32_t flags = Load16(search + 36);
     Store16(search + 44, 0);
     Store16(search + 36, uint32_t(int32_t(int16_t(flags))) & ~0x40u);
-    uint32_t actor = Load32(objects::TlsSlot(ctx, 92) + 68) + (handle & 0xFFFF) * 2700;
+    uint32_t actor = Load32(objects::TlsSlot(ctx, tls::kActors) + 68) + (handle & 0xFFFF) * 2700;
     // Turn off the lowest two bits (3)
     uint32_t bits = uint32_t(int32_t(int8_t(Load8(actor + 835))));
     Store16(actor + 842, 0xFFFF);
     Store8(actor + 835, bits & ~3u);
     // Is it half a second or more since something about its target (+1212)? Then turn on flag 0x100 (256)
-    if (Load32(actor + 1196) != 0xFFFFFFFF)
+    if (Load32(actor + 1196) == 0xFFFFFFFF)
+        return 1;
+    int32_t limit;
     {
-        int32_t limit;
-        {
-            ppc::FlushModeOff flushModeOff(ctx);
-            limit = ppc::Fctiwz(Single((Single(double(int16_t(Load16(objects::TlsSlot(ctx, 188) + 4))))) * half + half));
-        }
-        Store32(frame.Address(0), uint32_t(limit));
-        if (int32_t(Load32(actor + 1212)) > limit)
-            Store16(search + 36, Load16(search + 36) | 256);
+        ppc::FlushModeOff flushModeOff(ctx);
+        limit = ppc::Fctiwz(Single((Single(double(int16_t(Load16(objects::TlsSlot(ctx, tls::kGameTimeGlobals) + 4))))) * half + half));
     }
+    Store32(frame.Address(0), uint32_t(limit));
+    if (int32_t(Load32(actor + 1212)) > limit)
+        Store16(search + 36, Load16(search + 36) | 256);
     return 1;
 })
 
@@ -352,14 +354,14 @@ H3_REPLACE_INT(825385A0, behavior_shoot_corpse_begin, {
     GuestFrame frame(ctx, base, 48);
     uint32_t actor = ActorOf(ctx, handle);
     // Go from the target (a prop reference) to the object it is about
-    uint32_t squad = Load32(Load32(objects::TlsSlot(ctx, 104) + 68) + (Load32(actor + 1196) & 0xFFFF) * 60 + 16);
-    uint32_t object = Load32(Load32(objects::TlsSlot(ctx, 168) + 68) + ((squad & 0xFFFF) << 4) + 12);
+    uint32_t squad = Load32(Load32(objects::TlsSlot(ctx, tls::kPropReferences) + 68) + (Load32(actor + 1196) & 0xFFFF) * 60 + 16);
+    uint32_t object = Load32(Load32(objects::TlsSlot(ctx, tls::kObjects) + 68) + ((squad & 0xFFFF) << 4) + 12);
     // Turn on bit 0
     Store8(object + 187, Load8(object + 187) | 1);
     {
         ppc::FlushModeOff flushModeOff(ctx);
         // 15 and 4 seconds in ticks, rounded to the nearest
-        uint32_t time = objects::TlsSlot(ctx, 188);
+        uint32_t time = objects::TlsSlot(ctx, tls::kGameTimeGlobals);
         double count = Single(double(int16_t(Load16(time + 4)))), half = Real(0x8202A1A4 - 29668);
         int32_t first = ppc::Fctiwz(Single(count * Real(0x8202A1A4 - 30184) + half));
         Store32(frame.Address(0), uint32_t(first));
@@ -381,7 +383,7 @@ H3_REPLACE_INT(825385A0, behavior_shoot_corpse_begin, {
     Store16(actor + 2012, 0);
     Store16(actor + 2014, 0);
     Store16(actor + 1828, 0);
-    Call(ctx, base, sub_8211EAC8, actor + 1724);
+    Call(ctx, base, destination_initialize, actor + 1724);
     return 1;
 })
 
@@ -402,7 +404,7 @@ H3_REPLACE_INT(82518CA8, actor_set_emotion, {
     if (Load32(0x820237B0 + uint32_t(index) * 16) == 2)  // 0.0
     {
         // None at all: refuse
-        int32_t variants = int16_t(Load16(0x82897E20 + uint32_t(index) * 2));  // how many entries each line of the table has
+        int32_t variants = int16_t(Load16(kBehaviorChildCounts + uint32_t(index) * 2));  // how many entries each line of the table has
         if (variants <= 0)
             return 0;
         // A variant that doesn't exist becomes the first one
@@ -425,7 +427,7 @@ H3_REPLACE_INT(82518CA8, actor_set_emotion, {
         ticks = SecondsToTicks(ctx, Real(0x8203385C));  // 0.2
     }
     Store32(frame.Address(0), uint32_t(ticks));
-    Call(ctx, base, sub_820B4F70, handle, 12u, uint32_t(int32_t(int16_t(ticks))), 3u);
+    Call(ctx, base, actor_key_slot_set, handle, 12u, uint32_t(int32_t(int16_t(ticks))), 3u);
     return 1;
 })
 
@@ -439,7 +441,7 @@ H3_REPLACE_INT(82518CA8, actor_set_emotion, {
 // (name unconfirmed)
 H3_REPLACE_INT(82566530, actor_set_look_target, {
     uint32_t target = ctx.r4.u32, range = ctx.r5.u32, out = ctx.r6.u32;
-    uint32_t actor = Load32(objects::TlsSlot(ctx, 92) + 68) + (ctx.r3.u32 & 0xFFFF) * 2700;
+    uint32_t actor = Load32(objects::TlsSlot(ctx, tls::kActors) + 68) + (ctx.r3.u32 & 0xFFFF) * 2700;
     // It can't look at itself while it is in a vehicle (+904)
     if (target == Load32(actor + 20) && Load32(actor + 904) != 0xFFFFFFFF)
         return 0;
@@ -470,7 +472,7 @@ H3_REPLACE_INT(82566530, actor_set_look_target, {
     int32_t delay = 0, hold;
     {
         ppc::FlushModeOff flushModeOff(ctx);
-        uint32_t time = objects::TlsSlot(ctx, 188);
+        uint32_t time = objects::TlsSlot(ctx, tls::kGameTimeGlobals);
         if ((facing & 0xFF) == 0)
             delay = ppc::Fctiwz(Single((Single(double(int16_t(Load16(time + 4))))) * Real(0x820340AC) + half));  // 0.33
         hold = ppc::Fctiwz(Single((Single(double(int16_t(Load16(time + 4))))) * two + half));
@@ -484,14 +486,14 @@ H3_REPLACE_INT(82566530, actor_set_look_target, {
         ctx.f1.f64 = Single(Real(range + 4) * scale);
     }
     // The cosine of the angle; the answer comes back in f1
-    Call(ctx, base, sub_82081428);
+    Call(ctx, base, math_cosine);
     {
         ppc::FlushModeOff flushModeOff(ctx);
         StoreFloat(out + 12, Single(Real(range + 8) * Single(ctx.f1.f64)));
         ctx.f1.f64 = Single(Real(range + 4) * scale);
     }
     // And the sine
-    Call(ctx, base, sub_82081358);
+    Call(ctx, base, math_sine);
     ppc::FlushModeOff flushModeOff(ctx);
     double ahead = Real(out + 12);
     StoreFloat(out + 16, Single(Real(range + 8) * Single(ctx.f1.f64)));
@@ -509,7 +511,7 @@ H3_REPLACE_INT(82566530, actor_set_look_target, {
 H3_REPLACE_INT(820C3658, impulse_danger_cover, {
     uint32_t out = ctx.r4.u32;
     GuestFrame frame(ctx, base, 64);
-    uint32_t actor = Load32(objects::TlsSlot(ctx, 92) + 68) + (ctx.r3.u32 & 0xFFFF) * 2700;
+    uint32_t actor = Load32(objects::TlsSlot(ctx, tls::kActors) + 68) + (ctx.r3.u32 & 0xFFFF) * 2700;
     constexpr uint32_t kNone = 0xFFFFFFFF;
     // Two reasons not to
     if (Load8(actor + 834) != 0 || (Load8(actor + 835) & 1) != 0)
@@ -518,7 +520,7 @@ H3_REPLACE_INT(820C3658, impulse_danger_cover, {
     if (propRefHandle == kNone)
         return kNone;
     // What the character's tag says about taking cover
-    uint32_t range = Call(ctx, base, sub_820C3870);
+    uint32_t range = Call(ctx, base, actor_get_cover_properties);
     if (range == 0)
         return kNone;
     // Three limits from the tag that the actor has to be inside
@@ -529,18 +531,18 @@ H3_REPLACE_INT(820C3658, impulse_danger_cover, {
     if (distance > Real(range + 12))
         return kNone;
     // Two more, about the target. The upper four bits of +30 are a number of their own; it has to be 1 or more
-    uint32_t propRef = Load32(objects::TlsSlot(ctx, 104) + 68) + (propRefHandle & 0xFFFF) * 60;
-    if (!(Real(propRef + 52) >= Real(range + 20)) && int32_t((Load8(propRef + 30) << 24) & 0xF0000000u) >= 0x10000000)
+    uint32_t propRef = Load32(objects::TlsSlot(ctx, tls::kPropReferences) + 68) + (propRefHandle & 0xFFFF) * 60;
+    if (Real(propRef + 52) < Real(range + 20) && int32_t((Load8(propRef + 30) << 24) & 0xF0000000u) >= 0x10000000)
         return kNone;
     // Is self_preservation (behavior 66) allowed? Its entry in the table is at 66 * 12 = 792
     // The table of the AI's behaviors, 12 bytes for each: +0 where its description is
-    uint32_t game = Load32(0x8272D358 + behaviors::kSelfPreservation * 12);
-    if (Load32(game + 8) == Load32(0x8272DFB4))  // "no behavior"
+    uint32_t game = Load32(kBehaviorTable + behaviors::kSelfPreservation * 12);
+    if (Load32(game + 8) == Load32(kBehaviorRound))  // "no behavior"
         return kNone;
     // All flags that are wanted now, and its bit in the set of behaviours that are switched on (66 is bit 2 of the
     // third word)
-    uint32_t mask = Load32(0x82897E68);  // which behaviors are allowed: a bit for each
-    if ((Load32(game + 4) & mask) != mask || ((Load32(0x8315FBB4 + 8) >> 2) & 1) == 0)  // which behaviors are switched on
+    uint32_t mask = Load32(kBehaviorMask);  // which behaviors are allowed: a bit for each
+    if ((Load32(game + 4) & mask) != mask || ((Load32(kBehaviorsAllowed + 8) >> 2) & 1) == 0)  // which behaviors are switched on
         return kNone;
     // How far is the value between the two limits? 0 at the lower, 1 at the upper
     double zero = Real(kZero), progress;
@@ -564,9 +566,9 @@ H3_REPLACE_INT(820C3658, impulse_danger_cover, {
         ctx.f1.f64 = Single(Single(Real(pair + 4) - from) * progress + from);
     }
     // It is a chance per second, but we ask every tick: turn it into the chance per tick
-    Call(ctx, base, sub_820C4370);
+    Call(ctx, base, tick_part_of_second);
     // Roll the dice: a random number from 0 to 1 (see actor_pick_reaction_delay)
-    uint32_t seed = objects::TlsSlot(ctx, 700), next = Load32(seed) * 1664525u + 1013904223u;
+    uint32_t seed = objects::TlsSlot(ctx, tls::kRandomState), next = Load32(seed) * 1664525u + 1013904223u;
     Store32(seed, next);
     double roll;
     {
@@ -574,7 +576,7 @@ H3_REPLACE_INT(820C3658, impulse_danger_cover, {
         roll = Single(Single(double(next >> 16)) * Real(0x82000B34));  // 1 / 65535
     }
     // Not this time
-    if (roll >= ctx.f1.f64)
+    if (!(roll < ctx.f1.f64))  // "Not a number" (NaN) has to go the same way here as on the console
         return kNone;
     // Yes. Note why: because of this impulse, number 72
     Store8(out + 12, 4);

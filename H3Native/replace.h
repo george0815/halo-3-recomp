@@ -20,6 +20,7 @@
 
 #pragma once
 
+#include "game_function.h"
 #include "missed_stores.h"
 #include "memory.h"
 #include "native.h"

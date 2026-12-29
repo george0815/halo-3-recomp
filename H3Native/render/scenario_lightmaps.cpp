@@ -6,9 +6,12 @@
 
 #ifdef H3_HAVE_TAG_LAYOUTS
 
+#include "game_function.h"
 #include "guest_call.h"
 #include "replace.h"
 #include "tags/tag_cache.h"
+
+H3_GAME_FUNCTION(82141348, scenario_lightmap_get_bsp_data);
 
 namespace
 {
@@ -58,7 +61,7 @@ H3_REPLACE_INT(8215F880, scenario_structure_bsp_lightmap_valid, {
     if (lightmap == kNone)
         return 0u;
     // Is there one?
-    uint32_t entry = h3::native::Call(ctx, base, sub_82141348, lightmap, bspIndex);
+    uint32_t entry = h3::native::Call(ctx, base, scenario_lightmap_get_bsp_data, lightmap, bspIndex);
     if (entry == 0)
         return 0u;
     // Find our own copy of the light's definition
